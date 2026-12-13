@@ -18,6 +18,12 @@ source changes require a new pair. History lookup uses a read-only connection
 before any selected command enters recovery. The client verifies both IDs
 against the original ticket even on a successful POST.
 
+On `c5e2042` seven offline launches of the Mac package included a forced
+exit with a saved tree. Independent Claude review accepted one incorrect
+branch when both numbered options resulted in 191. The revised review
+request now carries the scoped option labels. See the [pre-release checks](implementation/AI_FIRST_PRE_RELEASE_2026-12-13.md)
+for test boundaries and remaining provider errors.
+
 **HOLD** for public release. The [source implementation report](implementation/AI_FIRST_DELIVERY_2026-12-13.md)
 separates local integration checks from installed qualification. Current blockers
 include missing signed packages at a common revision, native Windows x64

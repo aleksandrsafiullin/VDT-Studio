@@ -26,6 +26,13 @@ approvals. Four distinct original KPIs since approval count as broad.
 Subset approval rebuilds and checks the actual selected preview. A stale
 head, missing receipt or changed candidate cannot use a prior approval.
 
+When the server has admitted a numbered option list from the preceding
+answer, the reviewer receives its numbers and labels as untrusted context
+separate from confirmed facts. The reviewer must compare the chosen option
+with the actual branch, input and effect, request revision on a mismatch
+and ask for clarification on an unresolved reference. Review identity
+includes the admitted list and the current binding and conversation.
+
 A new start can carry an opaque request identifier. A matching body proof
 resolves the same run after a lost POST. A conflicting body is refused.
 The editor reconciles before sending another command, including deferred

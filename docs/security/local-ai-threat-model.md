@@ -328,7 +328,11 @@ request. The separate one-shot starter API retains its own input contract.
 Only a bounded, filtered list from the previous answer can accompany an explicit
 reference to an option in the same supported binding. The text is untrusted
 and excluded from user evidence. No attachment, credentials or session token
-are transferred by the option projection.
+are transferred by the option projection. A scoped semantic reviewer can
+receive the same list of numbers and labels, separate from user facts. The
+review projection omits source IDs and free text outside the numbered items.
+A choice never authorizes a write by itself. Any change to the options,
+conversation or execution binding invalidates the prior review.
 
 ## Smart KPI bounded preparation (partial product integration)
 

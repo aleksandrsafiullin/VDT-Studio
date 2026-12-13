@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { AgentRunStore, type MutationPreviewCheck } from "@vdt-studio/vdt-agent-runtime";
+import type { VdtDatabase } from "@vdt-studio/storage";
+import { AgentRunStore, type MutationPreviewCheck, type VdtAgentStartRequest } from "@vdt-studio/vdt-agent-runtime";
 import { productionVolumeProject } from "@vdt-studio/vdt-core";
+import { bindStartConversation } from "./conversation-context";
 import { matchesLiteralPreview, reviewIdentity, reviewPacket, SemanticReviewer } from "./semantic-review";
 
 const pass = { verdict: "pass", issue: "" };
@@ -10,6 +12,64 @@ const check = (call: ConstructorParameters<typeof SemanticReviewer>[0], timeoutM
 const signal = new AbortController().signal;
 
 describe("read-only semantic review", () => {
+  it.each([
+    ["external_cli_agent", "claude_session_canary", "Go ahead with the second one."],
+    ["model_agent", "local_model_ollama_test", "Примени второй вариант."]
+  ])("separates numbered suggestions from evidence and binds the verdict to their order on %s", async (providerId, executionBindingId, prompt) => {
+    const workspace = { projectId: "private_project", vdtId: "private_vdt" };
+    const conversationId = "private_conversation";
+    const project = structuredClone(productionVolumeProject);
+    const request: VdtAgentStartRequest = {
+      providerId, executionBindingId, workspace, conversationId, mode: "continue_project", input: { prompt, project }
+    };
+    const options = [{ number: 1, text: "Set Nominal Rate to 230." }, { number: 2, text: "Set Nominal Rate to 240." }];
+    const content = "private_intro\n1. " + options[0]!.text + "\n2. " + options[1]!.text + "\nprivate_footer";
+    const previous = { id: "private_run", ...workspace, conversationId, status: "succeeded",
+      request: { providerId, executionBindingId, outcome: "answer" }, publicSnapshot: { finalReport: content } };
+    const database = {
+      getConversation: () => ({ ...workspace, id: conversationId }),
+      visitScopedConversationDecisionMessages: () => undefined,
+      listScopedConversationMessages: () => [{ id: "private_message", agentRunId: previous.id, role: "assistant",
+        runContext: { kind: "final_report" }, content }],
+      getAgentRun: () => previous
+    } as unknown as VdtDatabase;
+    bindStartConversation(database, request);
+    const state = new AgentRunStore().createRun(request);
+    const suggestions = state.request.conversationContext!.unconfirmedAssistantOptions!;
+    suggestions.policy = "private_policy";
+    Object.assign(suggestions.options[0]!, { attachments: ["private_attachment"], protocol: "private_protocol" });
+    const draft = structuredClone(project);
+    const rate = draft.graph.nodes.find(n => n.id === "nominal_rate")!;
+    rate.value = rate.baselineValue = 240;
+    const preview = { baseProject: project, previewProject: draft, changes: [
+      { kind: "node", id: rate.id, fields: ["value", "baselineValue"], action: "update" }
+    ] } as MutationPreviewCheck;
+    for (const payload of [reviewPacket(state, draft), reviewPacket(state, draft, preview)]) {
+      const packet = JSON.parse(payload);
+      expect(packet.unconfirmedAssistantOptions).toEqual(options);
+      expect(packet.user.prompt).toBe(prompt);
+      expect(JSON.stringify(packet.user)).not.toContain("Set Nominal Rate");
+      expect(payload).not.toContain("private_");
+    }
+    const key = reviewIdentity(state, "same-draft");
+    const reviewer = check(async () => pass);
+    await reviewer.review(key, reviewPacket(state, draft), signal);
+    expect(reviewer.allows(key)).toBe(true);
+    suggestions.options = options.map(({ number }, i) => ({ number, text: options[1 - i]!.text }));
+    expect(reviewer.allows(reviewIdentity(state, "same-draft"))).toBe(false);
+
+    for (const overrides of [
+      { conversationId: "other" }, { workspace: { ...workspace, projectId: "other" } },
+      { workspace: { ...workspace, vdtId: "other" } }, { conversationContext: undefined },
+      { executionBindingId: undefined }, { providerId: "model_agent", executionBindingId: "one_use" }
+    ]) {
+      const changed = { ...state, request: { ...request, ...overrides } };
+      expect(JSON.parse(reviewPacket(changed, draft))).not.toHaveProperty("unconfirmedAssistantOptions");
+    }
+    delete state.request.conversationContext!.scope;
+    expect(JSON.parse(reviewPacket(state, draft))).not.toHaveProperty("unconfirmedAssistantOptions");
+  });
+
   it("shows the reviewer a shared input and its primary parent when another formula user is edited", () => {
     const before = structuredClone(productionVolumeProject);
     const root = before.graph.nodes.find(n => n.id === before.rootNodeId)!;

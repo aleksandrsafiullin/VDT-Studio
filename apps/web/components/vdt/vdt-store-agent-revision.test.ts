@@ -398,8 +398,10 @@ it.each([
       .find((node) => node.id === "manual_driver")).toMatchObject({ baselineValue: 1 });
     expect(storage.listVdtRevisions(vdtId)).toHaveLength(3);
 
-    // The server also refuses stale starts, including old clients that omit CAS.
-    expect(() => runs.createRun(startRequest!)).toThrowError(expect.objectContaining({ code: "REVISION_CONFLICT" }));
+    // The original object still carries the first submission's ticket. A
+    // different start from the stale base must independently fail its CAS.
+    expect(() => runs.createRun(startRequest!)).toThrowError("This agent request was already submitted.");
+    expect(() => runs.createRun({ ...startRequest! })).toThrowError(expect.objectContaining({ code: "REVISION_CONFLICT" }));
     const { expectedRevision: _expectedRevision, ...legacyWorkspace } = startRequest!.workspace!;
     const legacyRun = runs.createRun({ ...startRequest!, workspace: legacyWorkspace });
     expect(() => runs.updateRun(legacyRun.runId, { draftProject: initial })).toThrowError(expect.objectContaining({ code: "REVISION_CONFLICT" }));

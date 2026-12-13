@@ -480,6 +480,14 @@ The host supplies `unconfirmedAssistantOptions` separately from evidence and
 confirmed knowledge. One-use API bindings, Apple and mutable defaults are
 excluded. The model must resolve ambiguity with the user.
 
+For a scoped editor review the reviewer sees only the numbered labels in
+a separate untrusted field. The projection omits message and run identifiers
+and the full prior answer. The reviewer checks the chosen target and effect
+even if two alternatives have the same total. Missing evidence for a choice
+calls for clarification. A later correction or partial selection still
+controls the proposal. The option list, conversation, provider and binding
+participate in the private review fingerprint.
+
 In continued work, the Supervisor checks a conservative subset of explicit
 English and Russian requests against the current graph, saved scenarios and
 new version snapshots before issuing a finish receipt. Missing items return
