@@ -283,6 +283,18 @@ describe("Agent progress and verified changes", () => {
     expect(html).not.toContain("agent-saved-interrupted");
   });
 
+  it("keeps a local draft warning visible next to the successful server commit", () => {
+    const html = renderRun({ ...editedRun(), status: "succeeded" }, {
+      status: "error", message: "Your local draft is still on the canvas."
+    });
+    expect(html).toContain("Needs attention");
+    expect(html).toContain("Saved revision 2");
+    expect(html).toContain("agent-hard-error");
+    expect(html).toContain("Your local draft is still on the canvas.");
+    expect(html).not.toContain("Interruption details");
+    expect(html).not.toContain("VDT ready");
+  });
+
   it("shows a proven commit after process loss without suggesting a repeat or claiming completion", () => {
     const run = editedRun();
     run.status = "recovery_required";

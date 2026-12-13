@@ -484,7 +484,10 @@ function useRevisionCheck(activity: GenerateActivityState) {
   const scoped = check?.source === original ? check : undefined;
   const run = scoped?.snapshot ?? original;
   const result = useMemo(() => run && agentRevisionResult(run), [run]);
-  const interrupted = activity.status === "error" || activity.status === "recovery_required" || activity.status === "cancelled";
+  // A completed run can still leave a newer local edit on the canvas.
+  // Keep that editor warning visible alongside the saved revision.
+  const interrupted = (activity.status === "error" && original?.status !== "succeeded")
+    || activity.status === "recovery_required" || activity.status === "cancelled";
   const missingComment = interrupted && result?.kind === "saved" && result.missingComment;
   const unknown = interrupted && !!result && (result.kind === "unconfirmed" || (result.kind === "unchanged"
     && run?.status !== "failed" && run?.status !== "cancelled" && run?.status !== "recovery_required"));

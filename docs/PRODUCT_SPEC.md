@@ -9,6 +9,8 @@ The editor keeps local changes when looking up an old report. A confirmed
 save, a missing closing message and an undelivered workbook have separate
 states. If evidence is incomplete, inspect version history before retrying.
 Opening an existing workbook link again only downloads the saved export.
+If a newer local draft stays on the canvas, the panel keeps its warning
+visible alongside the revision saved by the agent.
 
 The composer explains connection scope, keeps a draft during setup and supports
 typed answers for eligible pending questions. A typed reply cannot approve a
