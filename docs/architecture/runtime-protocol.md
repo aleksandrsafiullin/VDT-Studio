@@ -8,6 +8,19 @@ report requires both conversation and run IDs. The endpoint returns
 non-cacheable JSON and does not transfer execution authority. It adds no
 sidecar message or new on-disk schema.
 
+History lookup opens an existing profile through a read-only SQLite connection
+and verifies the current schema and migration evidence. Listing commands,
+rejecting a lookup or inspecting an active run leaves pending revisions alone.
+An eligible report opens the ordinary database, where startup recovery still
+finishes expired revision attempts under ADR-004. The host checks the scope,
+request hash and execution owner again before loading the report. Reading a
+report never calls a model.
+
+For a ticketed submission the browser verifies the server's run ID against
+the ID derived from the original start ticket and the public snapshot.
+The same check applies after a lost start response. A mismatch cannot
+admit a different command into the current editor.
+
 ## Apple capability and update status
 
 The preview can report the system model display name and variant when

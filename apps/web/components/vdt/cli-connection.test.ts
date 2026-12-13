@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentExecutionBindingSelection } from "@/lib/agent-client";
+import { expectedStartRunId } from "@/lib/agent-start-ticket";
 import { useCliConnectionCheck } from "@/lib/cli-connection-state";
 import { DEFAULT_EXECUTION_SETTINGS, type ExecutionSettings } from "@/lib/execution-mode-catalog";
 import { CliConnection } from "./cli-connection";
@@ -147,8 +148,9 @@ it("sends an ordinary chat on the same binding without waiting for the warmup", 
       return new Promise(resolve => { finish = resolve; });
     }
     if (init?.method !== "POST") return Response.json(catalog);
-    return Response.json({ ok: true, runId: "chat", snapshot: {
-      runId: "chat", status: "succeeded", phase: "reporting", request: JSON.parse(String(init.body)),
+    const runId = await expectedStartRunId(new Headers(init.headers).get("x-vdt-start-id")!);
+    return Response.json({ ok: true, runId, snapshot: {
+      runId, status: "succeeded", phase: "reporting", request: JSON.parse(String(init.body)),
       events: [], chatMessages: [], selectedSkills: [], createdAt: "2026-12-13T11:00:00Z", updatedAt: "2026-12-13T11:00:00Z"
     } });
   });

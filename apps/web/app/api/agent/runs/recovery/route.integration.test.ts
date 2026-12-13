@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { AgentRunStore, type VdtAgentStartRequest } from "@vdt-studio/vdt-agent-runtime";
@@ -18,6 +18,46 @@ const request = (query: object, originOverride = origin) => new Request(url, {
   method: "POST", headers: { ...headers, origin: originOverride }, body: JSON.stringify(query)
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+function interruptUnrelatedRevision(dataDir: string) {
+  const projectId = "unrelated_project";
+  const vdtId = "unrelated_tree";
+  const db = openVdtDatabase(process.cwd(), {
+    dataDir, revisionLeaseMs: 0,
+    faultInjector(point) {
+      if (point === "after_final_published") throw new Error("Interrupted publication");
+    }
+  });
+  try {
+    db.createProject({ id: projectId, name: "Unrelated project" });
+    db.createVdt({ id: vdtId, projectId, name: "Other tree", rootKpi: "Production" });
+    const runtime = db.getProjectRuntimeState(projectId)!;
+    expect(() => db.commitVdtRevision({
+      projectId, vdtId, actor: createStorageWriteActor(projectId),
+      command: {
+        schemaVersion: "revision_commit.v2", idempotencyKey: "interrupted_publication",
+        expectedActiveRevisionId: null, expectedActiveContentIdentity: null, expectedCommitGeneration: 0,
+        expectedRuntimeGeneration: runtime.runtimeGeneration, expectedGenerationVersion: runtime.generationVersion,
+        intent: { source: "user", summary: null, validation: null, calculation: null }
+      }, project: structuredClone(productionVolumeProject)
+    })).toThrow("Interrupted publication");
+    const head = db.getVdtRevisionHead(vdtId)!;
+    expect(head).toMatchObject({ pendingRevisionId: expect.any(String), activeRevisionId: null, commitGeneration: 0 });
+    return { vdtId, head };
+  } finally { db.close(); }
+}
+
+it("does not bootstrap a missing profile for a history lookup", async () => {
+  const directory = mkdtempSync(resolve(tmpdir(), "vdt-missing-history-"));
+  try {
+    const profile = resolve(directory, "unopened");
+    vi.stubEnv("VDT_APP_MODE", "development_web");
+    vi.stubEnv("VDT_DATA_DIR", profile);
+    const recovery = await import("./route");
+    expect((await recovery.POST(request(tree))).status).toBe(503);
+    expect(existsSync(profile)).toBe(false);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
 
 it("locates two identical requests without browser storage and never takes control of the other window", async () => {
   vi.resetModules();
@@ -70,6 +110,7 @@ it("locates two identical requests without browser storage and never takes contr
     expect(first.runId).not.toBe(second.runId);
 
     const recovery = await import("./route");
+    const pending = interruptUnrelatedRevision(dataDir);
     const selection = { ...chat, runId: first.runId };
     const list = await (await recovery.POST(request(tree))).json();
     expect(list.starts).toHaveLength(2);
@@ -79,7 +120,8 @@ it("locates two identical requests without browser storage and never takes contr
     }
     expect((await recovery.POST(request(selection, "https://other.example"))).status).toBe(403);
     expect((await recovery.POST(request({ ...tree, runId: first.runId }))).status).toBe(400);
-    for (const wrong of [{ vdtId: "other" }, { projectId: "other" }, { conversationId: "another_chat" }]) {
+    for (const wrong of [{ vdtId: "other" }, { projectId: "other" }, { conversationId: "another_chat" },
+      { runId: "start_" + "0".repeat(32) }]) {
       expect((await recovery.POST(request({ ...selection, ...wrong }))).status).toBe(404);
     }
     expect(await (await recovery.POST(request({ ...chat, conversationId: "another_chat" }))).json()).toEqual({ ok: true, starts: [] });
@@ -99,6 +141,17 @@ it("locates two identical requests without browser storage and never takes contr
     const controller = new AbortController();
     expect(await inspect({ ...chat, runId: second.runId }, controller.signal)).toBe("active");
     expect(store.getState().agentRun).toBeUndefined();
+    // List, rejected scopes, absent IDs and live entries must leave expired
+    // publications alone. A normal application open must still complete them.
+    expect(db.getVdtRevisionHead(pending.vdtId)).toEqual(pending.head);
+    const restarted = openVdtDatabase(process.cwd(), { dataDir });
+    try {
+      expect(restarted.getVdtRevisionHead(pending.vdtId)).toMatchObject({
+        activeRevisionId: pending.head.pendingRevisionId, pendingRevisionId: null, commitGeneration: 1
+      });
+      expect(restarted.listVdtRevisions(pending.vdtId)).toHaveLength(1);
+      expect(await (await recovery.POST(request(tree))).json()).toEqual(list);
+    } finally { restarted.close(); }
     const late = inspect(selection, controller.signal);
     controller.abort();
     expect(await late).toBe("unavailable");

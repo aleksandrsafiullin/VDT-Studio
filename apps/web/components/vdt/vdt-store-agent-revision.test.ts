@@ -12,6 +12,8 @@ import { createStorageWriteActor } from "@/app/api/vdt/storage-write-adapter";
 import { GET as load } from "@/app/api/vdt/vdts/[vdtId]/route";
 import { GET as revisions, POST as commit } from "@/app/api/vdt/vdts/[vdtId]/revisions/route";
 import { smartKpiBlockedReason } from "@/lib/smart-kpi-transaction";
+import { expectedStartRunId } from "@/lib/agent-start-ticket";
+import { createHash } from "node:crypto";
 import { revisionCasFromHead, runtimeCasFromState, saveStoredVdtRevision } from "@/lib/vdt-storage-client";
 import { GenerateActivityPanel } from "./generate-activity-panel";
 import { navigateAfterWorkspaceSave } from "./workspace-navigation";
@@ -86,7 +88,10 @@ it.each([
         return init?.method === "POST" ? commit(request, params) : revisions(request, params);
       }
       if (url === "/api/agent/runs" && init?.method === "POST") {
-        startRequest = { ...agentStartRequestSchema.parse(await request.json()), providerId: "model_agent" } as VdtAgentStartRequest;
+        const id = request.headers.get("x-vdt-start-id")!;
+        const body = await request.text();
+        startRequest = { ...agentStartRequestSchema.parse(JSON.parse(body)), providerId: "model_agent" } as VdtAgentStartRequest;
+        runs.bindStart(startRequest, await expectedStartRunId(id), createHash("sha256").update(id + "\n" + body).digest("hex"));
         lastRunId = runs.createRun(startRequest).runId;
         runs.updateRun(lastRunId, {
           status: "running",

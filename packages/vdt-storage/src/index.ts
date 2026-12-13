@@ -13,7 +13,7 @@ export * from "./project-files";
 export * from "./skill-library";
 export * from "./skill-files";
 export {
-  admitPackagedWindowsStorage, openVdtDatabase, SqliteVdtDatabase, readProjectManifestFromDatabaseLocation
+  admitPackagedWindowsStorage, openStoredStartReader, openVdtDatabase, SqliteVdtDatabase, readProjectManifestFromDatabaseLocation
 } from "./sqlite";
 export * from "./types";
 

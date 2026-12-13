@@ -471,10 +471,18 @@ export function runStorageMigrationsForNativeProfile(
   runStorageMigrationsForPlatform(db, dataDir, options, process.platform, true);
 }
 
+/** Internal admission for an existing, current profile. History may neither
+ * migrate an old database nor reconcile an unfinished migration. */
+export function verifyStorageForHistory(db: DatabaseSync, dataDir: string): void {
+  const nativeProfile = process.platform === "win32";
+  if (nativeProfile) getWindowsStorageForProfile(dataDir).validate();
+  runStorageMigrationsForPlatform(db, dataDir, "verify-ready", process.platform, nativeProfile);
+}
+
 function runStorageMigrationsForPlatform(
   db: DatabaseSync,
   dataDir: string,
-  options: StorageMigrationOptions,
+  options: StorageMigrationOptions | "verify-ready",
   platform: NodeJS.Platform,
   nativeProfile = false
 ): void {
@@ -498,12 +506,23 @@ function runStorageMigrationsForPlatform(
     ) {
       throw error;
     }
-    persistProductionPreflightChecksumBlockWhenSafe(db, dataDir, options);
+    if (options !== "verify-ready") persistProductionPreflightChecksumBlockWhenSafe(db, dataDir, options);
     throw migrationRecoveryRequired(
       "Production migration runtime artifact verification failed."
     );
   }
   try {
+    if (options === "verify-ready") {
+      enableAndVerifyForeignKeyEnforcement(db);
+      if (
+        userVersion(db) !== sequence5Plan.targetUserVersion ||
+        migrationForeignKeyBlockDirectoryHasEntries(dataDir, "existing") ||
+        !isReadyForPlan(db, dataDir, sequence5Plan)
+      ) {
+        throw migrationRecoveryRequired("Open the profile normally before reading history.");
+      }
+      return;
+    }
     // Sequence 3 must retain its exact V2 target-manifest identity. It is
     // therefore completed as its own fenced attempt before the additive V3
     // manifest is admitted for Sequence 4.
@@ -1812,6 +1831,11 @@ function verifyLaterMigrationStateUnderFence(
   return verified;
 }
 
+function isReadyForPlan(db: DatabaseSync, dataDir: string, plan: ValidatedStorageMigrationPlan): boolean {
+  const verified = verifyDatabaseForPlan(db, dataDir, plan, undefined, true);
+  return verified.currentSequence === plan.targetSequence && verified.activeAttempt === null;
+}
+
 function runLaterMigrations(
   db: DatabaseSync,
   dataDir: string,
@@ -1833,15 +1857,10 @@ function runLaterMigrations(
   }
   if (
     !hasPreliminaryRecoveryArtifacts &&
-    preliminaryVersion === plan.targetUserVersion
+    preliminaryVersion === plan.targetUserVersion &&
+    isReadyForPlan(db, dataDir, plan)
   ) {
-    const preliminary = verifyDatabaseForPlan(db, dataDir, plan, undefined, true);
-    if (
-      preliminary.currentSequence === plan.targetSequence &&
-      preliminary.activeAttempt === null
-    ) {
-      return;
-    }
+    return;
   }
 
   db.exec(
@@ -5543,11 +5562,12 @@ function migrationForeignKeyBlockDirectory(dataDir: string): string {
 }
 
 function migrationForeignKeyBlockDirectoryHasEntries(
-  dataDir: string
+  dataDir: string,
+  mode: "ensure" | "existing" = "ensure"
 ): boolean {
   let directory: MigrationForeignKeyBlockDirectoryHandle | undefined;
   try {
-    directory = openMigrationForeignKeyBlockDirectory(dataDir);
+    directory = openMigrationForeignKeyBlockDirectory(dataDir, mode);
     validateMigrationForeignKeyBlockDirectory(directory);
     const entries = "native" in directory ? directory.native.list() : fs.readdirSync(directory.path);
     validateMigrationForeignKeyBlockDirectory(directory);
@@ -5570,13 +5590,15 @@ function migrationForeignKeyBlockDirectoryHasEntries(
 }
 
 function openMigrationForeignKeyBlockDirectory(
-  dataDir: string
+  dataDir: string,
+  mode: "ensure" | "existing" = "ensure"
 ): MigrationForeignKeyBlockDirectoryHandle {
   if (process.platform === "win32") {
     const profile = getWindowsStorageForProfile(dataDir);
-    const migrations = profile.ensureChild("migrations");
+    const child = mode === "ensure" ? "ensureChild" : "openChild";
+    const migrations = profile[child]("migrations");
     try {
-      return { path: migrationForeignKeyBlockDirectory(dataDir), native: migrations.ensureChild("migration-blocks") };
+      return { path: migrationForeignKeyBlockDirectory(dataDir), native: migrations[child]("migration-blocks") };
     } finally {
       migrations.close();
     }
@@ -5599,7 +5621,7 @@ function openMigrationForeignKeyBlockDirectory(
     effectiveUid,
     undefined
   );
-  const migrationCreated = ensureOwnedMigrationDirectory(
+  const migrationCreated = mode === "ensure" && ensureOwnedMigrationDirectory(
     migrationDir,
     effectiveUid,
     0o700
@@ -5624,7 +5646,7 @@ function openMigrationForeignKeyBlockDirectory(
     fsyncOwnedMigrationDirectory(migrationDir, effectiveUid);
     fsyncOwnedMigrationDirectory(dataDir, effectiveUid);
   }
-  const blockCreated = ensureOwnedMigrationDirectory(
+  const blockCreated = mode === "ensure" && ensureOwnedMigrationDirectory(
     blockDir,
     effectiveUid,
     0o700

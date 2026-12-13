@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi, type MockedFunction } from "vitest";
 import { cloneProject, productionVolumeProject, reconcileIncomingKpiPlan, type VdtChangeSet } from "@vdt-studio/vdt-core";
 import { DEFAULT_EXECUTION_SETTINGS, type ExecutionSettings } from "@/lib/execution-mode-catalog";
+import { expectedStartRunId } from "@/lib/agent-start-ticket";
 import type { VdtAgentRunSnapshot } from "@/lib/agent-client";
 import { resolveSelectedCliReadiness } from "@/lib/cli-readiness";
 
@@ -141,13 +142,24 @@ function agentExecutionBindingsGetResponse(options?: {
   };
 }
 
+function postedRunId(init: RequestInit | undefined) {
+  const id = new Headers(init?.headers).get("x-vdt-start-id");
+  if (!id) throw new Error("Missing agent start receipt.");
+  return expectedStartRunId(id);
+}
+
+function submittedRunId() {
+  return postedRunId(vi.mocked(fetch).mock.calls.find(([url, init]) =>
+    String(url).endsWith("/api/agent/runs") && init?.method === "POST")?.[1]);
+}
+
 function respondAgentRunsEndpoint(
   url: string,
   init: RequestInit | undefined,
   options: {
     bindings?: ReturnType<typeof agentExecutionBindingsGetResponse>;
     admission?: Response | undefined;
-    onPost: (init?: RequestInit) => Response | Promise<Response>;
+    onPost: (init: RequestInit, runId: string) => Response | Promise<Response>;
   }
 ): Response | Promise<Response> | null {
   if (url.endsWith("/api/agent/bindings/provider") && init?.method === "POST") {
@@ -161,13 +173,12 @@ function respondAgentRunsEndpoint(
   }
   if (!url.endsWith("/api/agent/runs")) return null;
   if (init?.method === "POST") {
-    return options.onPost(init);
+    return postedRunId(init).then(runId => options.onPost(init, runId));
   }
   return jsonResponse(options.bindings ?? agentExecutionBindingsGetResponse());
 }
 
 function mockAgentStartFetch(
-  runId = "agent-run-start-1",
   bindings: ReturnType<typeof agentExecutionBindingsGetResponse> = agentExecutionBindingsGetResponse(),
   admission?: Response
 ) {
@@ -181,7 +192,7 @@ function mockAgentStartFetch(
     const agentRunsResponse = respondAgentRunsEndpoint(url, init, {
       bindings,
       admission,
-      onPost: (postInit) => ({
+      onPost: (postInit, runId) => ({
         ok: true,
         status: 200,
         text: async () => JSON.stringify({
@@ -373,14 +384,14 @@ describe("vdt-store change-set workflow", () => {
     fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const agentRunsResponse = respondAgentRunsEndpoint(url, init, {
-        onPost: (postInit) => ({
+        onPost: (postInit, runId) => ({
           ok: true,
           status: 200,
           text: async () => JSON.stringify({
             ok: true,
-            runId: "agent-run-start-1",
+            runId,
             snapshot: {
-              runId: "agent-run-start-1",
+              runId,
               status: "needs_user_input",
               phase: "asking_clarifying_questions",
               request: JSON.parse(String(postInit?.body)),
@@ -463,7 +474,7 @@ describe("vdt-store change-set workflow", () => {
   });
 
   it("startAgentRun stops when the trusted host rejects a custom BYOK endpoint", async () => {
-    const fetchMock = mockAgentStartFetch("agent-run-unbound", agentExecutionBindingsGetResponse({ empty: true }),
+    const fetchMock = mockAgentStartFetch(agentExecutionBindingsGetResponse({ empty: true }),
       jsonResponse({ ok: false, error: "This custom endpoint must be configured on the trusted host before API chat can use it." }, 400));
     useVdtStudioStore.setState({
       executionSettings: { ...byokExecutionSettings(), gatewayPresetId: "custom", customizeBaseUrl: true, baseUrl: "https://gateway.example/v1" },
@@ -492,7 +503,6 @@ describe("vdt-store change-set workflow", () => {
 
   it("startAgentRun rejects an admitted binding whose backend does not match the selected API", async () => {
     const fetchMock = mockAgentStartFetch(
-      "agent-run-mismatch",
       agentExecutionBindingsGetResponse({ backendId: "mock" }),
       jsonResponse({ ok: true, binding: { bindingId: "api_byok_session_wrong", executionProfile: "model_agent", backendId: "mock", modelId: "gpt-test" } })
     );
@@ -522,7 +532,7 @@ describe("vdt-store change-set workflow", () => {
   });
 
   it("direct OpenAI skips catalog discovery, admits the session and keeps the key out of the run", async () => {
-    const fetchMock = mockAgentStartFetch("agent-run-admitted", agentExecutionBindingsGetResponse({ empty: true }));
+    const fetchMock = mockAgentStartFetch(agentExecutionBindingsGetResponse({ empty: true }));
     useVdtStudioStore.setState({ executionSettings: byokExecutionSettings(), brief: { rootKpi: "Excavation", unit: "t", timePeriod: "Year" } });
     await expect(useVdtStudioStore.getState().startAgentRun("Build the draft")).resolves.toBe(true);
     expect(fetchMock.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
@@ -537,7 +547,7 @@ describe("vdt-store change-set workflow", () => {
   });
 
   it("startAgentRun can select a discovered server binding without sending provider authority", async () => {
-    const fetchMock = mockAgentStartFetch("agent-run-bound-model");
+    const fetchMock = mockAgentStartFetch();
 
     const started = await useVdtStudioStore.getState().startAgentRun(
       "Build through the bound Model Agent.",
@@ -574,14 +584,14 @@ describe("vdt-store change-set workflow", () => {
     fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const agentRunsResponse = respondAgentRunsEndpoint(url, init, {
-        onPost: (postInit) => ({
+        onPost: (postInit, runId) => ({
           ok: true,
           status: 200,
           text: async () => JSON.stringify({
             ok: true,
-            runId: "agent-run-continue-1",
+            runId,
             snapshot: {
-              runId: "agent-run-continue-1",
+              runId,
               status: "running",
               phase: "planning_decomposition",
               request: JSON.parse(String(postInit?.body)),
@@ -751,7 +761,7 @@ describe("vdt-store change-set workflow", () => {
 
   it("startAgentRun blocks when activeVdtId is set without activeProjectId", async () => {
     const vdtId = "vdt_orphan_001";
-    const fetchMock = mockAgentStartFetch("agent-run-blocked");
+    const fetchMock = mockAgentStartFetch();
     const project = {
       ...cloneProject(productionVolumeProject),
       id: "project_ore_shipped_by_dump_trucks"
@@ -784,7 +794,7 @@ describe("vdt-store change-set workflow", () => {
   });
 
   it.each(["calendar_time", "unplanned_downtime", "deleted-kpi"])("new chat captures the current valid selection %s for an open VDT", async (selectedNodeId) => {
-    mockAgentStartFetch("agent-run-selected-kpi");
+    mockAgentStartFetch();
     useVdtStudioStore.setState({
       project: cloneProject(productionVolumeProject),
       selectedNodeId,
@@ -801,7 +811,7 @@ describe("vdt-store change-set workflow", () => {
   });
 
   it("forwards Automatic as an explicit opt-in with the original chat request", async () => {
-    mockAgentStartFetch("agent-run-automatic-outcome");
+    mockAgentStartFetch();
     useVdtStudioStore.setState({ executionSettings: byokExecutionSettings() });
     const prompt = "Построй дерево, замеры будут позже.";
     expect(await useVdtStudioStore.getState().startAgentRun(prompt, { outcomeSelection: "automatic" })).toBe(true);
@@ -830,7 +840,7 @@ describe("vdt-store change-set workflow", () => {
   });
 
   it.each(["dismissed", "explicit_null"])("starts a whole-tree chat without restoring the inspector selection: %s", async (scope) => {
-    mockAgentStartFetch("agent-run-whole-tree");
+    mockAgentStartFetch();
     useVdtStudioStore.setState({
       project: cloneProject(productionVolumeProject), selectedNodeId: "calendar_time",
       workspace: { ...useVdtStudioStore.getState().workspace, activeProjectId: "context-project", activeVdtId: "context-tree" },
@@ -846,7 +856,7 @@ describe("vdt-store change-set workflow", () => {
   });
 
   it("startAgentRun with empty graph uses generate_vdt without input.project", async () => {
-    mockAgentStartFetch("agent-run-generate-empty");
+    mockAgentStartFetch();
     useVdtStudioStore.setState({
       project: emptyGraphProject(),
       workspace: {
@@ -875,7 +885,7 @@ describe("vdt-store change-set workflow", () => {
   });
 
   it("startAgentRun with nodes but no activeVdtId uses generate_vdt without input.project", async () => {
-    mockAgentStartFetch("agent-run-generate-no-vdt");
+    mockAgentStartFetch();
     useVdtStudioStore.setState({
       project: cloneProject(productionVolumeProject),
       executionSettings: byokExecutionSettings(),
@@ -1398,13 +1408,13 @@ describe("vdt-store change-set workflow", () => {
     fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const agentRunsResponse = respondAgentRunsEndpoint(url, init, {
-        onPost: (postInit) => {
+        onPost: (postInit, runId) => {
           capturedStartBody = JSON.parse(String(postInit?.body)) as Record<string, unknown>;
           return jsonResponse({
             ok: true,
-            runId: "agent-run-continue-project",
+            runId,
             snapshot: runtimeSnapshotFixture({
-              runId: "agent-run-continue-project",
+              runId,
               status: "running",
               phase: "building_graph",
               completedAt: undefined,
@@ -1949,13 +1959,13 @@ describe("vdt-store cli rescan", () => {
       const url = String(input);
       const agentRunsResponse = respondAgentRunsEndpoint(url, init, {
         bindings: agentExecutionBindingsGetResponse({ externalBackendId: "cursor_subscription" }),
-        onPost: (postInit) => {
+        onPost: (postInit, runId) => {
           capturedBody = JSON.parse(String(postInit?.body)) as Record<string, unknown>;
           return jsonResponse({
             ok: true,
-            runId: "agent-run-cursor",
+            runId,
             snapshot: runtimeSnapshotFixture({
-              runId: "agent-run-cursor",
+              runId,
               request: capturedBody
             })
           });
@@ -2007,7 +2017,7 @@ describe("vdt-store cli rescan", () => {
       expect(JSON.stringify(capturedBody)).not.toContain("pairingToken");
       const state = useVdtStudioStore.getState();
       expect(state.aiError).toBeUndefined();
-      expect(state.agentRun?.runId).toBe("agent-run-cursor");
+      expect(state.agentRun?.runId).toBe(await submittedRunId());
       expect(state.isGenerating).toBe(false);
     } finally {
       vi.unstubAllEnvs();
@@ -2022,13 +2032,13 @@ describe("vdt-store cli rescan", () => {
       const url = String(input);
       const agentRunsResponse = respondAgentRunsEndpoint(url, init, {
         bindings: agentExecutionBindingsGetResponse({ empty: true }),
-        onPost: (postInit) => {
+        onPost: (postInit, runId) => {
           capturedBody = JSON.parse(String(postInit?.body)) as Record<string, unknown>;
           return jsonResponse({
             ok: true,
-            runId: "agent-run-codex",
+            runId,
             snapshot: runtimeSnapshotFixture({
-              runId: "agent-run-codex",
+              runId,
               request: capturedBody
             })
           });
@@ -2158,10 +2168,10 @@ describe("vdt-store generate activity", () => {
         const url = String(input);
         const agentRunsResponse = respondAgentRunsEndpoint(url, init, {
           bindings: agentExecutionBindingsGetResponse({ backendId: "mock" }),
-          onPost: () => jsonResponse({
+          onPost: (_postInit, runId) => jsonResponse({
             ok: true,
-            runId: "agent-run-store-1",
-            snapshot: runtimeSnapshotFixture()
+            runId,
+            snapshot: runtimeSnapshotFixture({ runId })
           })
         });
         if (agentRunsResponse) return agentRunsResponse;
@@ -2201,7 +2211,7 @@ describe("vdt-store generate activity", () => {
     expect(state.generateActivity?.runId).toBeTruthy();
     expect(state.generateActivity?.completedAt).toBeTruthy();
     expect(state.generateActivity?.agentRun).toMatchObject({
-      runId: "agent-run-store-1",
+      runId: await submittedRunId(),
       selectedSkills: expect.arrayContaining([expect.objectContaining({ id: "mining.production_volume" })])
     });
     expect(state.generateActivity?.agentEvents?.map((event) => event.type)).toEqual(expect.arrayContaining([
@@ -2427,13 +2437,13 @@ describe("vdt-store generate activity", () => {
       const url = String(input);
       const agentRunsResponse = respondAgentRunsEndpoint(url, init, {
         bindings: agentExecutionBindingsGetResponse({ externalBackendId: "codex_subscription" }),
-        onPost: (postInit) => {
+        onPost: (postInit, runId) => {
           capturedStartBody = JSON.parse(String(postInit?.body)) as Record<string, unknown>;
           return jsonResponse({
             ok: true,
-            runId: "agent-run-local-cli",
+            runId,
             snapshot: runtimeSnapshotFixture({
-              runId: "agent-run-local-cli",
+              runId,
               request: capturedStartBody,
               executionSummary: { backendId: "codex_subscription" }
             })
@@ -2490,7 +2500,7 @@ describe("vdt-store generate activity", () => {
     });
     expect(activity?.summary).toBe("Validation result: Graph validation passed.");
     expect(activity?.agentRun).toMatchObject({
-      runId: "agent-run-local-cli",
+      runId: await submittedRunId(),
       status: "succeeded",
       selectedSkills: expect.arrayContaining([expect.objectContaining({ id: "mining.production_volume" })])
     });
@@ -2510,13 +2520,13 @@ describe("vdt-store generate activity", () => {
       const url = String(input);
       const agentRunsResponse = respondAgentRunsEndpoint(url, init, {
         bindings: agentExecutionBindingsGetResponse({ externalBackendId: "codex_subscription" }),
-        onPost: (postInit) => {
+        onPost: (postInit, runId) => {
           capturedStartBody = JSON.parse(String(postInit?.body)) as Record<string, unknown>;
           return jsonResponse({
             ok: true,
-            runId: "agent-run-needs-input",
+            runId,
             snapshot: runtimeSnapshotFixture({
-              runId: "agent-run-needs-input",
+              runId,
               status: "needs_user_input",
               phase: "asking_clarifying_questions",
               request: capturedStartBody,
@@ -2541,15 +2551,15 @@ describe("vdt-store generate activity", () => {
         }
       });
       if (agentRunsResponse) return agentRunsResponse;
-      if (url.endsWith("/api/agent/runs/agent-run-needs-input/cancel")) {
+      if (url.endsWith(`/api/agent/runs/${await submittedRunId()}/cancel`)) {
         cancelRequested = true;
         return jsonResponse({ ok: true });
       }
-      if (url.endsWith("/api/agent/runs/agent-run-needs-input")) {
+      if (url.endsWith(`/api/agent/runs/${await submittedRunId()}`)) {
         return jsonResponse({
           ok: true,
           snapshot: runtimeSnapshotFixture({
-            runId: "agent-run-needs-input",
+            runId: await submittedRunId(),
             status: "cancelled",
             phase: "asking_clarifying_questions",
             request: capturedStartBody,
@@ -2622,11 +2632,11 @@ describe("vdt-store generate activity", () => {
       const url = String(input);
       const agentRunsResponse = respondAgentRunsEndpoint(url, init, {
         bindings: agentExecutionBindingsGetResponse({ backendId: "mock" }),
-        onPost: () => jsonResponse({
+        onPost: (_postInit, runId) => jsonResponse({
           ok: true,
-          runId: "agent-run-cancel",
+          runId,
           snapshot: runtimeSnapshotFixture({
-            runId: "agent-run-cancel",
+            runId,
             status: "running",
             phase: "building_graph",
             finalReport: undefined,
@@ -2641,15 +2651,15 @@ describe("vdt-store generate activity", () => {
         })
       });
       if (agentRunsResponse) return agentRunsResponse;
-      if (url.endsWith("/api/agent/runs/agent-run-cancel/cancel")) {
+      if (url.endsWith(`/api/agent/runs/${await submittedRunId()}/cancel`)) {
         cancelRequested = true;
         return jsonResponse({ ok: true });
       }
-      if (url.endsWith("/api/agent/runs/agent-run-cancel")) {
+      if (url.endsWith(`/api/agent/runs/${await submittedRunId()}`)) {
         return jsonResponse({
           ok: true,
           snapshot: runtimeSnapshotFixture({
-            runId: "agent-run-cancel",
+            runId: await submittedRunId(),
             status: "cancelled",
             phase: "building_graph",
             finalReport: undefined,
@@ -2695,13 +2705,13 @@ describe("vdt-store generate activity", () => {
       const url = String(input);
       const agentRunsResponse = respondAgentRunsEndpoint(url, init, {
         bindings: agentExecutionBindingsGetResponse({ backendId: "mock" }),
-        onPost: (postInit) => {
+        onPost: (postInit, runId) => {
           const request = JSON.parse(String(postInit?.body)) as Record<string, unknown>;
           return jsonResponse({
             ok: true,
-            runId: "agent-run-no-legacy",
+            runId,
             snapshot: runtimeSnapshotFixture({
-              runId: "agent-run-no-legacy",
+              runId,
               request
             })
           });

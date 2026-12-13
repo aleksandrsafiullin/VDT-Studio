@@ -39,19 +39,43 @@ try {
     throw 'Installer changed during staging.'
   }
   $result.phase = 'install'
+  $timer = [Diagnostics.Stopwatch]::StartNew()
   $process = Start-Process -FilePath $installer -ArgumentList @('/S', "/D=$installed") -WorkingDirectory $private `
     -RedirectStandardOutput "$log.out" -RedirectStandardError "$log.err" -PassThru
-  if (!$process.WaitForExit(120000) -or $process.ExitCode -ne 0) { throw 'NSIS did not complete successfully.' }
+  if (!$process.WaitForExit(120000)) { throw 'NSIS timed out.' }
+  $result.installMs = $timer.ElapsedMilliseconds
+  $result.installerExitCode = $process.ExitCode
+  if ($process.ExitCode -ne 0) { throw 'NSIS did not complete successfully.' }
   $process = $null
-  $result.phase = 'installed-identity'
-  $build = Get-Content -Raw -LiteralPath (Join-Path $installed 'build-info.json') | ConvertFrom-Json
+  $result.phase = 'installed-layout'
+  $buildInfo = Join-Path $installed 'build-info.json'
   $addon = Join-Path $installed 'runtime/windows-storage.node'
-  if ($build.sourceCommit -cne $receipt.sourceCommit -or $build.version -cne $receipt.version -or
-      $build.platform -cne 'win32' -or $build.architecture -cne 'x64' -or $build.dirty -ne $false -or
-      (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash -ine $receipt.applicationSha256 -or
-      (Get-FileHash -Algorithm SHA256 -LiteralPath $addon).Hash -ine $receipt.addonSha256) {
-    throw 'The installed runtime differs from the verified build.'
+  $result.requestedDirectory = Test-Path -LiteralPath $installed -PathType Container
+  $result.defaultDirectory = Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'VDT Studio') -PathType Container
+  $result.buildInfoPresent = Test-Path -LiteralPath $buildInfo -PathType Leaf
+  $result.executablePresent = Test-Path -LiteralPath $exe -PathType Leaf
+  $result.addonPresent = Test-Path -LiteralPath $addon -PathType Leaf
+  if (!$result.buildInfoPresent -or !$result.executablePresent -or !$result.addonPresent) {
+    throw 'The installer did not populate the requested directory.'
   }
+  $result.phase = 'installed-build-info'
+  $build = Get-Content -Raw -LiteralPath $buildInfo | ConvertFrom-Json
+  $result.commitMatches = $build.sourceCommit -ceq $receipt.sourceCommit
+  $result.versionMatches = $build.version -ceq $receipt.version
+  $result.targetMatches = $build.platform -ceq 'win32' -and $build.architecture -ceq 'x64'
+  $result.cleanSource = $build.dirty -is [bool] -and !$build.dirty
+  if (!$result.commitMatches -or !$result.versionMatches -or !$result.targetMatches -or !$result.cleanSource) {
+    throw 'The installed build information differs from the verified build.'
+  }
+  $result.phase = 'installed-executable-hash'
+  if ($receipt.validationOnly -isnot [bool] -or !$receipt.validationOnly) { throw 'This smoke only accepts unsigned validation builds.' }
+  $hashes = & (Join-Path $PSScriptRoot 'windows-installer-identity.ps1') -Executable $exe -StagedSha256 $receipt.applicationSha256
+  $result.installedExeSha256 = $hashes.installedSha256
+  $result.stagedExeSha256 = $hashes.stagedSha256
+  $result.nsisMarkerOffset = $hashes.nsisMarkerOffset
+  $result.phase = 'installed-addon-hash'
+  $result.installedAddonSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $addon).Hash.ToLowerInvariant()
+  if ($result.installedAddonSha256 -cne $receipt.addonSha256) { throw 'Installed storage add-on hash mismatch.' }
   foreach ($attempt in 1, 2) {
     $result.phase = "launch-$attempt"
     $process = Start-Process -FilePath $exe -WorkingDirectory $installed -PassThru `
@@ -61,7 +85,12 @@ try {
     do {
       Start-Sleep -Milliseconds 500
       $process.Refresh()
-      if ($process.HasExited -or $timer.Elapsed.TotalSeconds -ge 90) { throw 'Application did not become ready.' }
+      $result.windowSeen = $process.MainWindowHandle -ne [IntPtr]::Zero
+      if ($process.HasExited) {
+        $result.desktopExitCode = $process.ExitCode
+        throw 'Desktop exited before startup.'
+      }
+      if ($timer.Elapsed.TotalSeconds -ge 90) { throw 'Application did not become ready.' }
       if ($process.MainWindowHandle -eq [IntPtr]::Zero) { continue }
       $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($process.Id)")
       $runtimes = @($children | Where-Object { $_.ExecutablePath -ieq (Join-Path $installed 'runtime/node.exe') })
@@ -94,6 +123,12 @@ try {
     $result.launches++
   }
   $result.phase = 'completed'
+} catch {
+  # Paths and process output can contain profile data. Only record safe diagnostics.
+  $result.failureLine = $_.InvocationInfo.ScriptLineNumber
+  $result.errorClass = $_.Exception.GetType().Name
+  $result.hresult = $_.Exception.HResult
+  throw
 } finally {
   if ($process -and !$process.HasExited) { $process.Kill($true); $process.WaitForExit() }
   $result | ConvertTo-Json -Compress

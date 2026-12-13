@@ -39,7 +39,7 @@ async function openFixture(size) {
       runtimeAgentRun: run, agentChatMessages: history },
     workspace: { ...base.workspace, activeProjectId: projectId, activeVdtId: vdtId,
       draftRevisionBase: workspaceDraftBase(head, { schemaVersion: "project_runtime_cas.v1", ...runtime }),
-      projectSummaries: [{ project: { id: projectId }, vdts: [{ vdt: { id: vdtId }, head }], runtimeState: { writeState: "enabled", ...runtime } }] }
+      projectSummaries: [{ project: { id: projectId }, vdts: [{ vdt: { id: vdtId, projectId }, head }], runtimeState: { writeState: "enabled", ...runtime } }] }
   }, true);
   root.render(<div className={shell.shell + " vdt-apple-workspace"}
     style={{ display: "grid", height: "100vh", gridTemplateColumns: "360px minmax(0,1fr)", gap: 10, padding: 12 }}>

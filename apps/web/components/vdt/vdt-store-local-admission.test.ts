@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DEFAULT_EXECUTION_SETTINGS } from "@/lib/execution-mode-catalog";
 import { selectExecutionCategory } from "@/lib/execution-category";
+import { expectedStartRunId } from "@/lib/agent-start-ticket";
 import { useVdtStudioStore as store } from "./vdt-store";
 
 const admissionUrl = "/api/agent/bindings/provider";
@@ -36,7 +37,7 @@ it.each([true, false])("needs one fresh Ollama admission per start and no discov
   const binding = grant("selected", verified);
   const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
     if (url === admissionUrl) return Response.json({ ok: true, binding });
-    const runId = "first-run";
+    const runId = await expectedStartRunId(new Headers(init?.headers).get("x-vdt-start-id")!);
     return Response.json({ ok: true, runId, snapshot: {
       runId, status: "succeeded", phase: "reporting", request: JSON.parse(String(init?.body)),
       events: [], chatMessages: [], selectedSkills: [], createdAt: "2026-12-13T11:00:00Z", updatedAt: "2026-12-13T11:00:00Z"

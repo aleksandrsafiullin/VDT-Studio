@@ -2,7 +2,7 @@
 
 import type { ReasoningEffort } from "@vdt-studio/model-bridge";
 import { recordSupportError } from "./support-error-events";
-import { createStartTicket, expectedStartRunId, type AgentStartTicket } from "./agent-start-ticket";
+import { createStartTicket, expectedStartRunId, validStartHash, validStartId, type AgentStartTicket } from "./agent-start-ticket";
 
 import type {
   AgentRunEventV2,
@@ -80,6 +80,14 @@ export class AgentStartUnconfirmed extends Error {
   constructor() { super("The previous start could not be confirmed. Check saved changes before sending again."); }
 }
 
+/** Both IDs can agree and still belong to another window. Only the receipt
+ * created before dispatch identifies the request this caller may control. */
+export async function verifyStartReceipt(ticket: AgentStartTicket | undefined, result: StartAgentRunResponse) {
+  if (!ticket || !validStartId(ticket.id) || !validStartHash(ticket.hash)) throw new AgentStartUnconfirmed();
+  const expected = await expectedStartRunId(ticket.id);
+  if (result?.ok !== true || result.runId !== expected || result.snapshot?.runId !== expected) throw new AgentStartUnconfirmed();
+}
+
 export type StoredStartScope = { projectId: string; vdtId: string; conversationId?: string | undefined };
 export type StoredStart = { runId: string; conversationId: string; status: string; createdAt: string };
 export type StoredStartSelection = StoredStartScope & Pick<StoredStart, "runId" | "conversationId">;
@@ -106,7 +114,7 @@ export function createAgentClient(fetcher: typeof fetch = fetch): AgentClient {
     });
     if (response.status === 404 && (await response.clone().json())?.error?.code === "START_NOT_FOUND") return;
     const result = await readJsonResponse<StartAgentRunResponse>(response, "The submitted request could not be checked.");
-    if (result.snapshot?.runId !== result.runId || result.runId !== await expectedStartRunId(ticket.id)) throw new AgentStartUnconfirmed();
+    await verifyStartReceipt(ticket, result);
     return result;
   }
   return {
@@ -133,7 +141,7 @@ export function createAgentClient(fetcher: typeof fetch = fetch): AgentClient {
           headers: { "content-type": "application/json", "x-vdt-start-id": ticket.id }, body
         });
         const result = await readJsonResponse<StartAgentRunResponse>(response, "Agent run could not be started.");
-        if (!result.runId || result.snapshot?.runId !== result.runId) throw new AgentStartUnconfirmed();
+        await verifyStartReceipt(ticket, result);
         return result;
       } catch (error) {
         if (error instanceof AgentRequestRejected || (response && !response.ok && response.status < 500)) throw error;

@@ -34,6 +34,24 @@ it("does not attach a different run even if the lookup response is internally co
   await expect(client.recoverStart({ id: crypto.randomUUID(), hash: "a".repeat(64) })).rejects.toThrow("could not be confirmed");
 });
 
+it.each([true, false])("checks a consistent but foreign POST receipt against the submitted ID (owner found: %s)", async found => {
+  const other = await expectedStartRunId(crypto.randomUUID());
+  const fetcher = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+    const id = new Headers(init?.headers).get("x-vdt-start-id")!;
+    const runId = init?.method === "POST" || !found ? other : await expectedStartRunId(id);
+    return Response.json({ ok: true, runId, snapshot: { runId } });
+  });
+  const dispatched = vi.fn();
+  const response = createAgentClient(fetcher).startRun({
+    mode: "generate_vdt", input: { rootKpi: "Output" }, executionBindingId: "test_binding"
+  }, dispatched);
+  if (found) {
+    const result = await response;
+    expect(result.runId).toBe(await expectedStartRunId(dispatched.mock.calls[0]![0].id));
+  } else await expect(response).rejects.toThrow("could not be confirmed");
+  expect(fetcher.mock.calls.map(([, init]) => init?.method ?? "GET")).toEqual(["POST", "GET"]);
+});
+
 it("records only a known recovery code for diagnostics while preserving the request error", async () => {
   const fetcher = vi.fn(async () => Response.json({ error: { code: "MODEL_AGENT_OWNER_ALIVE", message: "Private owner data /Users/person/profile" } }, { status: 409 }));
   await expect(createAgentClient(fetcher).cancel("run")).rejects.toThrow("Private owner data");

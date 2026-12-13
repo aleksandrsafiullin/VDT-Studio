@@ -6,6 +6,7 @@ import {
   assertSafeId,
   canonicalizeJson,
   getWindowsStorageForProfile,
+  openStoredStartReader,
   openVdtDatabase,
   SqliteVdtDatabase,
   validateStrictVdtProjectCommit,
@@ -58,9 +59,16 @@ const DEFAULT_AGENT_PROJECT_ID = "project_agent_workspace";
 const DEFAULT_AGENT_PROJECT_NAME = "VDT Studio workspace";
 const STORAGE_REPLAY_STATE_KEY = "__vdtStorageReplayStateV1";
 
+function agentRunDatabaseOptions(projectRoot: string) {
+  return { dataDir: process.env.VDT_DATA_DIR ?? defaultAgentRunDataDir(projectRoot) };
+}
+
 export function openAgentRunPersistenceDatabase(projectRoot: string): VdtDatabase {
-  const dataDir = process.env.VDT_DATA_DIR ?? defaultAgentRunDataDir(projectRoot);
-  return openVdtDatabase(projectRoot, { dataDir });
+  return openVdtDatabase(projectRoot, agentRunDatabaseOptions(projectRoot));
+}
+
+export function openAgentRunHistory(projectRoot: string) {
+  return openStoredStartReader(projectRoot, agentRunDatabaseOptions(projectRoot));
 }
 
 export function loadScopedConversationMessages(

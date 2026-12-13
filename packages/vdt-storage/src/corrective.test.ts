@@ -12,6 +12,7 @@ import {
   STORAGE_MIGRATION_MANIFEST,
   computeSchemaHash,
   hashFramed,
+  openStoredStartReader,
   openVdtDatabase,
   resolveStorageMigrationAssetPath,
   validateStrictVdtProjectCommit,
@@ -685,11 +686,21 @@ describe("atomic revision boundary", { timeout: 60_000 }, () => {
       );
       const counts = Array.from({ length: 100 }, () => 1);
       const startAt = Date.now() + 5_000;
-      const outcomes = await Promise.all(
+      // A failed writer must not let afterEach remove a database still used
+      // by its peers. Preserve all 100 independent, concurrent attempts.
+      const results = await Promise.allSettled(
         counts.map((count, worker) =>
           runConcurrencyChild(helper, dataDir, payloadPath, worker, count, startAt)
         )
       );
+      const outcomes = results.map((result, worker) => {
+        if (result.status === "rejected") throw result.reason;
+        expect([
+          { count: 1, committed: 1, conflicts: 0 },
+          { count: 1, committed: 0, conflicts: 1 }
+        ], `writer ${worker}`).toContainEqual(result.value);
+        return result.value;
+      });
       expect(outcomes.reduce((sum, result) => sum + result.count, 0)).toBe(100);
       expect(outcomes.reduce((sum, result) => sum + result.committed, 0)).toBe(1);
       expect(outcomes.reduce((sum, result) => sum + result.conflicts, 0)).toBe(99);
@@ -719,6 +730,32 @@ describe("atomic revision boundary", { timeout: 60_000 }, () => {
 
 describe("ordered storage migrations", { timeout: 60_000 }, () => {
   const openBootstrapVdtDatabase = openBootstrapVdtDatabaseForTests;
+
+  it("refuses history access to a legacy profile without upgrading or creating migration files", () => {
+    const root = tempRoot();
+    const dataDir = path.join(root, "history");
+    const filename = createLegacyDatabase(dataDir, { revision: "valid" });
+    const bytes = fs.readFileSync(filename);
+    expectStorageCode(() => openStoredStartReader(root, { dataDir }), "MIGRATION_RECOVERY_REQUIRED");
+    expect(fs.readFileSync(filename)).toEqual(bytes);
+    expect(fs.existsSync(path.join(dataDir, "migrations"))).toBe(false);
+  });
+
+  it("requires verified migration evidence for history access and never creates a missing block directory", () => {
+    const root = tempRoot();
+    const dataDir = path.join(root, "history");
+    openVdtDatabase(root, { dataDir }).close();
+    const blocks = path.join(dataDir, "migrations", "migration-blocks");
+    fs.rmdirSync(blocks);
+    expectStorageCode(() => openStoredStartReader(root, { dataDir }), "MIGRATION_RECOVERY_REQUIRED");
+    expect(fs.existsSync(blocks)).toBe(false);
+    openVdtDatabase(root, { dataDir }).close();
+    openStoredStartReader(root, { dataDir }).close();
+    const raw = new DatabaseSync(path.join(dataDir, "app.sqlite"));
+    try { raw.exec("CREATE TABLE unexpected_table (id TEXT)"); }
+    finally { raw.close(); }
+    expectStorageCode(() => openStoredStartReader(root, { dataDir }), "MIGRATION_RECOVERY_REQUIRED");
+  });
 
   it("does not expose the bootstrap-only opener through the package API", () => {
     expect("__openBootstrapVdtDatabaseForTests" in storageApi).toBe(false);
@@ -1336,10 +1373,13 @@ function runConcurrencyChild(
     child.stderr.on("data", (chunk: string) => {
       stderr += chunk;
     });
-    child.on("error", reject);
-    child.on("exit", (code) => {
-      if (code !== 0) {
-        reject(new Error(`Concurrency child ${worker} exited ${code}: ${stderr || stdout}`));
+    let processError: Error | undefined;
+    child.once("error", error => { processError = error; });
+    // 'exit' can precede the final stdout data event. 'close' waits for both
+    // pipes, so an empty or malformed response here is a real failure.
+    child.once("close", (code, signal) => {
+      if (processError || code !== 0) {
+        reject(new Error(`Concurrency child ${worker} exited ${signal ?? code}: ${processError?.message ?? (stderr || stdout)}`));
         return;
       }
       try {
@@ -1351,7 +1391,7 @@ function runConcurrencyChild(
       } catch (error) {
         reject(
           new Error(
-            `Concurrency child ${worker} returned invalid JSON: ${stdout}; ${String(error)}`
+            `Concurrency child ${worker} returned invalid JSON: ${JSON.stringify(stdout)}; ${String(error)}; stderr: ${stderr}`
           )
         );
       }

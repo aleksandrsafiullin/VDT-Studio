@@ -6,7 +6,7 @@ import { flushDirectory as fsyncDirectory, writeExclusiveDurable } from "./durab
 import type { VdtProject } from "@vdt-studio/vdt-core";
 import { AtomicRevisionStore } from "./atomic-revisions";
 import { defined, decodeJson, encodeJson, toIso, toMillis } from "./json";
-import { runStorageMigrations, runStorageMigrationsForNativeProfile } from "./migrations";
+import { runStorageMigrations, runStorageMigrationsForNativeProfile, verifyStorageForHistory } from "./migrations";
 import {
   acquireWindowsStorageProfile, assertPackagedWindowsProfile, openWindowsStorage,
   publishPackagedWindowsProfileAdmission, removeWindowsStorageTree, retainWindowsStorageForProfile,
@@ -61,14 +61,40 @@ import type {
 
 type Row = Record<string, unknown>;
 
-export function openVdtDatabase(projectRoot: string, options: OpenVdtDatabaseOptions = {}): VdtDatabase {
-  const dataDir = resolveRequestedDataDir(projectRoot, options);
+function retainPlatformProfile(dataDir: string) {
   if (process.platform !== "win32") {
     assertStoragePlatformCapability(process.platform);
-    return openVdtDatabaseWithProfile(dataDir, options);
+    return undefined;
   }
   assertPackagedWindowsProfile(dataDir);
-  return openVdtDatabaseWithProfile(dataDir, options, retainWindowsStorageForProfile(dataDir));
+  return retainWindowsStorageForProfile(dataDir);
+}
+
+export function openVdtDatabase(projectRoot: string, options: OpenVdtDatabaseOptions = {}): VdtDatabase {
+  const dataDir = resolveRequestedDataDir(projectRoot, options);
+  return openVdtDatabaseWithProfile(dataDir, options, retainPlatformProfile(dataDir));
+}
+
+/** Looking up a command must not finalize an unrelated expired revision.
+ * Only normal application opens may migrate or recover a profile. */
+export function openStoredStartReader(projectRoot: string, options: Pick<OpenVdtDatabaseOptions, "dataDir"> = {}):
+  Pick<VdtDatabase, "getVdt" | "getConversation" | "listStoredStarts" | "getAgentRunConversationScope"
+    | "getAgentRunProgress" | "getAgentRunSupervisorFence" | "close"> {
+  const requested = resolveRequestedDataDir(projectRoot, options);
+  const profile = retainPlatformProfile(requested);
+  let db: DatabaseSync | undefined;
+  try {
+    const dataDir = profile ? path.resolve(requested) : fs.realpathSync(requested);
+    const databasePath = profile ? profile.directory.sqlitePath() : path.join(dataDir, "app.sqlite");
+    if (!profile) assertInside(dataDir, databasePath);
+    db = new DatabaseSync(databasePath, { readOnly: true, timeout: 5_000 });
+    db.exec("PRAGMA query_only = ON;");
+    verifyStorageForHistory(db, dataDir);
+    return new SqliteVdtDatabase(db, dataDir, databasePath, options, profile?.directory, profile?.release);
+  } catch (error) {
+    try { db?.close(); } finally { profile?.release(); }
+    throw error;
+  }
 }
 
 /** Called by the activated packaged server after native host verification. */

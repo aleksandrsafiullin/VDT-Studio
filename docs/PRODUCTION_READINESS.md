@@ -8,6 +8,16 @@ passed under a standard x64 account. The first rerun also exposed outdated
 test expectations about Codex billing. A generic successful login provides
 no evidence of a subscription or payment method. [Current plan and evidence](implementation/AI_FIRST_PRE_RELEASE_2026-12-13.md).
 
+On `ec59f05` the first alpha.3 pair matched the source and both recorded
+checksums in the QA folders. Six offline launches on Apple Silicon included
+synthetic alpha.0 and schema 2 profiles. The Windows probe stopped before
+first launch because the NSIS executable contains a Tauri bundle marker
+different from the staging file. The trust check rejected the unsigned
+Windows installer and the Developer ID DMG without notarization. Subsequent
+source changes require a new pair. History lookup uses a read-only connection
+before any selected command enters recovery. The client verifies both IDs
+against the original ticket even on a successful POST.
+
 **HOLD** for public release. The [source implementation report](implementation/AI_FIRST_DELIVERY_2026-12-13.md)
 separates local integration checks from installed qualification. Current blockers
 include missing signed packages at a common revision, native Windows x64

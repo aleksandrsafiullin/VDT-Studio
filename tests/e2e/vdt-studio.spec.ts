@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { inflateRawSync } from "node:zlib";
 import { expect, type Page, type Route } from "@playwright/test";
+import { expectedStartRunId, validStartId } from "../../apps/web/lib/agent-start-ticket";
 import { selectCanvasKpi, test, type ProductionWorkspace } from "./workspace-fixture";
 import type { VdtAgentQuestion } from "../../packages/vdt-agent/src/skill-questions";
 import type { AgentAnswerPayload, AgentWorkspaceRevision, VdtAgentPublicStartRequest } from "../../packages/vdt-agent-runtime/src/types";
@@ -238,11 +239,19 @@ function assertExpectedCodexTestProviderBody(body: DevRuntimeRequestBody | undef
   expect(body?.backendId).toBe("codex_subscription");
 }
 
-function mockRuntimeAgentSnapshot() {
+const excavationPrompt = "Build an excavation model. I have 5 excavators.";
+
+async function mockStartRunId(route: Route) {
+  const id = await route.request().headerValue("x-vdt-start-id");
+  if (!validStartId(id)) throw new Error("Missing or invalid start ticket on the agent request.");
+  return expectedStartRunId(id);
+}
+
+function mockRuntimeAgentSnapshot(runId: string) {
   const timestamp = "2026-06-24T10:00:05.000Z";
   const project = mockGeneratedProject();
   return {
-    runId: "agent-run-e2e",
+    runId,
     status: "succeeded",
     phase: "reporting",
     request: {
@@ -275,8 +284,8 @@ function mockRuntimeAgentSnapshot() {
     ],
     events: [
       {
-        id: "agent-run-e2e:1",
-        runId: "agent-run-e2e",
+        id: `${runId}:1`,
+        runId,
         seq: 1,
         timestamp,
         phase: "reporting",
@@ -287,16 +296,16 @@ function mockRuntimeAgentSnapshot() {
     ],
     chatMessages: [
       {
-        id: "agent-run-e2e:chat:1",
-        runId: "agent-run-e2e",
+        id: `${runId}:chat:1`,
+        runId,
         role: "user",
         kind: "instruction",
         text: "Build a revenue model.",
         createdAt: "2026-06-24T10:00:00.000Z"
       },
       {
-        id: "agent-run-e2e:chat:2",
-        runId: "agent-run-e2e",
+        id: `${runId}:chat:2`,
+        runId,
         role: "assistant",
         kind: "final_report",
         text: "Validation result: Graph validation passed. Applied graph to canvas.",
@@ -309,7 +318,7 @@ function mockRuntimeAgentSnapshot() {
       updatedAt: timestamp
     },
     visibleContext: {
-      threadId: "agent-run-e2e",
+      threadId: runId,
       visibleTitle: "Revenue",
       brief: {
         rootKpi: "Revenue",
@@ -338,7 +347,7 @@ async function completeMockStoredAgentRun(route: Route, page: Page, workspace: P
   const base = request.workspace?.expectedRevision;
   if (!base) throw new Error("The stored agent request did not carry the editor's revision base.");
 
-  const snapshot = mockRuntimeAgentSnapshot();
+  const snapshot = mockRuntimeAgentSnapshot(await mockStartRunId(route));
   const saved = await page.request.post(`/api/vdt/vdts/${workspace.vdtId}/revisions`, {
     headers: { connection: "close" },
     data: {
@@ -374,10 +383,10 @@ async function completeMockStoredAgentRun(route: Route, page: Page, workspace: P
   });
 }
 
-function mockRuntimeStructuredOutputFailureSnapshot(prompt = "Build an excavation model. I have 5 excavators.") {
+function mockRuntimeStructuredOutputFailureSnapshot(runId: string, prompt = excavationPrompt) {
   const timestamp = "2026-06-24T10:00:05.000Z";
   return {
-    runId: "agent-run-structured-output-failure",
+    runId,
     status: "needs_user_input",
     phase: "reporting",
     request: {
@@ -398,8 +407,8 @@ function mockRuntimeStructuredOutputFailureSnapshot(prompt = "Build an excavatio
     selectedSkills: [],
     events: [
       {
-        id: "agent-run-structured-output-failure:1",
-        runId: "agent-run-structured-output-failure",
+        id: `${runId}:1`,
+        runId,
         seq: 1,
         timestamp,
         phase: "reporting",
@@ -411,16 +420,16 @@ function mockRuntimeStructuredOutputFailureSnapshot(prompt = "Build an excavatio
     ],
     chatMessages: [
       {
-        id: "agent-run-structured-output-failure:chat:1",
-        runId: "agent-run-structured-output-failure",
+        id: `${runId}:chat:1`,
+        runId,
         role: "user",
         kind: "instruction",
         text: prompt,
         createdAt: "2026-06-24T10:00:00.000Z"
       },
       {
-        id: "agent-run-structured-output-failure:chat:2",
-        runId: "agent-run-structured-output-failure",
+        id: `${runId}:chat:2`,
+        runId,
         role: "assistant",
         kind: "retryable_error",
         text: "I saved your message, but the provider returned output that VDT Studio could not use as a structured agent response. Retry the step, or send a smaller instruction so I can continue from the saved context.",
@@ -439,7 +448,7 @@ function mockRuntimeStructuredOutputFailureSnapshot(prompt = "Build an excavatio
       createdAt: timestamp
     },
     visibleContext: {
-      threadId: "agent-run-structured-output-failure",
+      threadId: runId,
       visibleTitle: "Excavation",
       brief: {
         rootKpi: "Excavation",
@@ -453,9 +462,9 @@ function mockRuntimeStructuredOutputFailureSnapshot(prompt = "Build an excavatio
   };
 }
 
-function mockRuntimeAfterSmallerStepSnapshot() {
+function mockRuntimeAfterSmallerStepSnapshot(runId: string) {
   const timestamp = "2026-06-24T10:00:06.000Z";
-  const base = mockRuntimeStructuredOutputFailureSnapshot();
+  const base = mockRuntimeStructuredOutputFailureSnapshot(runId);
   return {
     ...base,
     status: "running",
@@ -469,7 +478,7 @@ function mockRuntimeAfterSmallerStepSnapshot() {
     chatMessages: [
       ...(base.chatMessages ?? []),
       {
-        id: "agent-run-structured-output-failure:chat:3",
+        id: `${runId}:chat:3`,
         runId: base.runId,
         role: "user",
         kind: "answer",
@@ -481,7 +490,7 @@ function mockRuntimeAfterSmallerStepSnapshot() {
   };
 }
 
-function mockRuntimeNeedsInputSnapshot(customQuestions?: VdtAgentQuestion[]) {
+function mockRuntimeNeedsInputSnapshot(runId: string, customQuestions?: VdtAgentQuestion[]) {
   const timestamp = "2026-06-24T10:00:05.000Z";
   const questions: VdtAgentQuestion[] = customQuestions ?? [
     {
@@ -527,13 +536,13 @@ function mockRuntimeNeedsInputSnapshot(customQuestions?: VdtAgentQuestion[]) {
     }
   ];
   return {
-    runId: "agent-run-reload",
+    runId,
     status: "needs_user_input",
     phase: "asking_clarifying_questions",
     request: {
       mode: "generate_vdt",
       input: {
-        prompt: "Build an excavation model. I have 5 excavators.",
+        prompt: excavationPrompt,
         rootKpi: "Excavation",
         unit: "tonnes/year",
         timePeriod: "year"
@@ -548,8 +557,8 @@ function mockRuntimeNeedsInputSnapshot(customQuestions?: VdtAgentQuestion[]) {
     selectedSkills: [],
     events: [
       {
-        id: "agent-run-reload:1",
-        runId: "agent-run-reload",
+        id: `${runId}:1`,
+        runId,
         seq: 1,
         timestamp,
         phase: "asking_clarifying_questions",
@@ -561,24 +570,24 @@ function mockRuntimeNeedsInputSnapshot(customQuestions?: VdtAgentQuestion[]) {
     ],
     chatMessages: [
       {
-        id: "agent-run-reload:chat:1",
-        runId: "agent-run-reload",
+        id: `${runId}:chat:1`,
+        runId,
         role: "user",
         kind: "instruction",
-        text: "Build an excavation model. I have 5 excavators.",
+        text: excavationPrompt,
         createdAt: "2026-06-24T10:00:00.000Z"
       },
       {
-        id: "agent-run-reload:chat:2",
-        runId: "agent-run-reload",
+        id: `${runId}:chat:2`,
+        runId,
         role: "assistant",
         kind: "assistant_message",
         text: "I need the fleet and shift inputs before building capacity formulas.",
         createdAt: "2026-06-24T10:00:02.000Z"
       },
       {
-        id: "agent-run-reload:chat:3",
-        runId: "agent-run-reload",
+        id: `${runId}:chat:3`,
+        runId,
         role: "assistant",
         kind: "question",
         questions,
@@ -591,7 +600,7 @@ function mockRuntimeNeedsInputSnapshot(customQuestions?: VdtAgentQuestion[]) {
       updatedAt: timestamp
     },
     visibleContext: {
-      threadId: "agent-run-reload",
+      threadId: runId,
       visibleTitle: "Excavation",
       brief: {
         rootKpi: "Excavation",
@@ -607,8 +616,8 @@ function mockRuntimeNeedsInputSnapshot(customQuestions?: VdtAgentQuestion[]) {
 }
 
 function mockRuntimeRunningAfterAnswersSnapshot(
-  answers: AgentAnswerPayload[] = [],
-  base = mockRuntimeNeedsInputSnapshot()
+  answers: AgentAnswerPayload[],
+  base: ReturnType<typeof mockRuntimeNeedsInputSnapshot>
 ) {
   const timestamp = "2026-06-24T10:00:07.000Z";
   return {
@@ -619,8 +628,8 @@ function mockRuntimeRunningAfterAnswersSnapshot(
     events: [
       ...base.events,
       {
-        id: "agent-run-reload:2",
-        runId: "agent-run-reload",
+        id: `${base.runId}:2`,
+        runId: base.runId,
         seq: 2,
         timestamp,
         phase: "planning_decomposition",
@@ -633,8 +642,8 @@ function mockRuntimeRunningAfterAnswersSnapshot(
     chatMessages: [
       ...base.chatMessages,
       {
-        id: "agent-run-reload:chat:4",
-        runId: "agent-run-reload",
+        id: `${base.runId}:chat:4`,
+        runId: base.runId,
         role: "user",
         kind: "answer",
         text: answers
@@ -1150,17 +1159,20 @@ async function sendMockAgentInstruction(page: Page, prompt: string) {
 }
 
 async function startMockAgentAwaitingInput(page: Page, questions?: VdtAgentQuestion[]) {
-  let snapshot = mockRuntimeNeedsInputSnapshot(questions);
-  await page.route("**/api/agent/runs", route => {
+  let started: ReturnType<typeof mockRuntimeNeedsInputSnapshot> | undefined;
+  await page.route("**/api/agent/runs", async route => {
     if (route.request().method() === "GET") return route.fallback();
-    snapshot = { ...snapshot, request: route.request().postDataJSON() };
-    return route.fulfill({ json: { ok: true, runId: snapshot.runId, snapshot } });
+    const runId = await mockStartRunId(route);
+    const snapshot = { ...mockRuntimeNeedsInputSnapshot(runId, questions), request: route.request().postDataJSON() };
+    started = snapshot;
+    await page.route(`**/api/agent/runs/${runId}`, read => read.fulfill({ json: { ok: true, snapshot } }));
+    return route.fulfill({ json: { ok: true, runId, snapshot } });
   });
-  await page.route(`**/api/agent/runs/${snapshot.runId}`, route => route.fulfill({ json: { ok: true, snapshot } }));
-  await sendMockAgentInstruction(page, snapshot.request.input.prompt);
+  await sendMockAgentInstruction(page, excavationPrompt);
   await expect(page.getByTestId("generate-questions")).toBeVisible();
-  await expect.poll(async () => (await readPersistedState(page))?.state?.agentRun?.runId).toBe(snapshot.runId);
-  return snapshot;
+  if (!started) throw new Error("Expected the agent to start before showing questions.");
+  await expect.poll(async () => (await readPersistedState(page))?.state?.agentRun?.runId).toBe(started.runId);
+  return started;
 }
 
 test.beforeEach(async ({ page, productionWorkspace }, testInfo) => {
@@ -1270,9 +1282,9 @@ test("uses the chat workspace handoff to save an edit and manage a VDT with nati
     return response.json();
   };
   const before = await loadVdt();
-  await page.route("**/api/agent/runs", (route) => {
+  await page.route("**/api/agent/runs", async (route) => {
     if (route.request().method() === "GET") return route.fallback();
-    const snapshot = mockRuntimeAgentSnapshot();
+    const snapshot = mockRuntimeAgentSnapshot(await mockStartRunId(route));
     const request = route.request().postDataJSON() as VdtAgentPublicStartRequest;
     const answer = "Open the project workspace to manage this VDT.";
     return route.fulfill({ json: { ok: true, runId: snapshot.runId, snapshot: {
@@ -1352,7 +1364,19 @@ test("keeps the user message visible when the agent provider returns unstructure
   await page.route("**/api/agent/runs", async (route) => {
     if (route.request().method() === "GET") return route.fallback();
     const requestBody = route.request().postDataJSON() as { input?: { prompt?: string } };
-    const snapshot = { ...mockRuntimeStructuredOutputFailureSnapshot(requestBody.input?.prompt), request: requestBody };
+    const runId = await mockStartRunId(route);
+    const snapshot = { ...mockRuntimeStructuredOutputFailureSnapshot(runId, requestBody.input?.prompt), request: requestBody };
+    await page.route(`**/api/agent/runs/${runId}/messages`, async (message) => {
+      capturedMessageBody = message.request().postDataJSON() as typeof capturedMessageBody;
+      await message.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ok: true,
+          snapshot: mockRuntimeAfterSmallerStepSnapshot(runId)
+        })
+      });
+    });
     await route.fulfill({
       status: 200,
       contentType: "application/json",
@@ -1363,19 +1387,7 @@ test("keeps the user message visible when the agent provider returns unstructure
       })
     });
   });
-  await page.route("**/api/agent/runs/agent-run-structured-output-failure/messages", async (route) => {
-    capturedMessageBody = route.request().postDataJSON() as typeof capturedMessageBody;
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        ok: true,
-        snapshot: mockRuntimeAfterSmallerStepSnapshot()
-      })
-    });
-  });
-
-  await sendMockAgentInstruction(page, "Build an excavation model. I have 5 excavators.");
+  await sendMockAgentInstruction(page, excavationPrompt);
 
   await expect(page.getByTestId("generate-activity-panel")).toBeVisible();
   await expect(page.getByTestId("agent-activity-scroll")).toBeVisible();
@@ -1420,8 +1432,8 @@ test("restores active agent chat and structured questions after page reload", { 
   await expect(page.getByTestId("agent-answer-field-shift_pattern-shifts_per_day")).toBeVisible();
 
   const persisted = await readPersistedState(page);
-  expect(persisted?.state?.generateActivity?.runId).toBe("agent-run-reload");
-  expect(persisted?.state?.agentRun?.runId).toBe("agent-run-reload");
+  expect(persisted?.state?.generateActivity?.runId).toBe(snapshot.runId);
+  expect(persisted?.state?.agentRun?.runId).toBe(snapshot.runId);
 });
 
 test("submits structured agent answers after reload and shows immediate progress", { tag: "@chromium" }, async ({ page }, testInfo) => {
@@ -1439,14 +1451,14 @@ test("submits structured agent answers after reload and shows immediate progress
       }
     | undefined;
 
-  await page.route("**/api/agent/runs/agent-run-reload/messages", async (route) => {
+  await page.route(`**/api/agent/runs/${snapshot.runId}/messages`, async (route) => {
     capturedMessageBody = route.request().postDataJSON() as typeof capturedMessageBody;
     await route.fulfill({
       status: 200,
       contentType: "application/json",
       body: JSON.stringify({
         ok: true,
-        snapshot: { ...mockRuntimeRunningAfterAnswersSnapshot(capturedMessageBody?.structuredAnswers ?? []), request: snapshot.request }
+        snapshot: mockRuntimeRunningAfterAnswersSnapshot(capturedMessageBody?.structuredAnswers ?? [], snapshot)
       })
     });
   });

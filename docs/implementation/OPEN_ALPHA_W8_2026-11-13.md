@@ -9,8 +9,21 @@ runs `windows-installer-smoke` on a second hosted Windows x64 runner.
 It downloads the current run's archive and checks the installer against
 the source version and SHA, package metadata, native verification report,
 checksum list and a digest passed separately from the build job.
-The installed executable must match the build job's staged executable.
 The storage add-on digest must match the native report.
+
+The [first smoke on `ec59f05`](https://github.com/aleksandrsafiullin/VDT-Studio/actions/runs/49119255169/job/151098973906)
+stopped at installed identity after NSIS returned success. No application
+launched. [Tauri 2.12.4](https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.12.4/crates/tauri-bundler/src/bundle.rs#L134-L215)
+sets its bundle type to `NSS` for packaging and restores the staged `UNK`
+executable afterwards. In the downloaded installer, reversing this one
+marker at byte offset 8,176,992 reproduced the staged SHA-256 exactly.
+The [unsigned check](../../.github/scripts/windows-installer-identity.ps1)
+requires one NSIS marker and no unpatched marker. It hashes the actual
+installed bytes and a memory-only copy with that one marker restored.
+Any further difference fails. The report records both hashes and the offset.
+Signed candidates require a separate check of the exact signed payload,
+the trusted publisher and Authenticode. This validation-only comparison
+cannot authorize a release.
 
 The [controller](../../.github/scripts/windows-installer-standard-user.ps1)
 creates a disposable standard user. The [probe](../../.github/scripts/windows-installer-probe.ps1)

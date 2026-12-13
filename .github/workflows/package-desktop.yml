@@ -119,6 +119,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Test the unsigned NSIS identity check against altered bytes
+        shell: pwsh
+        run: ./.github/scripts/windows-installer-identity.test.ps1
       - uses: actions/download-artifact@v4
         with:
           name: native-windows-validation-${{ github.sha }}

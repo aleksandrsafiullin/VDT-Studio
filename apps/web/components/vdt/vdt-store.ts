@@ -57,11 +57,12 @@ import {
 } from "@/lib/agent-start-resolver";
 import { FAST_LOCAL_REASONING } from "@vdt-studio/model-bridge/reasoning";
 import { prepareProviderAgentBinding } from "@/lib/provider-agent-binding";
-import { expectedStartRunId, forgetStart, pendingStart, retainStart, type AgentStartTicket } from "@/lib/agent-start-ticket";
+import { forgetStart, pendingStart, retainStart, type AgentStartTicket } from "@/lib/agent-start-ticket";
 import {
   AgentStartUnconfirmed,
   checkStoredStart,
   createAgentClient,
+  verifyStartReceipt,
   type StoredStartSelection,
   type AgentExecutionBindingSelection,
   type PublicAgentExecutionBindingSummary,
@@ -1060,11 +1061,7 @@ async function submitAgentStart(
       receipt = ticket;
       retainStart(scope, { ...ticket, createdAt: Date.now(), stop: signal?.aborted === true, conversationId: request.conversationId });
     });
-    // A late response may still have a consistent envelope while naming a
-    // different run. Never forward an early Stop on the envelope alone.
-    if (receipt && signal?.aborted && response.runId !== await expectedStartRunId(receipt.id)) {
-      throw new AgentStartUnconfirmed();
-    }
+    await verifyStartReceipt(receipt, response);
     if (receipt) forgetStart(scope, receipt);
     return response;
   } catch (error) {
@@ -1096,6 +1093,7 @@ async function reconcileAgentStart(get: () => VdtStudioState, set: (patch: Parti
   set({ agentStartPending: { controller, phase: receipt.stop ? "stopping" : "starting" } });
   try {
     const response = await createAgentClient().recoverStart(receipt);
+    if (response) await verifyStartReceipt(receipt, response);
     if (!owns()) return;
     if (!response) {
       forgetStart(scope, receipt);
@@ -4068,9 +4066,6 @@ export const useVdtStudioStore = create<VdtStudioState>()(
           set({ agentStartPending: { controller, phase: "starting" } });
           markAgentStart("start-post");
           const response = await submitAgentStart(client, startRequest, agentStartScope(state), controller.signal);
-          if (!response.runId || response.snapshot?.runId !== response.runId) {
-            throw new Error("The agent returned an invalid run ID. Check your chat history before retrying.");
-          }
           if (!ownsStart()) {
             if (controller.signal.aborted && isActiveRuntimeRun(response.snapshot)) {
               await client.cancel(response.runId, cancellationOptions(response.snapshot.executionSummary));

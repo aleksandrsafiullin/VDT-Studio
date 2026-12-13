@@ -36,6 +36,7 @@ try {
 
   Copy-Item -LiteralPath (Join-Path $Candidate $identity.fileName) -Destination (Join-Path $stage 'setup.exe')
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'windows-installer-probe.ps1') -Destination $stage
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'windows-installer-identity.ps1') -Destination $stage
   $receipt | Set-Content -LiteralPath (Join-Path $stage 'identity.json')
   $arguments = @('-NoProfile', '-NonInteractive', '-File', (Join-Path $stage 'windows-installer-probe.ps1'), $user.SID.Value)
   $worker = Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -ArgumentList $arguments -WorkingDirectory $private `
@@ -47,8 +48,13 @@ try {
     throw 'Windows installer smoke exceeded its deadline.'
   }
   $worker.WaitForExit()
-  if ($worker.ExitCode -ne 0) { throw 'Windows installer smoke failed. See installation.json for the last phase.' }
   $report = Get-Content -Raw -LiteralPath (Join-Path $Evidence 'installation.json') | ConvertFrom-Json
+  if ($worker.ExitCode -ne 0) {
+    if ($report.phase -cmatch '^[a-z0-9-]{1,48}$' -and $report.errorClass -cmatch '^[A-Za-z0-9]{1,80}$') {
+      throw "Windows installer smoke failed at $($report.phase), probe line $([int]$report.failureLine), $($report.errorClass). See installation.json."
+    }
+    throw 'Windows installer smoke failed without a complete probe report.'
+  }
   if ($report.phase -ne 'completed' -or $report.launches -ne 2) { throw 'Incomplete Windows installer evidence.' }
 } finally {
   try {

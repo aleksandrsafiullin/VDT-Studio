@@ -7,6 +7,10 @@ corrections and project facts. Send it only through the selected connection.
 The separate request has no Gateway, approval or search authority. Treat
 review output as untrusted data. Reject malformed replies and stale results.
 The local recovery proof binds the exact request to one start identifier.
+Both the normal response and a lookup must identify the run derived from
+that identifier. Two matching IDs within a response alone are insufficient
+to transfer control of a run or send Stop. A mismatch leaves the original
+request available for reconciliation.
 The same-origin history lookup returns a bounded list of identifiers, timestamps
 and statuses for one saved project and tree. It checks conversation ownership
 before serving a report. Unknown owner liveness blocks recovery of an active

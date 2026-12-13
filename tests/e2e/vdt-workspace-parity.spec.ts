@@ -2,10 +2,14 @@ import { expect } from "@playwright/test";
 import type { VdtProject } from "../../packages/vdt-core/src/types";
 import { selectCanvasKpi, test } from "./workspace-fixture";
 
+// A long WebKit interaction can outlive the Next keep-alive interval.
+// Reconnect once on ECONNRESET for these idempotent fixture reads only.
+const readOptions = { headers: { connection: "close" }, maxRetries: 1 };
+
 test("duplicates a saved VDT and creates an example without changing the source", async ({ page, request, productionWorkspace }) => {
   const { projectId, vdtId } = productionWorkspace;
-  const saved = async (id: string) => (await request.get(`/api/vdt/vdts/${id}`)).json();
-  const copies = async () => (await (await request.get(`/api/vdt/projects/${projectId}/vdts`)).json()).vdts as
+  const saved = async (id: string) => (await request.get(`/api/vdt/vdts/${id}`, readOptions)).json();
+  const copies = async () => (await (await request.get(`/api/vdt/projects/${projectId}/vdts`, readOptions)).json()).vdts as
     { vdt: { id: string; name: string } }[];
   const original = await saved(vdtId);
   await page.goto(`/projects/${projectId}`);
@@ -33,7 +37,7 @@ test("duplicates a saved VDT and creates an example without changing the source"
 
 test("adds, changes and removes an outgoing KPI link through the inspector", async ({ page, request, productionWorkspace }) => {
   const { projectId, vdtId } = productionWorkspace;
-  const saved = async () => (await request.get(`/api/vdt/vdts/${vdtId}`)).json();
+  const saved = async () => (await request.get(`/api/vdt/vdts/${vdtId}`, readOptions)).json();
   const original = await saved();
   const editor = `/projects/${projectId}?vdt=${vdtId}`;
   const findLink = (project: VdtProject) => project.graph.edges.find(edge =>

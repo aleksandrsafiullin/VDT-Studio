@@ -13,6 +13,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { isDeepStrictEqual as same } from "node:util";
 import { Worker } from "node:worker_threads";
 import { calculateGraph, evaluateModelReadiness } from "../../packages/vdt-core/src/index.ts";
+import { expectedStartRunId, validStartId } from "../../apps/web/lib/agent-start-ticket.ts";
 import { createFrameStorage } from "./chat-frame-storage.ts";
 import { history, summarize, tree } from "./chat-frame-fixture.mjs";
 
@@ -59,7 +60,7 @@ function prepare(storage, index, size) {
   const prompt = style === "assignment" ? "North Volume = " + to + " units/month."
     : "Our confirmed monthly volume for the North has changed to " + to + " units. Update it and recalculate the total.";
   const generation = initial.workspaceRevision.head.commitGeneration + 1;
-  return { storage, initial, beforeValue, size, prompt, runId: "sample_" + index, index,
+  return { storage, initial, beforeValue, size, prompt, index,
     target: { generation, from, to, afterValue: beforeValue + 1, trigger },
     row: { index, size, posts: 0, snapshotGets: 0, correct: false } };
 }
@@ -118,10 +119,14 @@ function fixtureServer(files, secret) {
         executionProfile: "model_agent", modelId: "frame-fixture", engineId: "model_agent", engineAdapterId: "fixture" } });
     }
     if (!active) return send({ ok: true, skills: [], providerConfigured: false });
-    const { row, initial, runId, prompt } = active;
+    const { row, initial, prompt } = active;
     if (path === "/seed/" + active.size) return send({ ...initial, history, beforeValue: active.beforeValue });
     if (path === "/api/agent/runs" && req.method === "POST") {
       if (++row.posts !== 1) throw new Error("duplicate");
+      const ticket = req.headers["x-vdt-start-id"];
+      if (!validStartId(ticket)) throw new Error("missing start ID");
+      const runId = await expectedStartRunId(ticket);
+      active.runId = runId;
       let data = "";
       for await (const chunk of req) data += chunk;
       const start = JSON.parse(data);
@@ -134,7 +139,8 @@ function fixtureServer(files, secret) {
         chatMessages: [...history, { id: runId + "_user", runId, role: "user", kind: "instruction", text: prompt, createdAt }] };
       return send({ ok: true, runId, snapshot: active.snapshot });
     }
-    if (path === "/api/agent/runs/" + runId + "/events") {
+    const { runId } = active;
+    if (runId && path === "/api/agent/runs/" + runId + "/events") {
       res.writeHead(200, { "Content-Type": "text/event-stream" });
       res.flushHeaders();
       if (active.streamed) throw new Error("duplicate stream");
@@ -145,7 +151,7 @@ function fixtureServer(files, secret) {
       res.write('event: agent_event\ndata: {"schemaVersion":2,"type":"RUN_SUCCEEDED"}\n\n');
       return;
     }
-    if (path === "/api/agent/runs/" + runId) {
+    if (runId && path === "/api/agent/runs/" + runId) {
       row.snapshotGets++;
       const started = performance.now();
       const body = JSON.stringify({ ok: true, snapshot: active.snapshot });
