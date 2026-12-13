@@ -13,6 +13,7 @@ import {
 import { validateChatStarterOutput, validateIncomingKpiChangeSet, validateKpiSuggestionModelOutput, type VdtAiTaskType, type VdtProject } from "@vdt-studio/vdt-core";
 import { AGENT_DECISION_TIMEOUT_FLOOR_MS } from "@vdt-studio/local-runner/timeout-limits";
 import { taskExecutionAssertion } from "./task-execution-expectation";
+import { OLLAMA_SMART_FOREGROUND_TIMEOUT_MS } from "./smart-kpi-metadata";
 import { resolveVdtAppMode, type VdtAppMode } from "./app-mode";
 import { CLI_CATALOG, type CliAgentId } from "./execution-mode-catalog";
 
@@ -187,6 +188,7 @@ export interface AiExecutionProgressEvent {
 
 export interface AiExecutionOptions {
   signal?: AbortSignal;
+  smartForeground?: boolean;
   onProgress?: (event: AiExecutionProgressEvent) => void;
   pollIntervalMs?: number;
 }
@@ -1736,7 +1738,11 @@ export class DesktopAiExecutionClient extends BaseWebAiExecutionClient {
       if (smartUnconfirmed) smartCleanupTimer ??= setTimeout(() => rejectSmartCleanup(smartUnconfirmedError()), 2_500);
     };
     options.signal?.addEventListener("abort", abort, { once: true });
-    if (smartUnconfirmed) smartDeadline = setTimeout(() => { smartTimedOut = true; abort(); }, Math.min(request.timeoutMs ?? 30_000, request.backendId?.endsWith("_subscription") ? 30_000 : 15_000));
+    if (smartUnconfirmed) {
+      const limit = options.smartForeground && request.backendId === "ollama" ? OLLAMA_SMART_FOREGROUND_TIMEOUT_MS
+        : request.backendId?.endsWith("_subscription") ? 30_000 : 15_000;
+      smartDeadline = setTimeout(() => { smartTimedOut = true; abort(); }, Math.min(request.timeoutMs ?? limit, limit));
+    }
     try {
       const completion = invoke("ai_complete", { request });
       const result = await (smartUnconfirmed ? Promise.race([completion, smartUnconfirmed]) : completion);

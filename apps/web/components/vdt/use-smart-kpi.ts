@@ -54,6 +54,15 @@ export function useSmartKpi() {
   const mutationBusyRef = useRef(mutationBusy); mutationBusyRef.current = mutationBusy;
   const mutationBlockedReason = useVdtStudioStore(state => state.smartKpiBlockedReason);
   const scope = useMemo(() => resolveSmartKpiScope({ project, workspace, personalisation, smartKpiSkill: skillState }), [project, workspace, personalisation, skillState]);
+  // A restored Undo has no suggestion context or target node. Identify it by
+  // the journal and its owning canvas, even when no suggestions panel is open.
+  const undoRecovery = useVdtStudioStore(state => {
+    const status = state.smartKpiMutation.status;
+    if (status !== "reconciling" && status !== "conflict") return undefined;
+    const operation = status === "conflict" ? state.smartKpiConflictOperation : state.smartKpiOperation;
+    return operation?.kind === "undo" && operation.phase === "committing" && operation.workspaceId === scope.workspaceId
+      && operation.vdtId === scope.vdtId && operation.projectId === project.id ? status : undefined;
+  });
   const guidanceReady = !scope.vdtId || Boolean(scope.selectedSkill);
   const guidanceReadyRef = useRef(guidanceReady); guidanceReadyRef.current = guidanceReady;
   const [skillRevision, refreshSkill] = useReducer(value => value + 1, 0);
@@ -131,12 +140,21 @@ export function useSmartKpi() {
   const restoringFocus = useRef(false), focusFrame = useRef<number | undefined>(undefined);
   const previousProject = useRef<VdtProject | undefined>(undefined);
   const requestedPreparation = useRef<{ targetNodeId: string; ownerKey: string } | undefined>(undefined);
+  const foregroundPreparation = useRef<{ target: string; controller: AbortController } | undefined>(undefined);
   const ownerRef = useRef(ownerKey); ownerRef.current = ownerKey;
 
   const cancelClose = useCallback(() => { if (closed.current) clearTimeout(closed.current); closed.current = undefined; }, []);
+  const cancelPreparation = useCallback(() => {
+    requestedPreparation.current = undefined;
+    const pending = foregroundPreparation.current;
+    if (!pending) return;
+    foregroundPreparation.current = undefined;
+    pending.controller.abort();
+    scheduler.current?.cancelForeground(pending.target);
+  }, []);
   const close = useCallback((restoreFocus = false) => {
     cancelClose();
-    requestedPreparation.current = undefined;
+    cancelPreparation();
     const current = activeRef.current;
     if (!current) return;
     if (current.handoff !== applyingHandoff.current) current.handoff?.cancel();
@@ -163,7 +181,7 @@ export function useSmartKpi() {
       };
       focusFrame.current = requestAnimationFrame(restore);
     }
-  }, [cancelClose]);
+  }, [cancelClose, cancelPreparation]);
   useEffect(() => {
     const moved = (event: PointerEvent) => {
       const dismissed = dismissedHover.current;
@@ -192,7 +210,7 @@ export function useSmartKpi() {
   const smartProvider = resolveExecutionSettings(resolveSmartKpiSettings(executionSettings)).providerId;
   const credentialStatus = usesApple || smartProvider === "local_runner" ? "local" : apiKeyStorageStatus;
   // A click pending metadata checks cannot authorise a different provider.
-  useEffect(() => { requestedPreparation.current = undefined; }, [executionSettings, runnerPairingToken, usesApple, applePreview]);
+  useEffect(() => { cancelPreparation(); }, [executionSettings, runnerPairingToken, usesApple, applePreview, cancelPreparation]);
   useEffect(() => {
     const controller = new AbortController();
     setAdmission({ status: "preparing" });
@@ -279,7 +297,10 @@ export function useSmartKpi() {
           // Explicit refresh re-admits current metadata before bypassing the
           // positive/negative cache. It cannot retry with an obsolete closure.
           instance.releaseDisplay(requested.targetNodeId);
-          await instance.retry(requested.targetNodeId);
+          const controller = admission.selection.ollamaForegroundMs ? new AbortController() : undefined;
+          if (controller) foregroundPreparation.current = { target: requested.targetNodeId, controller };
+          await instance.retry(requested.targetNodeId, controller?.signal);
+          if (controller?.signal.aborted) return;
           if (!current) return;
           if (activeRef.current?.targetNodeId === requested.targetNodeId) instance.refreshDisplay(requested.targetNodeId);
           update();
@@ -334,7 +355,7 @@ export function useSmartKpi() {
       return;
     }
     if (old) {
-      requestedPreparation.current = undefined;
+      cancelPreparation();
       scheduler.current?.releaseDisplay(old.targetNodeId);
       if (old.handoff !== applyingHandoff.current) old.handoff?.cancel();
     }
@@ -345,7 +366,7 @@ export function useSmartKpi() {
     if (source !== "manual" && !resolveSmartKpiScope(useVdtStudioStore.getState()).blockedReason) void instance?.request(targetNodeId, { priority: "hover" }).then(() => {
       if (activeRef.current === next) { instance.freezeDisplay(targetNodeId); update(); }
     });
-  }, [cancelClose]);
+  }, [cancelClose, cancelPreparation]);
   const activateManual = useCallback((targetNodeId: string, rail: HTMLElement, trigger: HTMLButtonElement) => activate(targetNodeId, rail, trigger, "manual"), [activate]);
   const openReview = useCallback((targetNodeId: string, rail: HTMLElement, trigger: HTMLButtonElement, returnFocus: HTMLButtonElement, handoff?: EditorHandoffAttempt) => {
     activate(targetNodeId, rail, trigger, "click", returnFocus, handoff);
@@ -440,7 +461,7 @@ export function useSmartKpi() {
   const context = snapshot.proposal ? contexts.current.get(snapshot.proposal.contextHash) : latestContext;
   const blockedReason = scope.blockedReason ?? mutationBlockedReason ?? (fullAgentActive ? "Finish or cancel the active agent run before adding KPIs." : undefined);
   const effectiveAdmission: Admission = guidanceReady ? admission : { status: skillState?.status === "unavailable" ? "unavailable" : "preparing", reason: skillState?.reason ?? "Loading the selected modelling skill…" };
-  return { active, targets, snapshot, context, latestContext, contextPending, contextError, contextScopeKey: scopeKey, ownerKey, project, admission: effectiveAdmission, mutation, blockedReason, feedback, replaying, activate, activateManual, openReview, leaveRail, enterPanel, leavePanel,
-    focusPanel: cancelClose, blurPanel: scheduleClose, close, refresh, refreshContext, retry, preview, apply, undo, reconcile, prewarmVisible };
+  return { active, targets, snapshot, context, latestContext, contextPending, contextError, contextScopeKey: scopeKey, ownerKey, project, admission: effectiveAdmission, mutation, undoRecovery, blockedReason, feedback, replaying, activate, activateManual, openReview, leaveRail, enterPanel, leavePanel,
+    focusPanel: cancelClose, blurPanel: scheduleClose, close, cancelPreparation, refresh, refreshContext, retry, preview, apply, undo, reconcile, prewarmVisible };
 }
 export type SmartKpiController = ReturnType<typeof useSmartKpi>;

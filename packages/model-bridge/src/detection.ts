@@ -101,6 +101,37 @@ export async function findExecutableOnPath(
   return null;
 }
 
+// Windows npm shims (including the extensionless shell script) can precede
+// the native installation. Claude must be launched directly, never via cmd.
+// Keep this fallback scoped to Claude instead of expanding the host PATH.
+export async function selectWindowsClaudeExecutable(options: Pick<DetectionOptions, "path" | "executableCheck"> = {}) {
+  const localPath = (value: string) => /^[a-z]:[\\/]/i.test(value) && !/[\0";]/.test(value);
+  const directories = (options.path ?? process.env.PATH ?? "").split(";").filter(localPath);
+  const profile = process.env.USERPROFILE;
+  if (options.path === undefined && profile && localPath(profile)) {
+    directories.push(path.win32.join(profile, ".local", "bin"));
+  }
+  const workspace = options.executableCheck ? undefined : await currentWorkspaceRoot();
+  for (const directory of new Set(directories)) {
+    const candidate = path.win32.resolve(directory, "claude.exe");
+    if (options.executableCheck) {
+      if (await options.executableCheck(candidate)) return { executable: candidate, alias: "claude" };
+      continue;
+    }
+    try {
+      const resolved = await realpath(candidate);
+      if (!localPath(resolved) || !/\.exe$/i.test(resolved)
+        || (workspace && (inside(workspace, candidate) || inside(workspace, resolved)))) continue;
+      if ((await stat(resolved)).isFile() && await defaultExecutableCheck(resolved)) {
+        return { executable: resolved, alias: "claude" };
+      }
+    } catch {
+      // A missing or inaccessible PATH entry must not shadow another install.
+    }
+  }
+  return null;
+}
+
 export async function detectSubscriptionCli(
   id: SubscriptionCliId,
   options: DetectionOptions = {}
@@ -131,9 +162,11 @@ export async function detectSubscriptionCli(
       catch { return false; }
     })
   } : options;
-  let match = explicit && await (options.executableCheck ?? defaultExecutableCheck)(explicit)
-    ? { executable: explicit, alias: explicit }
-    : await findExecutableOnPath(definition.aliases, search);
+  let match = id === "claude" && (options.platform ?? process.platform) === "win32"
+    ? await selectWindowsClaudeExecutable(options)
+    : explicit && await (options.executableCheck ?? defaultExecutableCheck)(explicit)
+      ? { executable: explicit, alias: explicit }
+      : await findExecutableOnPath(definition.aliases, search);
   if (windowsCursor && match?.executable.toLowerCase().endsWith(".cmd") && !isOfficialWindowsCursorShim(match.executable, process.env.LOCALAPPDATA, path.win32)) {
     const verified = await findExecutableOnPath(definition.aliases, {
       ...search,
@@ -160,9 +193,10 @@ export async function detectSubscriptionCli(
       alias: match.alias,
       version: null,
       ...(error instanceof WindowsCursorLaunchError ? { cursorLaunchIssue: error.issue } : {}),
-      error: id === "cursor-agent" && (options.platform ?? process.platform) === "win32"
-        ? "Cursor CLI version could not be verified. Run the official CLI, then rescan."
-        : error instanceof Error ? error.message : String(error)
+      error: id === "claude" ? "Claude Code version probe failed."
+        : id === "cursor-agent" && (options.platform ?? process.platform) === "win32"
+          ? "Cursor CLI version could not be verified. Run the official CLI, then rescan."
+          : error instanceof Error ? error.message : String(error)
     };
   }
 }

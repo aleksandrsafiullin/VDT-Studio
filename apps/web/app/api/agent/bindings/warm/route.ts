@@ -2,7 +2,7 @@ import { z } from "zod";
 import { readBoundedText } from "@vdt-studio/ai-harness";
 import { resolveTrustedStorageWriteMode } from "@/app/api/vdt/storage-write-adapter";
 import { hasSameLocalOrigin } from "@/lib/local-request-origin";
-import { isCliSessionCanaryEnabled, selectWarmCliBinding } from "../../runs/runtime";
+import { cliWarmEnabled, selectWarmCliBinding } from "../../runs/runtime";
 
 const selection = z.object({
   bindingId: z.string().regex(/^(?:codex|claude)_session_canary(?:_model_[0-9a-f]{64})?$/u).nullable()
@@ -12,7 +12,7 @@ export async function POST(request: Request) {
   const respond = (status: number) => Response.json({ ok: status === 200 }, {
     status, headers: { "cache-control": "no-store" }
   });
-  if (!isCliSessionCanaryEnabled() || !resolveTrustedStorageWriteMode() || !hasSameLocalOrigin(request)) {
+  if (!cliWarmEnabled() || !resolveTrustedStorageWriteMode() || !hasSameLocalOrigin(request)) {
     return respond(403);
   }
   if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {

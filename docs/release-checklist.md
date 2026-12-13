@@ -1,6 +1,16 @@
 # Release Checklist
 
+## Desktop speech and subscription checks
+
+- [ ] Verify the packaged worker, publisher, embedded hash and license on both OS targets. Confirm model downloads require consent.
+- [ ] Measure first and subsequent utterances separately. Compare prices, periods, currencies, signs and exclusions with real speakers on both platforms.
+- [ ] Test actual signed-in Codex and Claude Code in the installed window. Check one revision, unchanged unrelated inputs, Undo and reopening. Keep synthetic CLI results separate.
+
 ## Additional AI-first acceptance
+
+- [ ] Repeat [P1 connection checks](implementation/AI_FIRST_P1_2026-12-13.md)
+  in the installed editor and complete the [two consultant tasks](implementation/CONSULTANT_PILOT_P1_2026-12-13.md)
+  with actual microphone input and desktop Excel on both systems.
 
 - [ ] Verify the desktop runtime and parser in a clean checkout on both operating systems before regenerating. Confirm regeneration leaves no tracked changes.
 - [ ] Check the two [release reports](release/github-delivery.md) against the same source commit and package bytes.
@@ -15,7 +25,7 @@ Use the [active execution ledger](implementation/OPEN_ALPHA_EXECUTION_2026-11-13
 to distinguish source, fixture, artifact and installed acceptance. Source-only
 fixes or a successful Windows primitive probe do not close the broad release.
 
-- [ ] Before enabling warm Claude or Codex in production, qualify native
+- [ ] Before shipping warm Claude or Codex, qualify native
   macOS and Windows sign-in, auth rotation, separate threads, cancellation,
   crash recovery, exit cleanup, idle memory and private session retention.
   Verify no inference on selection, no duplicate dispatch and one saved

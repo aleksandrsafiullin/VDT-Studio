@@ -5,6 +5,52 @@ import path from "node:path";
 import { detectSubscriptionCli, findExecutableOnPath, parseCursorModelList, SUBSCRIPTION_CLI_IDS } from "./detection";
 
 describe("subscription CLI detection", () => {
+  it("uses the native Windows Claude installer location only after checking local PATH", async () => {
+    vi.stubEnv("USERPROFILE", "C:\\Users\\Test User");
+    vi.stubEnv("PATH", "relative;C:drive;\\root-relative;\\\\remote\\share;C:\\Tools");
+    try {
+      const native = "C:\\Users\\Test User\\.local\\bin\\claude.exe";
+      const check = vi.fn(async (candidate: string) => candidate === native);
+      const probe = vi.fn(async () => ({ stdout: "2.1.323 (Claude Code)", stderr: "" }));
+      const result = await detectSubscriptionCli("claude", {
+        platform: "win32", pathExt: ".cmd;.bat;\\other.exe", executableCheck: check, versionProbe: probe
+      });
+      expect(check.mock.calls).toEqual([["C:\\Tools\\claude.exe"], [native]]);
+      expect(probe).toHaveBeenCalledWith(native, ["--version"]);
+      expect(result).toMatchObject({ installed: true, executable: native, alias: "claude", version: "2.1.323 (Claude Code)" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("respects explicit Windows Claude search and a rejected candidate even with a per-user installation", async () => {
+    vi.stubEnv("USERPROFILE", "C:\\Users\\Test");
+    try {
+      const check = vi.fn(async () => false);
+      const probe = vi.fn();
+      for (const path of ["", "C:\\Restricted"]) {
+        const result = await detectSubscriptionCli("claude", {
+          platform: "win32", path, executableCheck: check, versionProbe: probe
+        });
+        expect(result.installed).toBe(false);
+      }
+      expect(check.mock.calls).toEqual([["C:\\Restricted\\claude.exe"]]);
+      expect(probe).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("keeps Claude version probe diagnostics out of the public failure", async () => {
+    const result = await detectSubscriptionCli("claude", {
+      platform: "win32", path: "C:\\First;C:\\Second", executableCheck: async () => true,
+      versionProbe: async () => { throw new Error("private probe details"); }
+    });
+    expect(result).toMatchObject({
+      installed: true, executable: "C:\\First\\claude.exe", version: null, error: "Claude Code version probe failed."
+    });
+  });
+
   it("ignores drive-relative and cwd-relative Windows Cursor PATH entries", async () => {
     const seen: string[] = [];
     const result = await detectSubscriptionCli("cursor-agent", {
@@ -59,7 +105,7 @@ describe("subscription CLI detection", () => {
   it("reports installed binaries even when version probing fails", async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "vdt-detect-codex-failed-"));
     try {
-      await writeFile(path.join(directory, "codex"), "unused", { mode: 0o700 });
+      await writeFile(path.join(directory, process.platform === "win32" ? "codex.exe" : "codex"), "unused", { mode: 0o700 });
       const result = await detectSubscriptionCli("codex", {
         path: directory,
         executableCheck: async () => true,

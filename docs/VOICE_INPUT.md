@@ -6,7 +6,7 @@ Status: Whisper input is implemented as an alpha capability for localhost develo
 
 - Voice capture and automatic speech start off. The muted microphone beside the chat provider/model selector opens Settings → Voice input. It remains clickable for setup and does not open the microphone or begin a download.
 - Voice input shows the selected analytics connection and model separately from speech recognition, spoken responses and realtime voice. Installed Whisper recognition runs on this computer with no usage charges. Spoken responses and realtime voice are off.
-- Choose Tiny (75 MiB), Base (142 MiB, default) or Small (466 MiB). These are multilingual models. Russian is the default dictation language; users may select another language or automatic detection.
+- Fast selects Base (the initial choice), Balanced selects Small, and High accuracy selects Large v3 Turbo. **All Whisper models** also includes Tiny, Medium, Large v3 and Large v3 Turbo Q5. Existing choices remain valid. The desktop recommendation uses Small for at least four available CPU threads and 8 GiB of memory, otherwise Base. This is a device heuristic. It never installs or changes the model automatically. Russian is the default dictation language; users may select another language or automatic detection.
 - Download requires a separate **Download and enable** confirmation naming the model and approximate size. **Not now** performs no download. There is no automatic download when opening settings or choosing a model.
 - Progress, cancellation, retryable errors and offline readiness are shown in settings. Installation enables the preference; the user starts recording with a fresh microphone click.
 - A ready microphone toggles recording/stop. A dark recording strip shows Listening, elapsed captured-audio duration and a rolling waveform calculated from actual PCM energy, even while the local recognizer is busy. No speech detected after three seconds is reported explicitly. Recognized words appear in the existing draft as phrases finish; the current phrase can be refined. Stop changes to Transcribing audio with an elapsed processing timer and a frozen recording waveform. Opening the microphone, recording, final processing and failure are separate states. Send is disabled while recording/finalizing and is always a separate manual action.
@@ -44,6 +44,47 @@ observer preserves the current question's occurrence and avoids repeating it.
 Playback and microphone admission still check the current workspace scope.
 
 ## Recognition And Latency
+
+Updated desktop packages include a statically linked whisper.cpp worker
+built from the hash-pinned v1.9.6 archive. A capture session loads its model
+once on a private pipe. It starts asynchronously while the microphone opens.
+Overlapping fragments use independent decoding contexts for text, so an early
+prediction cannot prime the next result. The host first requests Metal on
+Apple silicon and uses CPU on Windows x64. A Metal failure can retry locally
+on CPU. If the worker cannot start, the verified single-use CLI remains
+available if already installed and verified. A working bundled worker
+requires only the model download. During setup a separate worker must
+decode a silent sample before the model can be used. A corrupt bundled
+worker does not authorize downloading a substitute. Older installations
+without a worker use the confirmed standalone setup. No audio is sent
+to the selected chat CLI. Closing the capture,
+inactivity expiry or host disconnect releases the worker.
+
+[Current benchmark and limits](implementation/DESKTOP_CHAT_AND_VOICE_2026-12-13.md)
+cover real local decoding of synthetic speech. The following results refer
+to the earlier per-fragment CPU executable.
+
+In manual dictation, an empty final decode retracts that fragment's
+provisional text. Other confirmed phrases stay in place. If none remain,
+the original draft and selection text are preserved. The composer reports
+the gap. A successful dictation shows a reminder to review numbers, units
+and negatives. The opt-in conversation mode has its own submission rules.
+
+On 13 December 2026, a loaded Apple M3 ran the VDT recognizer on the same
+12 Russian and four English synthetic WAVs per model. All 48 calls
+completed. The Russian sample gave the following results.
+
+| Model | Meaning unambiguous | Correct signed numbers | Negation and target | Normalized word error rate | Median per recording |
+|---|---:|---:|---:|---:|---:|
+| Tiny | 4/12 | 6/10 | 4/6 | 35.6% | 1.17 s |
+| Base (default) | 7/12 | 9/10 | 4/6 | 18.4% | 2.31 s |
+| Small | 10/12 | 9/10 | 6/6 | 5.7% | 6.96 s |
+
+Try Small for Russian if the extra wait is acceptable. All three had
+two unambiguous English results out of four. These small, manually
+graded samples leave live microphones, room noise, user accents,
+fragment boundaries, Windows timing and the full voice conversation
+unmeasured. Base remains the default selection and downloads need consent.
 
 The AudioWorklet captures mono PCM, resampled to 16 kHz and encoded as canonical 16-bit WAV. Provisional snapshots are requested every approximately 1.6 seconds of speech. A pause of approximately 650 ms finalizes a phrase; uninterrupted speech is bounded into 10-second fragments. Actual visible latency includes inference time and varies with model/hardware; this is incremental chunked transcription, not a guarantee of word-by-word instantaneous recognition. A slower runtime coalesces obsolete provisional snapshots, retains final audio and stops with an actionable error if it cannot keep up.
 
@@ -85,7 +126,7 @@ The arm64 Swift 6 helper compiled against SDK 27.2 with a macOS 14 minimum and w
 
 Multilingual GGML weights come from [ggerganov/whisper.cpp on Hugging Face](https://huggingface.co/ggerganov/whisper.cpp) at revision `5359861c739e955e79d9a303bcbc70fb988958b1`. Each model's exact size and LFS SHA-256 are pinned in the runtime. The weights inherit [Whisper's MIT license](https://github.com/openai/whisper/blob/main/LICENSE).
 
-Native static whisper.cpp executables come from community builds rather than upstream ggml-org binary releases: Apple silicon uses [OpenWhispr release 0.0.10](https://github.com/OpenWhispr/whisper.cpp/releases/tag/0.0.10); Intel Mac and Windows x64 use the [OpenWhispr maintainer's release v1.0.0](https://github.com/sjoerdteunisse/whisper.cpp/releases/tag/v1.0.0). Both ZIP and extracted executable SHA-256 are pinned. The installer accepts exactly one expected regular executable from each archive and rejects paths, symlinks, oversized expansion and unsupported compression. It does not install Homebrew, Python, compilers, CUDA or global packages. The Apple silicon binary contains Metal support but this integration selects CPU explicitly, including disabling Metal device enumeration; the earlier build cannot disable eager Metal initialization and is not accepted by the current Apple silicon catalog. whisper.cpp and the builds are [MIT licensed](https://github.com/sjoerdteunisse/whisper.cpp/blob/master/LICENSE); full engine/model notices are saved as `LICENSES.txt` beside installed assets. Windows ARM-native installation and other OS targets are not supplied.
+The separate fallback whisper.cpp executables come from community builds rather than upstream ggml-org binary releases: Apple silicon uses [OpenWhispr release 0.0.10](https://github.com/OpenWhispr/whisper.cpp/releases/tag/0.0.10); Intel Mac and Windows x64 use the [OpenWhispr maintainer's release v1.0.0](https://github.com/sjoerdteunisse/whisper.cpp/releases/tag/v1.0.0). Both ZIP and extracted executable SHA-256 are pinned. The installer accepts exactly one expected regular executable from each archive and rejects paths, symlinks, oversized expansion and unsupported compression. It does not install Homebrew, Python, compilers, CUDA or global packages. The fallback Apple silicon binary contains Metal support but its launcher selects CPU explicitly, including disabling Metal device enumeration; the earlier build cannot disable eager Metal initialization and is not accepted by the current Apple silicon catalog. whisper.cpp and the builds are [MIT licensed](https://github.com/sjoerdteunisse/whisper.cpp/blob/master/LICENSE); full engine/model notices are saved as `LICENSES.txt` beside installed assets. Windows ARM-native installation and other OS targets are not supplied.
 
 ## Verification Boundary
 
@@ -157,12 +198,27 @@ installed Codex CLI's experimental voice protocol offline. The result
 describes the installed protocol's surface. Subscription entitlement,
 usage charges, quotas and live voice remain unverified.
 
-### Set up OpenAI voice with eligible ChatGPT Pro API credits
+The 13 December check of [Codex App Server](https://learn.chatgpt.com/docs/app-server)
+0.177.1 found `thread/realtime/start`, `appendAudio`, `stop` and transcript
+notifications only in the experimental schema. Text output selects a
+response modality. No stable transcription-only request was found.
+[Claude Code voice dictation](https://code.claude.com/docs/en/voice-dictation)
+supports Russian in an interactive session with an eligible Claude.ai
+login and sends audio to Anthropic. The [print mode interface](https://code.claude.com/docs/en/cli-reference)
+and 2.1.323 help list text and streaming JSON inputs. No documented route
+for VDT to submit a recording and receive a dictation transcript was found.
+Choosing either CLI in VDT leaves recognition separate. Direct
+[OpenAI transcription](https://developers.openai.com/api/docs/guides/transcription)
+uses the API project described below.
 
-Open **Settings → Voice input → Using ChatGPT Pro with voice** for the
+### OpenAI voice and API credits
+
+Open **Settings → Voice input → Voice API credits with ChatGPT Pro or Business** for the
 setup guide. In Desktop, click a setup link to copy its address, then open
 it in your browser. If clipboard access fails, the app shows the address
-for manual copying. Eligible subscribers can claim API credits in ChatGPT
+for manual copying. Eligible Business workspaces can also qualify. The
+person claiming Business credits must own both the workspace and the
+receiving API organization. Eligible subscribers can claim API credits in ChatGPT
 **Settings → Billing** after at least seven days on the eligible paid
 subscription. Use the same email and choose an OpenAI API organization
 you own. Verify the grant before creating a key in a project in that

@@ -107,6 +107,11 @@ export class SidecarProcessHost {
         stdio: ["pipe", "pipe", "pipe"]
       });
       this.#child = child;
+      child.stdin.on("error", () => {
+        if (this.#child === child && !this.#stopping) {
+          this.#failProcess(new SidecarHostError("SIDECAR_WRITE_FAILED", "Sidecar stdin closed during a write."));
+        }
+      });
       child.stdout.on("data", (chunk: Buffer) => this.#handleStdout(chunk));
       child.stderr.on("data", (chunk: Buffer) => this.#handleStderr(chunk));
       child.once("error", (error) => this.#failProcess(new SidecarHostError("SIDECAR_EXITED", error.message)));
@@ -127,15 +132,18 @@ export class SidecarProcessHost {
     const child = this.#requireChild();
     const requestId = randomUUID();
     this.#tracker.registerRequest(requestId);
+    try {
+      this.#write(child, {
+        protocolVersion: SIDECAR_PROTOCOL_VERSION, type: "request", requestId, method, payload
+      });
+    } catch (error) {
+      this.#tracker.completeRequest(requestId);
+      throw error;
+    }
+    // No await between writing and registering. A rejected frame must never
+    // leave an orphaned response promise for stop() to reject later.
     const response: Promise<JsonValue | undefined> = new Promise((resolve, reject) => {
       this.#pending.set(requestId, { resolve, reject });
-    });
-    this.#write(child, {
-      protocolVersion: SIDECAR_PROTOCOL_VERSION,
-      type: "request",
-      requestId,
-      method,
-      payload
     });
     return { requestId, response };
   }
@@ -245,9 +253,12 @@ export class SidecarProcessHost {
     const serialized = this.#options.maxFrameBytes === undefined
       ? serializeSidecarMessage(message)
       : serializeSidecarMessage(message, { maxFrameBytes: this.#options.maxFrameBytes });
-    if (!child.stdin.writable || !child.stdin.write(serialized)) {
+    if (!child.stdin.writable || (message.type === "request" && child.stdin.writableNeedDrain)) {
       throw new SidecarHostError("SIDECAR_WRITE_FAILED", "Failed to write to sidecar stdin.");
     }
+    // A large PCM frame can exceed the stream high watermark. A false
+    // return means the current frame was accepted and queued for draining.
+    child.stdin.write(serialized);
   }
 
   #requireChild(): ChildProcessWithoutNullStreams {

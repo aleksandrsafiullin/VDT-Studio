@@ -9,7 +9,7 @@ import { createSmartKpiMeasuredFixture } from "@vdt-studio/vdt-core";
 import { createManifestRegistry } from "./manifests";
 import { executeCompletion, type ExecutorOptions } from "./executor";
 import { parseSmartCodexOutput, readSmartResponse } from "./smart-suggestions";
-import { cancelRuntimeRequestWithAcknowledgement, completeRuntime, createLocalRuntimeContext, getRuntimeRun } from "./runtime";
+import { cancelRuntimeRequestWithAcknowledgement, completeRuntime, createLocalRuntimeContext, getRuntimeRun, parseCompletionPayload } from "./runtime";
 import { handleSidecarRequest } from "../sidecar/runtime";
 import { SIDECAR_PROTOCOL_VERSION } from "../sidecar/protocol";
 
@@ -170,6 +170,37 @@ describe("Smart task-scoped local transport", () => {
     const result = await handleSidecarRequest({ protocolVersion: SIDECAR_PROTOCOL_VERSION, type: "request", requestId: input.requestId, method: "complete",
       payload: { backendId: input.backendId, taskType: input.taskType, schemaId: input.schemaId, input: input.input as never, model: input.model, timeoutMs: input.timeoutMs } }, createLocalRuntimeContext({ auditSink: () => {} }));
     expect(result).toMatchObject({ ok: true, payload: { ok: true, run: { taskType: "suggest_incoming_kpis" }, output: { status: "empty", groups: [] } } });
+  });
+  it("keeps generic HTTP Smart completions at 15 s and rejects client-selected transport or foreground", async () => {
+    const body = { ...await request("ollama"), timeoutMs: 60_000 };
+    expect(parseCompletionPayload(body).timeoutMs).toBe(15_000);
+    expect(parseCompletionPayload({ ...body, timeoutMs: 1_500 }).timeoutMs).toBe(1_500);
+    expect(() => parseCompletionPayload({ ...body, transport: "sidecar" })).toThrow(/Unknown completion field/);
+    expect(() => parseCompletionPayload({ ...body, foreground: true })).toThrow(/Unknown completion field/);
+  });
+  it.each([
+    ["ollama", 90_000, 60_000], ["ollama", 32_000, 32_000], ["ollama", 2_000, 2_000],
+    ["ollama", undefined, 15_000], ["lm_studio", 60_000, 15_000], ["vllm", 60_000, 15_000]
+  ] as const)("sidecar bounds %s Smart budget %s at %s ms", async (backendId, timeoutMs, expected) => {
+    const input = await request(backendId);
+    vi.useFakeTimers();
+    let announce!: () => void;
+    const started = new Promise<void>(resolve => { announce = resolve; });
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => new Promise<Response>((_resolve, reject) => {
+      init!.signal!.addEventListener("abort", () => reject(new DOMException("closed", "AbortError")), { once: true });
+      announce();
+    }));
+    const pending = handleSidecarRequest({ protocolVersion: SIDECAR_PROTOCOL_VERSION, type: "request", requestId: input.requestId, method: "complete",
+      payload: { backendId, taskType: input.taskType, schemaId: input.schemaId, input: input.input as never, model: input.model,
+        ...(timeoutMs === undefined ? {} : { timeoutMs }) } }, createLocalRuntimeContext({ executor: { fetch }, auditSink: () => {} }));
+    await Promise.race([started, pending]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const signal = fetch.mock.calls[0]![1]!.signal!;
+    await vi.advanceTimersByTimeAsync(expected - 1);
+    expect(signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signal.aborted).toBe(true);
+    await expect(pending).resolves.toMatchObject({ ok: false, error: { code: "TIMEOUT" } });
   });
   for (const backend of ["ollama", "lm_studio", "vllm"]) {
     it(`${backend} uses only the manifest destination, one response, and generation-token cap`, async () => {

@@ -2,10 +2,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as cliRuntime from "@vdt-studio/model-bridge/local-runtime";
 import { buildChatStarterInput, buildKpiSuggestionContext, buildKpiSuggestionTaskInput, createSmartKpiMeasuredFixture } from "@vdt-studio/vdt-core";
 import { createManifestRegistry } from "./manifests";
-import { executeCompletion } from "./executor";
+import { executeCompletion, listBackendModels, subscriptionSource } from "./executor";
 
 const fakeCodex = fileURLToPath(new URL("./fixtures/fake-codex.cjs", import.meta.url));
 const fakeClaude = fileURLToPath(new URL("./fixtures/fake-claude.cjs", import.meta.url));
@@ -152,6 +153,54 @@ describe("codex subscription executor", { timeout: 45_000 }, () => {
 });
 
 describe("claude subscription executor", { timeout: 45_000 }, () => {
+  it("aligns native Windows subscription homes without exposing ambient keys or changing other profiles", () => {
+    const home = "C:\\Users\\Example";
+    const profile = vi.spyOn(os, "homedir").mockReturnValue(home);
+    vi.stubEnv("HOME", undefined);
+    vi.stubEnv("CODEX_HOME", "C:\\Secondary");
+    vi.stubEnv("CLAUDE_CONFIG_DIR", "C:\\Other");
+    vi.stubEnv("OPENAI_API_KEY", "synthetic-key");
+    vi.stubEnv("ANTHROPIC_API_KEY", "synthetic-key");
+    vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+    try {
+      for (const id of ["claude_subscription", "codex_subscription"]) {
+        const env = subscriptionSource(id, {});
+        expect(env.HOME).toBe(home);
+        expect(env.USERPROFILE).toBe(home);
+        for (const key of ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"]) {
+          expect(env[key]).toBeUndefined();
+        }
+        expect(subscriptionSource(id, { env: {} })).toEqual({});
+      }
+      expect(subscriptionSource("cursor_subscription", {}) === process.env).toBe(true);
+      profile.mockReturnValue("relative");
+      expect(() => subscriptionSource("codex_subscription", {})).toThrow("local Windows login profile");
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      profile.mockRestore();
+    }
+  });
+
+  it("uses the native Windows selector for model discovery and completions with the same host path restrictions", async () => {
+    const manifest = claudeManifest();
+    const signal = new AbortController().signal;
+    const selector = vi.spyOn(cliRuntime, "selectWindowsClaudeExecutable").mockResolvedValue(null);
+    vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+    try {
+      await expect(listBackendModels(manifest, signal)).rejects.toMatchObject({ code: "BACKEND_NOT_INSTALLED" });
+      await expect(listBackendModels(manifest, signal, { env: {} })).rejects.toMatchObject({ code: "BACKEND_NOT_INSTALLED" });
+      await expect(executeCompletion(manifest, {
+        requestId: crypto.randomUUID(), backendId: manifest.id, taskType: "generate_tree",
+        schemaId: "connection-test-v1", input: { probe: true }
+      }, signal, { env: { PATH: "C:\\Trusted" } })).rejects.toMatchObject({ code: "BACKEND_NOT_INSTALLED" });
+      expect(selector.mock.calls).toEqual([[{}], [{ path: "" }], [{ path: "C:\\Trusted" }]]);
+    } finally {
+      vi.unstubAllGlobals();
+      selector.mockRestore();
+    }
+  });
+
   it("asks Claude for chat starters in one turn and validates the text result", async () => {
     const result = await executeCompletion(
       claudeManifest(),

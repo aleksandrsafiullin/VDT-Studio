@@ -21,7 +21,8 @@ import {
   createAgentDecisionProvider,
   ensureServerManagedExecutionBindings,
   externalAgentEngineForBinding,
-  isCliSessionCanaryEnabled,
+  admitsCliSession,
+  confirmAgentSubscription,
   isCurrentPackagedCursorBinding,
   refreshPackagedCursorConnection,
   isLegacyAgentCompatibilityEnabled,
@@ -152,7 +153,7 @@ async function admitStart(request: Request, receipt?: { id: string; runId: strin
   }
 
   if (receipt && hash && agentRuntime.store.has(receipt.runId)) return recoverStart(receipt.runId, hash);
-  await ensureServerManagedExecutionBindings();
+  await ensureServerManagedExecutionBindings("executionBindingId" in parsed.data ? parsed.data.executionBindingId : "");
   if ("executionBindingId" in parsed.data && parsed.data.executionBindingId.startsWith("cursor_desktop_")) {
     await refreshPackagedCursorConnection();
   }
@@ -269,11 +270,14 @@ async function admitStart(request: Request, receipt?: { id: string; runId: strin
       );
     }
     try {
+      if (!await confirmAgentSubscription(resolved.binding)) {
+        return jsonError("Your CLI login changed. Check the subscription in Settings before trying again.", 401, "AUTHENTICATION_REQUIRED");
+      }
       const snapshot = await startExternalCliAgentRun({
         request: resolved.request,
         bindingDefinition: resolved.binding,
         engine,
-        allowUnqualifiedExternalCanary: isCliSessionCanaryEnabled()
+        allowUnqualifiedExternalCanary: admitsCliSession(resolved.binding)
       });
       return Response.json({ ok: true, runId: snapshot.runId, snapshot: presentConversation(snapshot) });
     } catch (error) {

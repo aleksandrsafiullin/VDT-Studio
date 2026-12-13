@@ -11,7 +11,8 @@ $paths = @(
   (Join-Path $ArtifactDirectory $InstallerFile),
   (Join-Path $ArtifactDirectory 'application/vdt-studio-desktop.exe'),
   (Join-Path $ArtifactDirectory 'application/runtime/node.exe'),
-  (Join-Path $ArtifactDirectory 'application/runtime/windows-storage.node')
+  (Join-Path $ArtifactDirectory 'application/runtime/windows-storage.node'),
+  (Join-Path $ArtifactDirectory 'application/runtime/vdt-whisper-worker.exe')
 )
 if ($VerifyCursorWorker) {
   $paths += Join-Path $ArtifactDirectory 'application/windows-cursor-worker/vdt-windows-cursor-worker.exe'

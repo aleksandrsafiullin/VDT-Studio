@@ -1,6 +1,20 @@
 # Roadmap
 
+## Joint desktop acceptance
+
+[Desktop chat and voice](implementation/DESKTOP_CHAT_AND_VOICE_2026-12-13.md)
+tracks the transition from development-only CLI sessions to packaged
+admission. Priorities are equivalent on macOS and Windows. Measure both
+real signed-in sessions and process reuse under load, then repeat the voice
+commands with a live microphone before recommending a larger default.
+
 ## AI-first workspace · 13 December 2026
+
+[P1 results](implementation/AI_FIRST_P1_2026-12-13.md) include real responses
+from both installed runtimes, a Claude construction retest, editable
+workbooks and local speech measurements. Repeat on the updated installed
+pair, verify the two incomplete Mac chat tasks and run the
+[consultant pilot](implementation/CONSULTANT_PILOT_P1_2026-12-13.md).
 
 The [joint desktop plan](implementation/AI_FIRST_PRE_RELEASE_2026-12-13.md)
 now includes source changes for clean builds, interrupted saves and faster
@@ -443,7 +457,7 @@ Implemented at alpha level:
 - a simplified node inspector with Properties/Warnings and direct edits, with AI work in the chat and node-card incoming-KPI action;
 - bounded provider contracts, local runner and desktop private-pipe sidecar foundation;
 - local whisper.cpp dictation with incremental editable drafts and confirmed model downloads; native Windows and packaged microphone qualification remain open ([voice input](VOICE_INPUT.md));
-- in-app ChatGPT Pro API credit setup and an explicitly consented fixed sample in the default-off OpenAI preview. Live API voice, split conversation and subscription entitlement retain separate qualification gates. [Voice input](VOICE_INPUT.md#set-up-openai-voice-with-eligible-chatgpt-pro-api-credits)
+- in-app ChatGPT Pro and Business API credit setup and an explicitly consented fixed sample in the default-off OpenAI preview. Live API voice, split conversation and subscription entitlement retain separate qualification gates. [Voice input](VOICE_INPUT.md#openai-voice-and-api-credits)
 - provider-owned model discovery for supported subscription CLIs and BYOK OpenAI-compatible, Anthropic and Gemini APIs, with explicit manual fallback and no static availability catalog;
 - trusted-local development CLI session starts, with immutable Codex model bindings from the authenticated host catalog and composer binding checks before Send; external isolation and production qualification remain open;
 - automatic selected-CLI and chat-binding checks from app startup/Projects, reused across VDT navigation, with visible-tab transient retry and stale-access recovery on window/network return; no saved-ready shortcut or automatic login;

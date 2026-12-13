@@ -5,6 +5,8 @@ import { access, lstat, mkdtemp, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { CODEX_MODEL_CATALOG_MAX_BYTES } from "./constants";
+import { localWindowsPath, windowsCodexCandidates } from "./windows-executable";
 
 export const CODEX_SELECTION_LIMITS = Object.freeze({
   maxDirectories: 128,
@@ -82,20 +84,18 @@ async function candidatesOnPath(options: CodexExecutableSelectionOptions): Promi
   const directories = [...(options.path ?? env.PATH ?? "").split(platform === "win32" ? ";" : ":"), ...appDirectories]
     .filter((directory) => pathApi.isAbsolute(directory) && !directory.includes("\0"))
     .slice(0, CODEX_SELECTION_LIMITS.maxDirectories);
-  const extensions = platform === "win32"
-    ? ["", ...(options.pathExt ?? env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").map((part) => part.trim().toLowerCase())]
-    : [""];
   const workspace = await currentWorkspaceRoot();
   const seen = new Set<string>();
   for (const directory of directories) {
-    for (const extension of extensions) {
-      if (!/^(?:|\.[a-z0-9]+)$/.test(extension)) continue;
-      const candidate = pathApi.join(directory, `codex${extension}`);
+    if (inside(workspace, directory)) continue;
+    const candidates = platform === "win32" ? await windowsCodexCandidates(directory) : [pathApi.join(directory, "codex")];
+    for (const candidate of candidates) {
       if (inside(workspace, candidate)) continue;
       try {
         const info = await lstat(candidate);
         if (!info.isFile() && !info.isSymbolicLink()) continue;
         const resolved = await realpath(candidate);
+        if (platform === "win32" && (!localWindowsPath(resolved) || !/\.exe$/i.test(resolved))) continue;
         if (!path.isAbsolute(resolved) || inside(workspace, resolved) || !(await lstat(resolved)).isFile()) continue;
         await access(resolved, constants.X_OK);
         if (options.executableCheck && !await options.executableCheck(candidate)) continue;
@@ -207,10 +207,12 @@ export async function probeOwnedCliOutput(
       failure ??= Object.assign(new Error("CLI metadata probe timed out."), { code: "METADATA_TIMEOUT" });
       terminate();
     }, timeoutMs);
+    const maxBytes = args.length === 2 && args[0] === "debug" && args[1] === "models"
+      ? CODEX_MODEL_CATALOG_MAX_BYTES : CODEX_SELECTION_LIMITS.maxVersionBytes;
     const collect = (chunk: Buffer, stream: "stdout" | "stderr") => {
       if (failure || settled || responseReceived) return;
       bytes += chunk.length;
-      if (bytes > CODEX_SELECTION_LIMITS.maxVersionBytes) {
+      if (bytes > maxBytes) {
         failure = new Error("CLI metadata output exceeded the limit.");
         terminate();
         return;

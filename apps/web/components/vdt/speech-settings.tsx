@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Check, Download, LoaderCircle, Mic, X } from "lucide-react";
-import { SPEECH_LANGUAGES, SPEECH_MODELS, speechModelSize, type AppleAssetOffer, type AppleAssetSetup, type AppleSpeechLanguage, type AppleVoicePreview, type SpeechLanguage, type SpeechModelId } from "@vdt-studio/local-runner/speech-catalog";
+import { SPEECH_LANGUAGES, SPEECH_MODELS, isSpeechModelId, speechModelSize, speechSetupSpace, type AppleAssetOffer, type AppleAssetSetup, type AppleSpeechLanguage, type AppleVoicePreview, type SpeechLanguage, type SpeechModelId, type SpeechStatus } from "@vdt-studio/local-runner/speech-catalog";
 import { Button } from "@/components/ui/button";
 import { Field, SelectInput } from "@/components/ui/field";
 import { hasLocalAiUi, resolveVdtAppMode } from "@/lib/app-mode";
@@ -21,6 +21,54 @@ function codexSpeechCheckScope(settings: ExecutionSettings) {
     ? JSON.stringify([speechAnalyticsConnectionKey(settings), selection.modelId]) : null;
 }
 
+const dictationModes = [
+  { id: "base", title: "Fast" },
+  { id: "small", title: "Balanced" },
+  { id: "large-v3-turbo", title: "High accuracy" }
+] as const satisfies readonly { id: SpeechModelId; title: string }[];
+
+export function WhisperModelPicker({ modelId, status, disabled, onSelect }: {
+  modelId: SpeechModelId;
+  status: SpeechStatus | undefined;
+  disabled: boolean;
+  onSelect: (id: SpeechModelId) => void;
+}) {
+  const selected = SPEECH_MODELS.find(entry => entry.id === modelId)!;
+  const custom = !dictationModes.some(mode => mode.id === modelId);
+  return (
+    <fieldset className="min-w-0 space-y-2" disabled={disabled}>
+      <legend className="text-xs font-medium text-ink">Dictation mode</legend>
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,155px),1fr))] gap-2">
+        {dictationModes.map(mode => {
+          const model = SPEECH_MODELS.find(entry => entry.id === mode.id)!;
+          return <label key={mode.id} className={`flex min-w-0 items-start gap-2 rounded-lg border p-3 ${disabled ? "opacity-60" : "cursor-pointer"} ${mode.id === modelId ? "border-ink bg-white" : "border-line"}`}>
+            <input className="mt-0.5" type="radio" name="dictation-mode" value={mode.id} checked={mode.id === modelId}
+              data-testid={`speech-preset-${mode.id}`} onChange={() => onSelect(mode.id)} />
+            <span className="grid gap-1 text-xs leading-4 text-muted">
+              <strong className="font-semibold text-ink">{mode.title}</strong>
+              <span>{model.label} · {speechModelSize(model.bytes)}</span>
+              {status?.recommendedModel === mode.id ? <span className="font-medium text-ink">Recommended for this device</span> : null}
+            </span>
+          </label>;
+        })}
+      </div>
+      <details className="space-y-2 text-xs text-muted">
+        <summary className="cursor-pointer py-1 font-medium text-ink">{custom ? `Custom model · ${selected.label}` : "All Whisper models"}</summary>
+        <Field label="Whisper model">
+          <SelectInput value={modelId} data-testid="speech-model-select" onChange={event => {
+            if (isSpeechModelId(event.target.value)) onSelect(event.target.value);
+          }}>
+            {SPEECH_MODELS.map(entry => <option key={entry.id} value={entry.id}>
+              {entry.label} · {speechModelSize(entry.bytes)}{status?.installedModels.includes(entry.id) ? " · Installed" : ""}
+            </option>)}
+          </SelectInput>
+        </Field>
+      </details>
+      <p className="text-xs leading-5 text-muted" aria-live="polite">{selected.description}</p>
+    </fieldset>
+  );
+}
+
 export function SpeechSettings({ confirmOnOpen = false }: { confirmOnOpen?: boolean }) {
   const speech = useSpeechSettings();
   const settings = useVdtStudioStore((state) => state.executionSettings);
@@ -33,9 +81,11 @@ export function SpeechSettings({ confirmOnOpen = false }: { confirmOnOpen?: bool
   const [starting, setStarting] = useState(false);
   const confirmRef = useRef<HTMLButtonElement>(null);
   const model = SPEECH_MODELS.find((entry) => entry.id === speech.modelId)!;
+  const modelOnDisk = speech.status?.installedModels.includes(model.id);
   const installed = speech.whisperReady;
   const unavailable = speech.status?.supported === false || Boolean(speech.error && !speech.status);
   const progress = speech.status?.installation;
+  const installError = progress?.modelId === speech.modelId ? progress.error : undefined;
   const percent = progress?.totalBytes ? Math.min(100, Math.floor(progress.downloadedBytes / progress.totalBytes * 100)) : 0;
   useEffect(() => { if (confirm) confirmRef.current?.focus(); }, [confirm]);
 
@@ -60,17 +110,24 @@ export function SpeechSettings({ confirmOnOpen = false }: { confirmOnOpen?: bool
           <dt>Spoken responses</dt><dd>Off</dd>
           <dt>Realtime voice</dt><dd>Off</dd>
         </dl>
+        {localAi && analytics.mode === "cli_subscription" && (analytics.providerId === "claude_subscription" || codexScope) ?
+          <p className="mt-2 text-xs leading-5 text-muted">
+            {codexScope ? "Codex CLI" : "Claude Code"} handles the chat. VDT Studio uses the speech recognizer you choose here and sends only text from local dictation to the CLI.
+          </p> : null}
         {codexScope ? <CodexSubscriptionSpeechStatus key={codexScope}
           isCurrent={() => codexSpeechCheckScope(useVdtStudioStore.getState().executionSettings) === codexScope} /> : null}
         {openAiCheckEnabled ? <OpenAiByokSpeechStatus locale={speech.ttsLocale === "ru" ? "ru" : "en"} /> : null}
         {openAiCheckEnabled && resolveVdtAppMode() === "development_web"
           ? <SeparateOpenAiVoiceSettings locale={speech.ttsLocale === "ru" ? "ru" : "en"} /> : null}
-        {localAi ? <ChatGptProVoiceSetup openAiCheckEnabled={openAiCheckEnabled} codexSelected={codexScope !== null} /> : null}
+        {localAi ? <ChatGptVoiceSetup openAiCheckEnabled={openAiCheckEnabled} codexSelected={codexScope !== null} /> : null}
       </div>
       <div data-settings-card className="grid gap-4 rounded-lg border border-line bg-white p-4">
         {(speech.appleStatus?.supported || speech.stt === "apple_local") ? (
           <Field label="Speech recognition provider">
-            <SelectInput value={speech.stt} onChange={event => speech.setStt(event.target.value as typeof speech.stt)}>
+            <SelectInput value={speech.stt} disabled={speech.installing || starting} onChange={event => {
+              setConfirm(false);
+              speech.setStt(event.target.value as typeof speech.stt);
+            }}>
               <option value="off">Off</option>
               <option value="whisper_local">Whisper</option>
               <option value="apple_local">Apple Speech</option>
@@ -84,18 +141,16 @@ export function SpeechSettings({ confirmOnOpen = false }: { confirmOnOpen?: bool
               : speech.appleReadiness?.status === "asset_required" ? `On-device speech assets for ${speech.appleReadiness.systemLocale ?? speech.language} are missing. Choose Whisper or try again after setting up the assets.`
               : "Apple recognition is unavailable for the selected language. Choose an installed language or Whisper."}
           </p>
-        ) : <Field label="Speech model">
-          <SelectInput value={speech.modelId} disabled={speech.installing || starting} data-testid="speech-model-select"
-            onChange={(event) => { speech.setModel(event.target.value as SpeechModelId); setConfirm(false); }}>
-            {SPEECH_MODELS.map((entry) => <option key={entry.id} value={entry.id}>{entry.label} · {speechModelSize(entry.bytes)} · {entry.description}</option>)}
-          </SelectInput>
-        </Field>}
+        ) : <WhisperModelPicker modelId={speech.modelId} status={speech.status} disabled={speech.installing || starting}
+          onSelect={modelId => { setConfirm(false); speech.setModel(modelId); }} />}
         <Field label="Dictation language">
           <SelectInput value={speech.language} data-testid="speech-language-select" onChange={(event) => speech.setLanguage(event.target.value as SpeechLanguage)}>
             {SPEECH_LANGUAGES.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
           </SelectInput>
         </Field>
-        <p className="text-xs leading-5 text-muted">Selecting your spoken language improves recognition of short phrases. Model size affects accuracy and speed.</p>
+        <p className="text-xs leading-5 text-muted">{speech.stt !== "apple_local" && speech.language === "ru"
+          ? `${speech.modelId === "base" && speech.status?.recommendedModel !== "base" ? "For Russian, try Small if your computer can keep up. " : ""}Check numbers, units and “не” in the draft.`
+          : "Choose the language you speak for short phrases. Check numbers, units and negatives in the draft."}</p>
         {speech.stt === "apple_local" && speech.language !== "auto" ? (
           <AppleAssetControls key={speech.language} locale={speech.language}
             canSetUp={speech.appleReadiness?.status === "asset_required"} refresh={speech.refreshApple} />
@@ -112,15 +167,21 @@ export function SpeechSettings({ confirmOnOpen = false }: { confirmOnOpen?: bool
             <label className="flex items-center gap-2 text-sm text-ink"><input type="checkbox" checked={speech.enabled} onChange={(event) => speech.setEnabled(event.target.checked)} data-testid="speech-enabled" />Enable voice input in chat</label>
           </div>
         ) : (
-          <Button variant="primary" size="sm" disabled={unavailable || !speech.status || starting} icon={<Download className="h-4 w-4" />} data-testid="speech-download-button" onClick={() => setConfirm(true)}>Download {model.label} · {speechModelSize(model.bytes)}</Button>
+          <Button variant="primary" size="sm" disabled={unavailable || !speech.status || starting} icon={<Download className="h-4 w-4" />} data-testid="speech-download-button" onClick={() => setConfirm(true)}>
+            {modelOnDisk ? `Finish setting up ${model.label}` : `Download ${model.label} · ${speechModelSize(model.bytes)}`}
+          </Button>
         )}
       </div>
       {confirm && speech.stt !== "apple_local" && !installed && !speech.installing ? (
         <div role="alertdialog" aria-labelledby="speech-download-title" aria-describedby="speech-download-description" className="space-y-3 rounded-lg border border-blue-200 bg-blue-50 p-4" data-testid="speech-download-confirmation">
-          <h3 id="speech-download-title" className="text-sm font-semibold text-ink">Download the {model.label} speech model?</h3>
-          <p id="speech-download-description" className="text-sm leading-6 text-graphite">Download approximately {speechModelSize(model.bytes)} plus a small recognition engine to this computer. Internet is needed for installation. After that, voice recognition works offline.</p>
+          <h3 id="speech-download-title" className="text-sm font-semibold text-ink">{modelOnDisk ? `Finish setting up ${model.label}?` : `Download the ${model.label} speech model?`}</h3>
+          <p id="speech-download-description" className="text-sm leading-6 text-graphite">
+            {modelOnDisk ? "Use the model already on this computer." : `Download approximately ${speechModelSize(model.bytes)}.`}
+            {!speech.status?.engineReady ? " A small recognition engine will also be downloaded." : ""}
+            {` Keep ${speechSetupSpace(modelOnDisk ? 0 : model.bytes).label} free during setup. Voice recognition works offline after setup.`}
+          </p>
           <div className="flex gap-2">
-            <Button ref={confirmRef} size="sm" variant="primary" disabled={starting || unavailable || !speech.status} data-testid="speech-confirm-download" onClick={() => void install()}>{starting ? "Starting…" : "Download and enable"}</Button>
+            <Button ref={confirmRef} size="sm" variant="primary" disabled={starting || unavailable || !speech.status} data-testid="speech-confirm-download" onClick={() => void install()}>{starting ? "Starting…" : modelOnDisk && speech.status?.engineReady ? "Verify and enable" : "Download and enable"}</Button>
             <Button size="sm" variant="secondary" disabled={starting} data-testid="speech-decline-download" onClick={() => setConfirm(false)}>Not now</Button>
           </div>
         </div>
@@ -154,14 +215,14 @@ export function SpeechSettings({ confirmOnOpen = false }: { confirmOnOpen?: bool
       {speech.tts === "apple_local" && speech.appleStatus?.supported ? <SystemVoicePreview
         key={JSON.stringify([speech.ttsLocale, analytics, speechAnalyticsConnectionKey(settings)])} settings={speech} /> : null}
       <NeuralVoiceSettings />
-      {speech.error || progress?.error || speech.status?.message ? <p role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm leading-6 text-red-700">{speech.error ?? progress?.error ?? speech.status?.message}</p> : null}
+      {speech.error || installError || speech.status?.message ? <p role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm leading-6 text-red-700">{speech.error ?? installError ?? speech.status?.message}</p> : null}
       {speech.error ? <Button type="button" size="sm" variant="secondary" onClick={() => void speech.refresh()} data-testid="speech-retry-status">Retry connection</Button> : null}
       <p className="text-xs leading-5 text-muted">When ready, close Settings and press the microphone beside the chat model selector. Stop dictation to review the final text, then press Send.</p>
     </section>
   );
 }
 
-function ChatGptProVoiceSetup({ openAiCheckEnabled, codexSelected }: { openAiCheckEnabled: boolean; codexSelected: boolean }) {
+function ChatGptVoiceSetup({ openAiCheckEnabled, codexSelected }: { openAiCheckEnabled: boolean; codexSelected: boolean }) {
   const [copied, setCopied] = useState("");
   const [manualAddress, setManualAddress] = useState("");
   const addressInput = useRef<HTMLInputElement>(null);
@@ -186,9 +247,10 @@ function ChatGptProVoiceSetup({ openAiCheckEnabled, codexSelected }: { openAiChe
     : <a className={linkClass} href={url} target="_blank" rel="noopener noreferrer">{label}</a>;
   return (
     <details className="mt-4 border-t border-line pt-3 text-xs leading-5 text-muted">
-      <summary className="cursor-pointer text-sm font-medium text-ink">Using ChatGPT Pro with voice</summary>
+      <summary className="cursor-pointer text-sm font-medium text-ink">Voice API credits with ChatGPT Pro or Business</summary>
       <div className="mt-3 space-y-3">
-        <p>Eligible ChatGPT Pro subscribers can claim API credits for a linked OpenAI API organization. OpenAI API requests use that organization’s balance and API limits. This requires an API project key. Signed-in Codex has its own usage allowance.</p>
+        <p>Eligible ChatGPT Pro and Business plans offer credits for a linked OpenAI API organization. For Business, the person claiming credits must own both the workspace and the API organization. Check with your workspace owner before setup.</p>
+        <p>OpenAI voice requests need an API project key and use that organization’s credits or paid balance. Signed-in Codex has its own usage allowance.</p>
         {desktop ? <div className="space-y-1">
           <p>Click a setup link to copy its address, then open it in your browser.</p>
           <p role="status">{copied}</p>

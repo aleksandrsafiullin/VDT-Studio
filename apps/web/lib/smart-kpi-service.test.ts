@@ -3,6 +3,7 @@ import { buildKpiSuggestionContext, buildKpiSuggestionTaskInput } from "@vdt-stu
 import { createSmartKpiMeasuredFixture } from "@vdt-studio/vdt-core";
 import { prepareSmartKpiResponse } from "./smart-kpi-service";
 import { ProviderHttpError, type AiProvider } from "@vdt-studio/ai-harness";
+import { createLocalRuntimeContext } from "@vdt-studio/local-runner/server-runtime";
 import { POST as suggestions } from "../app/api/ai/suggestions/route";
 import { POST as generic } from "../app/api/ai/run-task/route";
 import { POST as development } from "../app/api/ai/dev-runtime/route";
@@ -17,6 +18,63 @@ async function input() { return buildKpiSuggestionTaskInput(await buildKpiSugges
 afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("Smart preparation service authority and deadlines", () => {
+  it("allows a 32 s explicit Ollama preparation through the managed HTTP route in one call", async () => {
+    vi.stubEnv("VDT_APP_MODE", "development_web");
+    const data = await input();
+    vi.useFakeTimers();
+    let announce!: () => void;
+    const started = new Promise<void>(resolve => { announce = resolve; });
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+      announce();
+      await new Promise(resolve => setTimeout(resolve, 32_000));
+      init?.signal?.throwIfAborted();
+      return Response.json({ done: true, done_reason: "stop", message: { content: JSON.stringify(empty) } });
+    });
+    vi.stubGlobal("__vdtStudioDevelopmentRuntime", createLocalRuntimeContext({ executor: { fetch }, auditSink: () => {} }));
+    const response = suggestions(new Request("http://localhost:3000/api/ai/suggestions", {
+      method: "POST", headers: { origin: "http://localhost:3000", "content-type": "application/json" },
+      body: JSON.stringify({ input: data, providerId: "local_runner", foreground: true, timeoutMs: 60_000,
+        providerConfig: { backendId: "ollama", model: "selected", timeoutMs: 60_000 } })
+    }));
+    await Promise.race([started, response]);
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(await (await response).json()).toEqual({ ok: true, result: empty });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    ["desktop", "ollama", true, 90_000, undefined, false, 60_000],
+    ["development_web", "ollama", true, 60_000, 2_000, false, 2_000],
+    ["development_web", "ollama", true, 3_000, 60_000, false, 3_000],
+    ["development_web", "ollama", true, undefined, undefined, false, 15_000],
+    ["development_web", "ollama", undefined, 60_000, 60_000, false, 15_000],
+    ["desktop", "ollama", false, 60_000, undefined, false, 15_000],
+    ["hosted_web", "ollama", true, 60_000, undefined, false, 15_000],
+    ["development_web", "ollama", true, 60_000, undefined, true, 15_000],
+    ["development_web", "lm_studio", true, 60_000, undefined, false, 15_000],
+    ["development_web", "vllm", true, 60_000, undefined, false, 15_000],
+    ["development_web", "codex_subscription", true, 60_000, undefined, false, 30_000]
+  ] as const)("bounds %s %s foreground=%s timeout=%s config=%s paired=%s at %s ms", async (mode, backendId, foreground, timeoutMs, configTimeout, paired, expected) => {
+    vi.stubEnv("VDT_APP_MODE", mode);
+    let applied: number | undefined;
+    await prepareSmartKpiResponse({ input: await input(), providerId: "local_runner",
+      ...(foreground === undefined ? {} : { foreground }), ...(timeoutMs === undefined ? {} : { timeoutMs }),
+      providerConfig: { backendId, timeoutMs: configTimeout, ...(paired ? { pairingToken: "fixture" } : {}) }
+    }, new AbortController().signal, "http://localhost:3000", { provider: async request => {
+      applied = request.timeoutMs;
+      return { completeStructured: async () => empty } as unknown as AiProvider;
+    } });
+    expect(applied).toBe(expected);
+  });
+  it("rejects malformed foreground or nested deadlines before provider dispatch", async () => {
+    vi.stubEnv("VDT_APP_MODE", "development_web");
+    const provider = vi.fn();
+    for (const [foreground, timeoutMs, code] of [["true", 60_000, "INVALID_PROPOSAL"], [true, "2000", "INVALID_TIMEOUT"], [true, 0, "INVALID_TIMEOUT"]] as const) {
+      await expect(prepareSmartKpiResponse({ input: await input(), providerId: "local_runner", foreground: foreground as boolean,
+        timeoutMs: 60_000, providerConfig: { backendId: "ollama", timeoutMs } }, new AbortController().signal,
+        "http://localhost:3000", { provider })).rejects.toMatchObject({ code });
+    }
+    expect(provider).not.toHaveBeenCalled();
+  });
   it.each([[401, undefined, "PROVIDER_AUTH"], [429, "insufficient_quota", "PROVIDER_QUOTA"], [429, "rate_limit_exceeded", "PROVIDER_RATE_LIMIT"], [404, "model_not_found", "PROVIDER_MODEL_UNAVAILABLE"], [400, "invalid_json_schema", "PROVIDER_REQUEST_REJECTED"]] as const)("classifies provider HTTP %s/%s without exposing upstream data", async (status, upstreamCode, code) => {
     const provider = { completeStructured: async () => { throw new ProviderHttpError("Selected provider", status, upstreamCode); } } as unknown as AiProvider;
     await expect(prepareSmartKpiResponse({ input: await input(), providerId: "openai_compatible" }, new AbortController().signal, "http://localhost:3000", { provider: async () => provider }))

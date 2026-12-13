@@ -632,10 +632,38 @@ describe("Smart KPI bounded scheduling", () => {
     gate.resolve(true); await request; expect(s.getSnapshot(fixtureTarget).canApply).toBe(false); expect(s.getSnapshot(fixtureTarget).state.status).not.toBe("ready");
   });
 
+  it("cancels only the requested foreground target and holds the lane until cleanup", async () => {
+    const w = workspace();
+    const attempts: { signal: AbortSignal; foreground?: boolean }[] = [];
+    let release = () => {};
+    const s = create({ prepare: async input => {
+      attempts.push(input);
+      if (attempts.length === 1) await new Promise<void>(resolve => { release = resolve; });
+      return undefined;
+    } }, false);
+    await s.setWorkspace(w);
+    await s.request(fixtureTarget);
+    await s.retry(fixtureTarget, AbortSignal.abort());
+    expect(attempts).toHaveLength(0);
+    await s.retry(fixtureTarget); await tick();
+    expect(attempts[0]?.foreground).toBe(true);
+    s.cancelForeground("other");
+    expect(attempts[0]?.signal.aborted).toBe(false);
+    s.cancelForeground(fixtureTarget);
+    expect(attempts[0]?.signal.aborted).toBe(true);
+    expect(s.getSnapshot(fixtureTarget).state.status).toBe("idle");
+    await s.retry(fixtureTarget); await tick();
+    expect(attempts).toHaveLength(1);
+    release(); await s.whenSettled();
+    expect(attempts).toHaveLength(2);
+    expect(s.getSnapshot(fixtureTarget).state.status).toBe("empty");
+  });
+
   it("exposes honest timeout/empty/unavailable/failed states and only explicit retry spends another attempt", async () => {
     let clock = now; const w = workspace(), prepare = vi.fn(async () => { throw Object.assign(new Error("transport timeout after cleanup"), { code: "TIMEOUT" }); });
     const s = create({ cache: new SmartKpiCache({ storage: null, now: () => clock }), now: () => clock, prepare }); await s.setWorkspace(w); await s.request(fixtureTarget); await s.whenSettled();
-    expect(s.getSnapshot(fixtureTarget).state.status).toBe("timeout"); await s.request(fixtureTarget); expect(prepare).toHaveBeenCalledTimes(1);
+    expect(s.getSnapshot(fixtureTarget).state).toMatchObject({ status: "timeout", reason: expect.stringContaining("No KPIs were added") });
+    await s.request(fixtureTarget); expect(prepare).toHaveBeenCalledTimes(1);
     clock += 30_001; await s.request(fixtureTarget); await s.whenSettled(); expect(prepare).toHaveBeenCalledTimes(1);
     await s.retry(fixtureTarget); await s.whenSettled(); expect(prepare).toHaveBeenCalledTimes(2);
     for (const [result, status] of [[undefined, "empty"], [{ status: "unavailable", reason: "Selected adapter unavailable" }, "unavailable"], [{ status: "ready", proposal: { groups: [] } }, "failed"]] as const) {

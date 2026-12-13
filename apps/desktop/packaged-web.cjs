@@ -9,6 +9,7 @@ const { compileFunction } = require("node:vm");
 
 const cursorIsolationActivationKey = Symbol.for("vdt-studio.packaged-cursor-isolation.activation.v1");
 const packagedWebHostKey = Symbol.for("vdt-studio.packaged-web-host.v1");
+const packagedCliShutdownKey = Symbol.for("vdt-studio.packaged-cli.shutdown.v1");
 const windowsStorageActivationKey = Symbol.for("vdt-studio.packaged-windows-storage.activation.v1");
 const packagedSpeechSocketKey = Symbol.for("vdt-studio.packaged-speech.socket.v1");
 // The archived-source packager embeds the digests of the exact platform assets.
@@ -121,18 +122,28 @@ function guardedHandler(handler, host = "127.0.0.1:37541") {
   return { handle, bootstrapToken };
 }
 
+async function disposePackagedRuntimes(host = globalThis) {
+  // The native host bounds the shutdown window. Start both cleanups even
+  // when one provider throws synchronously or takes the whole window.
+  const [cli, cursor] = await Promise.allSettled([
+    Promise.resolve().then(() => host[packagedCliShutdownKey]?.()),
+    Promise.resolve().then(() => host[cursorIsolationActivationKey]?.dispose?.())
+  ]);
+  if (cli.status === "rejected") console.error("The packaged CLI sessions could not close their resources.");
+  if (cursor.status === "rejected") console.error("The packaged Cursor isolation runtime could not close its resources.");
+  return cli.status === "fulfilled" && cursor.status === "fulfilled";
+}
+
 async function start() {
   let stopping = false;
+  let server;
   const stop = async (code) => {
     if (stopping) return;
     stopping = true;
-    try {
-      await globalThis[cursorIsolationActivationKey]?.dispose?.();
-    } catch {
-      console.error("The packaged Cursor isolation runtime could not close its resources.");
-      code = 1;
-    }
-    process.exit(code);
+    server?.close();
+    server?.closeAllConnections();
+    const disposed = await disposePackagedRuntimes();
+    process.exit(disposed ? code : 1);
   };
   process.stdin.on("end", () => void stop(0));
   process.stdin.on("error", () => void stop(1));
@@ -171,17 +182,18 @@ async function start() {
   }
   const app = requireWeb("next")({ dir, hostname, port, conf: { ...config, output: undefined } });
   await app.prepare();
+  if (stopping) return;
   const handler = app.getRequestHandler();
 
   const { handle, bootstrapToken } = guardedHandler(handler, host);
-  const server = createServer(handle);
+  server = createServer(handle);
   server.maxConnections = 64;
   server.headersTimeout = 30_000;
   // fd 3 is already bound by the native host. The app never opens an
   // unverified listener or searches for an available substitute port.
   server.on("error", (error) => {
     console.error("VDT packaged web listener failed", error);
-    process.exit(1);
+    void stop(1);
   });
   if (process.platform === "win32") {
     // Node does not support the macOS fd handoff on Windows. The native host
@@ -197,7 +209,7 @@ async function start() {
 }
 
 module.exports = {
-  guardedHandler, loadPackagedCursorIsolation, start,
+  guardedHandler, loadPackagedCursorIsolation, disposePackagedRuntimes, start,
   cursorIsolationResourceName, measurePackagedCursorIsolation, packagedCursorIsolationDigest,
   packagedCursorIsolationEntry
 };

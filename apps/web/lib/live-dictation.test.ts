@@ -68,6 +68,28 @@ describe("live local dictation", () => {
     expect(updates.at(-1)).not.toContain("Создай дерево Создай");
   });
 
+  it("retracts an unconfirmed provisional edit without dropping a different final phrase", async () => {
+    const recognize = vi.fn().mockResolvedValueOnce("Не меняй цену.").mockResolvedValueOnce("Поставь 415").mockResolvedValueOnce("  ");
+    const updates: string[] = [];
+    const session = new LiveDictationSession(recognize, text => updates.push(text), () => undefined);
+    session.push(voice(1));
+    session.push(silence(0.8));
+    session.push(voice(2));
+    await vi.waitFor(() => expect(updates.at(-1)).toBe("Не меняй цену. Поставь 415"));
+    await expect(session.finish()).rejects.toThrow("Check the draft");
+    expect(updates.at(-1)).toBe("Не меняй цену.");
+  });
+
+  it("restores the selected text if the only phrase was provisional", async () => {
+    const recognize = vi.fn().mockResolvedValueOnce("1415").mockResolvedValueOnce("");
+    let draft = "Значение 415";
+    const session = new LiveDictationSession(recognize, text => { draft = insertDictation("Значение 415", 9, 12, text); }, () => undefined);
+    session.push(voice(2));
+    await vi.waitFor(() => expect(draft).toBe("Значение 1415"));
+    await expect(session.finish()).rejects.toThrow("missing words");
+    expect(draft).toBe("Значение 415");
+  });
+
   it("retains finalized phrases while the next phrase is refined", async () => {
     const updates: string[] = [];
     let calls = 0;

@@ -1,5 +1,5 @@
 # Copied into a short, read-only stage and run under its disposable local user.
-param([Parameter(Mandatory)] [string] $ExpectedSid)
+param([Parameter(Mandatory)] [string] $ExpectedSid, [switch] $CheckProviders)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $result = [ordered]@{
@@ -20,7 +20,7 @@ try {
   $receipt = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'identity.json') | ConvertFrom-Json
   $private = Join-Path $PSScriptRoot 'private'
   foreach ($item in @(Get-ChildItem Env:)) {
-    if ($item.Name -match '^(GITHUB_|ACTIONS_|RUNNER_|VDT_|NODE_|OPENAI_|ANTHROPIC_)') {
+    if ($item.Name -match '^(GITHUB_|GH_|ACTIONS_|RUNNER_|VDT_|NODE_|OPENAI_|ANTHROPIC_|OLLAMA_|CLAUDE_|CODEX_)') {
       Remove-Item -LiteralPath "Env:$($item.Name)"
     }
   }
@@ -122,6 +122,24 @@ try {
     if ($remaining.Count) { throw 'A desktop child remained after shutdown.' }
     $result.launches++
   }
+  if ($CheckProviders) {
+    & (Join-Path $PSScriptRoot 'windows-installed-providers.ps1') -Installed $installed -Private $private -Report $result
+  } else {
+    # The pinned historical Ollama diagnostic predates packaged CLI support.
+    # Run offline transport checks only against the current job's installer.
+    $result.phase = 'fixture-compile'
+    $bin = (New-Item -ItemType Directory -Path (Join-Path $private 'fixture-bin')).FullName
+    $launcher = Join-Path $bin 'codex.exe'
+    $compiler = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+    & $compiler /nologo /target:exe /platform:x64 "/out:$launcher" (Join-Path $PSScriptRoot 'windows-provider-fixture.cs') *> (Join-Path $private 'fixture-compile.log')
+    if ($LASTEXITCODE) { throw 'Could not build offline CLI fixtures.' }
+    Copy-Item -LiteralPath $launcher -Destination (Join-Path $bin 'claude.exe')
+    $result.phase = 'offline-cli'
+    $probe = & (Join-Path $installed 'runtime/node.exe') (Join-Path $PSScriptRoot 'verify-windows-installed-chat.mjs') $installed $private $receipt.sourceCommit
+    $code = $LASTEXITCODE
+    $result.cliFixture = $probe | ConvertFrom-Json
+    if ($code -or $result.cliFixture.phase -cne 'completed') { throw 'Offline CLI chat smoke failed.' }
+  }
   $result.phase = 'completed'
 } catch {
   # Paths and process output can contain profile data. Only record safe diagnostics.
@@ -131,5 +149,5 @@ try {
   throw
 } finally {
   if ($process -and !$process.HasExited) { $process.Kill($true); $process.WaitForExit() }
-  $result | ConvertTo-Json -Compress
+  $result | ConvertTo-Json -Depth 6 -Compress
 }

@@ -101,6 +101,34 @@ describe.skipIf(!hasLoopback)("Phase 2 transport and pairing", { timeout: 30_000
     expect(() => createLocalRunnerServer({ host: "0.0.0.0", port: 8765 })).toThrow("127.0.0.1");
   });
 
+  it("keeps the paired Ollama Smart deadline at 15 s even with an explicit 60 s timeout", async () => {
+    let announce!: () => void;
+    const started = new Promise<void>(resolve => { announce = resolve; });
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => new Promise<Response>((_resolve, reject) => {
+      init!.signal!.addEventListener("abort", () => reject(new DOMException("closed", "AbortError")), { once: true });
+      announce();
+    }));
+    const server = await start({ host: "127.0.0.1", port: 0, executor: { fetch } });
+    const token = await pair(server);
+    const input = buildKpiSuggestionTaskInput(await buildKpiSuggestionContext(createSmartKpiMeasuredFixture(),
+      { workspaceId: "paired_qa", vdtId: null, targetNodeId: "measured_output", period: { key: "2026-10", grain: "month" } }));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const pending = call(server, "/v1/completions", { method: "POST", token, body: {
+        requestId: crypto.randomUUID(), backendId: "ollama", model: "selected", taskType: "suggest_incoming_kpis",
+        schemaId: "suggest-incoming-kpis-v1", input, timeoutMs: 60_000
+      } });
+      await Promise.race([started, pending]);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      const signal = fetch.mock.calls[0]![1]!.signal!;
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signal.aborted).toBe(true);
+      expect((await pending).body.error.code).toBe("TIMEOUT");
+    } finally { vi.useRealTimers(); }
+  });
+
   it("rejects forged or unsupported Local diagnostic selections before any model call", async () => {
     const fetch = vi.fn<typeof globalThis.fetch>();
     const server = await start({ host: "127.0.0.1", port: 0, executor: { fetch } });

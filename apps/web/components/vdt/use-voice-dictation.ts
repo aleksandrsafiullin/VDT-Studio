@@ -26,6 +26,7 @@ interface VoiceSession {
   isCurrent?: () => boolean;
   transcribing?: Promise<string | undefined>;
   original: string;
+  hasWords?: boolean;
   stopping?: Promise<void>;
 }
 
@@ -58,6 +59,7 @@ export function useVoiceDictation(onDraft: (draft: string) => void, scopeId: str
   const [error, setError] = useState<string | undefined>();
   const [audio, setAudio] = useState(emptyMicrophoneLevels);
   const [recognizing, setRecognizing] = useState(false);
+  const [reviewDraft, setReviewDraft] = useState(false);
   const current = useRef<VoiceSession | undefined>(undefined);
   const closing = useRef<Promise<void> | undefined>(undefined);
   const onDraftRef = useRef(onDraft);
@@ -127,6 +129,7 @@ export function useVoiceDictation(onDraft: (draft: string) => void, scopeId: str
 
   useEffect(() => {
     abandon();
+    setReviewDraft(false);
     setError(undefined);
     setAudio(emptyMicrophoneLevels());
   }, [scopeId]);
@@ -145,6 +148,7 @@ export function useVoiceDictation(onDraft: (draft: string) => void, scopeId: str
         await closeCapture(active);
         if (current.current !== active || active.controller.signal.aborted || active.isCurrent?.() === false) return;
         await active.session.finish();
+        if (current.current === active && active.hasWords) setReviewDraft(true);
       } catch (failure) {
         if (current.current === active) {
           abandon();
@@ -176,7 +180,11 @@ export function useVoiceDictation(onDraft: (draft: string) => void, scopeId: str
         try { return await transcribeSpeech({ audioBase64: audioBase64(samples), sessionId: admission.sessionId }, signal); }
         finally { if (current.current?.session === session) setRecognizing(false); }
       },
-      (text) => { if (current.current?.session === session) onDraftRef.current(insertDictation(draft, selectionStart, selectionEnd, text)); },
+      (text) => {
+        if (current.current?.session !== session) return;
+        active.hasWords = Boolean(text.trim());
+        onDraftRef.current(insertDictation(draft, selectionStart, selectionEnd, text));
+      },
       (failure) => { if (current.current?.session === session) { abandon(); setError(failure.message); } }
     );
     const active: VoiceSession = { id: crypto.randomUUID(), controller, session, original: draft, selectionKey: key };
@@ -214,6 +222,7 @@ export function useVoiceDictation(onDraft: (draft: string) => void, scopeId: str
           () => current.current === active && isCurrent());
         const text = await active.transcribing;
         if (text && current.current === active && isCurrent()) {
+          active.hasWords = Boolean(text.trim());
           onDraftRef.current(insertDictation(draft, selectionStart, selectionEnd, text));
         }
       }
@@ -222,6 +231,7 @@ export function useVoiceDictation(onDraft: (draft: string) => void, scopeId: str
   }
 
   async function beginCapture(active: VoiceSession, admit?: () => Promise<void>) {
+    setReviewDraft(false);
     setError(undefined);
     setAudio(emptyMicrophoneLevels());
     setRecognizing(false);
@@ -256,6 +266,7 @@ export function useVoiceDictation(onDraft: (draft: string) => void, scopeId: str
     }
   }
 
-  return { state, error, audio, recognizing, active: state !== "idle", openAi: Boolean(current.current?.isCurrent),
-    hasCapture: () => current.current !== undefined, captureToken: () => current.current?.capture && !current.current.stopping ? current.current.id : undefined, waitForRelease: () => closing.current, start, startOpenAi, stop, cancel: () => abandon(true), onManualEdit: () => abandon(), clearError: () => setError(undefined) };
+  return { state, error, audio, recognizing, reviewDraft, active: state !== "idle", openAi: Boolean(current.current?.isCurrent),
+    hasCapture: () => current.current !== undefined, captureToken: () => current.current?.capture && !current.current.stopping ? current.current.id : undefined, waitForRelease: () => closing.current, start, startOpenAi, stop, cancel: () => abandon(true),
+    onManualEdit: () => { setReviewDraft(false); abandon(); }, clearError: () => setError(undefined) };
 }

@@ -1,5 +1,20 @@
 # Desktop Installation
 
+## Chat and dictation in updated desktop builds
+
+Sign in to the selected CLI on this computer. In VDT Studio, select its
+model and wait for **Chat ready**. If the CLI was updated while VDT was open,
+restart VDT to refresh the executable identity. A connection check alone
+does not prove a chat can start. Choose dictation separately under **Voice
+input**. The local model download requires confirmation and the microphone
+opens only on a separate recording action. [Tested scope](implementation/DESKTOP_CHAT_AND_VOICE_2026-12-13.md).
+
+For the [alpha.3 checks](implementation/AI_FIRST_P1_2026-12-13.md), keep
+sign-in, model discovery, one completion and a saved chat edit separate.
+The signed Mac runtime can produce Claude Code and Codex starters even
+while experimental chat bindings remain off. The Windows test used a
+disposable hosted x64 account and a local Ollama model.
+
 ## Checking for updates
 
 In Help → This installation, choose **Check for updates**. A manual check

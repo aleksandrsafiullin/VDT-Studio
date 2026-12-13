@@ -190,9 +190,13 @@ describe("SetupRail agent composer", () => {
     ["stopping", "Stopping response…"]
   ] as const)("exposes a visible %s state and one Stop control before a run ID exists", (phase, message) => {
     dialogueFixture.phase = "idle";
-    useVdtStudioStore.setState({ agentStartPending: { phase, controller: new AbortController() } });
-    const html = renderToStaticMarkup(<SetupRail />);
+    const startedAt = "2026-10-21T10:00:00.000Z";
+    useVdtStudioStore.setState({ agentStartPending: { phase, controller: new AbortController(), startedAt } });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(startedAt) + 3700);
+    let html: string;
+    try { html = renderToStaticMarkup(<SetupRail />); } finally { clock.mockRestore(); }
     expect(html).toContain('role="status" data-testid="agent-start-status"');
+    expect(html).toContain('data-testid="agent-start-elapsed" aria-hidden="true">0:03</span>');
     expect(html).toContain(message);
     const stop = html.match(/<button[^>]*data-testid="agent-stop-response"[^>]*>/g);
     expect(stop).toHaveLength(1);

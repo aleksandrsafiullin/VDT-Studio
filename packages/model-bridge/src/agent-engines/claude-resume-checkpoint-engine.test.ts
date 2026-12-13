@@ -11,6 +11,7 @@ import type {
 } from "@vdt-studio/vdt-agent-runtime";
 import { afterEach, describe, expect, it } from "vitest";
 import { VDT_CHECKPOINT_TURN_PROTOCOL_VERSION } from "./persistent-cli-checkpoint-canaries";
+import { parseCheckpointTurn } from "./checkpoint-turn";
 import {
   ClaudeResumeCheckpointEngine,
   claudeResumeCheckpointCapabilityHash
@@ -391,7 +392,13 @@ describe("ClaudeResumeCheckpointEngine", () => {
       .rejects.toMatchObject({ code: "EXTERNAL_ENGINE_NOT_QUALIFIED" });
   });
 
-  it("opens an unverified canary session, executes a batch, and pauses on user.ask", async () => {
+  it.each([
+    { tool: "vdt.echo", admitted: true, status: "succeeded", showsPlan: false },
+    { tool: "skill.select", admitted: false, status: "succeeded", showsPlan: false },
+    { tool: "skill.select", admitted: true, status: "failed", showsPlan: false },
+    { tool: "skill.select", admitted: true, status: "succeeded", showsPlan: true },
+    { tool: "skill.select", admitted: true, status: "replayed", showsPlan: true }
+  ] as const)("runs $tool ($status), shows only an admitted plan example ($admitted), and pauses on user.ask", async ({ tool, admitted, status, showsPlan }) => {
     const env = await environment();
     const executed: VdtGatewayToolCall[] = [];
     const runner = new FakeRunner((request, index) => ({
@@ -405,7 +412,7 @@ describe("ClaudeResumeCheckpointEngine", () => {
             ? {
                 type: "action_batch",
                 batch: {
-                  calls: [{ externalCallId: "call-echo", toolName: "vdt.echo", args: { value: 1 } }]
+                  calls: [{ externalCallId: "call-first", toolName: tool, args: { value: 1 } }]
                 }
               }
             : {
@@ -439,7 +446,7 @@ describe("ClaudeResumeCheckpointEngine", () => {
       }),
       cliVersion: "2.1.0",
       toolCatalogHash: TOOL_CATALOG_HASH,
-      allowedToolNames: ["vdt.echo", "user.ask"],
+      allowedToolNames: [tool, "user.ask", ...(admitted ? ["vdt.set_decomposition_plan"] : [])],
       sessionEnvironmentFactory: () => env,
       resolveBinding: async () => { throw new Error("unused"); },
       enableUnverifiedCanary: true,
@@ -452,7 +459,7 @@ describe("ClaudeResumeCheckpointEngine", () => {
         executed.push(call);
         return call.toolName === "user.ask"
           ? gatewayResult(call, { status: "waiting_user", resultCode: "QUESTION_REQUIRED" })
-          : gatewayResult(call);
+          : gatewayResult(call, { status });
       }
     };
     const context = { brief: "claude-open-fixture" };
@@ -463,8 +470,22 @@ describe("ClaudeResumeCheckpointEngine", () => {
     }, host);
     const events = await collect(session.events());
 
-    expect(executed.map((call) => call.toolName)).toEqual(["vdt.echo", "user.ask"]);
+    expect(executed.map((call) => call.toolName)).toEqual([tool, "user.ask"]);
     expect(runner.requests).toHaveLength(2);
+    expect(JSON.parse(runner.requests[0]!.stdin)).not.toHaveProperty("planFormat");
+    expect(JSON.parse(runner.requests[0]!.stdin).constraints.example.action).toEqual({
+      type: "action_batch", calls: [{ externalCallId: "unique-call-1", toolName: "skill.list", args: {} }]
+    });
+    const { planFormat } = JSON.parse(runner.requests[1]!.stdin);
+    if (showsPlan) {
+      const plan = parseCheckpointTurn(JSON.stringify(planFormat.example), {
+        protocolVersion: VDT_CHECKPOINT_TURN_PROTOCOL_VERSION,
+        allowedToolNames: ["vdt.set_decomposition_plan"], errorPrefix: "CLAUDE_CHECKPOINT"
+      });
+      expect(plan.action).toMatchObject({ type: "action_batch", batch: { calls: [
+        { toolName: "vdt.set_decomposition_plan", args: { plan: { version: 1, nodes: expect.any(Array) } } }
+      ] } });
+    } else expect(planFormat).toBeUndefined();
     expect(events.map((event) => event.type)).toEqual([
       "assistant_message",
       "checkpoint_requested",

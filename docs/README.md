@@ -22,6 +22,15 @@ The previously referenced `Technical Specification for Codex.docx` is not presen
 
 ## Current Operational Documentation
 
+[Desktop subscription chat and dictation](implementation/DESKTOP_CHAT_AND_VOICE_2026-12-13.md)
+covers the packaged Claude Code and Codex path, the local recognizer and
+the scope of current tests.
+
+[P1 results for the two installations](implementation/AI_FIRST_P1_2026-12-13.md)
+separate installed connections from development checks, synthetic dictation
+and workbook verification. The [consultant pilot](implementation/CONSULTANT_PILOT_P1_2026-12-13.md)
+has separate task cards and an observer checklist.
+
 [Joint desktop release plan and alpha.3 results](implementation/AI_FIRST_PRE_RELEASE_2026-12-13.md) covers the CI failures at `15bee60`, crash recovery, end-to-end latency and acceptance of the installed macOS and Windows applications.
 
 [AI-first implementation and remaining gates](implementation/AI_FIRST_DELIVERY_2026-12-13.md) records the current behavior for the staged rollout.

@@ -13,6 +13,14 @@ describe("voice capture feedback", () => {
     expect(starting).not.toContain("Live microphone audio level");
   });
 
+  it("reminds the user to review dictated values after capture and prioritizes a failed decode", () => {
+    const props = { state: "idle" as const, audio: emptyMicrophoneLevels(), recognizing: false, reviewDraft: true, ...handlers };
+    const draft = renderToStaticMarkup(<VoiceInputStatus {...props} />);
+    expect(draft).toContain("Check numbers, units and words like “not” before sending.");
+    expect(draft).not.toContain("Finish recording");
+    expect(renderToStaticMarkup(<VoiceInputStatus {...props} error="Missing phrase" />)).not.toContain("Check numbers");
+  });
+
   it("shows a real level history, recording duration and an explicit stop action while listening", () => {
     const html = renderToStaticMarkup(<VoiceInputStatus state="listening" audio={{ levels: [0, 0.5, 1], elapsedMs: 12_100, hasSpeech: true }} recognizing {...handlers} />);
     expect(html).toContain("Listening");

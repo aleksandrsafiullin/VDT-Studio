@@ -38,6 +38,17 @@ import type { ResumeCheckpointEnvironment, ResumeCheckpointSegmentInput, ResumeC
 
 const ERROR_PREFIX = "CLAUDE_CHECKPOINT";
 const CLI_LABEL = "Claude";
+// Claude's --json-schema adds a native StructuredOutput tool and can retry
+// internally. Keep tools disabled. The process argument is fixed before any
+// task arrives, applies to every continuation and contains no project data.
+const CLAUDE_CHECKPOINT_INSTRUCTION = [
+  "You are a checkpoint responder inside VDT Studio. Each request needs one complete JSON object and nothing else.",
+  `Use exactly three top-level fields. Set protocolVersion to "${VDT_CHECKPOINT_TURN_PROTOCOL_VERSION}", assistantMessage to one JSON string for the requested opening summary or null otherwise, and action to the requested object. Never wrap the summary in an array or object.`,
+  "For action_batch use action.calls unless the host supplies an explicit output template. Each allowed call has only externalCallId, toolName and an args object.",
+  "You may group several simple edits in one batch. Send a call containing a plan or a list of records alone. For independently splittable lists use small groups of up to three records. Keep a required plan complete. Send vdt.set_decomposition_plan alone and wait for its result before creating factors.",
+  "Write each record on its own line. Separate records with commas. Verify matching brackets and braces before replying. Use double-quoted JSON strings. Escape quotes and line breaks inside strings. Never emit trailing commas, comments, Markdown or native tool calls.",
+  "Do not repeat completed calls. For the final action use the host finish receipt and put the report only in action.text."
+].join(" ");
 export const CLAUDE_CHECKPOINT_AUTH_EXPIRED = {
   code: "CLAUDE_CHECKPOINT_AUTH_EXPIRED",
   message: "Your Claude Code sign-in has expired. Sign in to Claude Code again, then retry in VDT Studio."
@@ -139,6 +150,52 @@ function assertNoClaudeTools(event: Record<string, unknown>): void {
   }
 }
 
+// JSON.parse accepts duplicate object keys by keeping their last value.
+// After a successful parse, every unquoted colon in valid JSON represents
+// exactly one member. Compare that count with the decoded members, including
+// nested arguments and escaped spellings of the same key. Never extract or
+// repair a partial command, or expose a parser diagnostic containing text.
+function parseClaudeObject(text: string, diagnostic: string): Record<string, unknown> {
+  let members = 0;
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(text, (_key, value: unknown) => {
+      if (isRecord(value)) members += Object.keys(value).length;
+      return value;
+    });
+  } catch {
+    throw checkpointTransportError(`${ERROR_PREFIX}_PROTOCOL_INVALID`, diagnostic);
+  }
+  if (!isRecord(decoded)) throw checkpointTransportError(`${ERROR_PREFIX}_PROTOCOL_INVALID`, diagnostic);
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    if (quoted && text[i] === "\\") i++;
+    else if (text[i] === '"') quoted = !quoted;
+    else if (!quoted && text[i] === ":") members--;
+  }
+  if (members !== 0) {
+    throw checkpointTransportError(`${ERROR_PREFIX}_PROTOCOL_AMBIGUOUS`, "Claude returned duplicate JSON fields.");
+  }
+  return decoded;
+}
+
+function terminalCheckpointText(event: Record<string, unknown>): string {
+  if (event.structured_output != null && event.result != null && event.result !== "") {
+    throw checkpointTransportError(`${ERROR_PREFIX}_PROTOCOL_AMBIGUOUS`, "Claude returned two terminal payloads.");
+  }
+  const raw = event.structured_output ?? event.result;
+  if (isRecord(raw)) return JSON.stringify(raw);
+  if (typeof raw !== "string" || !raw.trim()) {
+    throw checkpointTransportError(`${ERROR_PREFIX}_PROTOCOL_INVALID`, "Claude returned no checkpoint object.");
+  }
+  const text = raw.trim();
+  if (!text.startsWith("{") || !text.endsWith("}")) {
+    throw checkpointTransportError(`${ERROR_PREFIX}_PROTOCOL_INVALID`, "Claude did not return a single complete checkpoint object.");
+  }
+  parseClaudeObject(text, "Claude returned malformed checkpoint JSON.");
+  return text;
+}
+
 function parseClaudeStreamOutput(input: {
   stdout: string;
   workspace: string;
@@ -163,13 +220,8 @@ function parseClaudeStreamOutput(input: {
     if (lineCount > input.maxLines) {
       throw checkpointTransportError(`${ERROR_PREFIX}_OUTPUT_TOO_LARGE`, "Claude output has too many lines.");
     }
-    let event: unknown;
-    try {
-      event = JSON.parse(line) as unknown;
-    } catch {
-      throw checkpointTransportError(`${ERROR_PREFIX}_PROTOCOL_INVALID`, "Claude output contains malformed JSONL.");
-    }
-    if (!isRecord(event) || typeof event.type !== "string") {
+    const event = parseClaudeObject(line, "Claude output contains malformed JSONL.");
+    if (typeof event.type !== "string") {
       throw checkpointTransportError(`${ERROR_PREFIX}_PROTOCOL_INVALID`, "Claude output event is invalid.");
     }
     recordCheckpointEventType(eventTypeSequence, event);
@@ -225,8 +277,7 @@ function parseClaudeStreamOutput(input: {
       if (event.subtype !== "success" || event.is_error === true) {
         throw checkpointTransportError(`${ERROR_PREFIX}_PROCESS_FAILED`, "Claude reported a failed checkpoint result.");
       }
-      const raw = event.structured_output ?? event.result;
-      text = typeof raw === "string" ? raw : JSON.stringify(raw) ?? "";
+      text = terminalCheckpointText(event);
       continue;
     }
     throw checkpointTransportError(`${ERROR_PREFIX}_PROTOCOL_MISMATCH`, "Claude emitted an unknown stream event.");
@@ -325,6 +376,7 @@ export class ClaudeResumeCheckpointTransport {
   #arguments(model: string, streamInput: boolean, resumeId?: string): readonly string[] {
     const args = [
       "-p", "--output-format", "stream-json", "--verbose",
+      "--append-system-prompt", CLAUDE_CHECKPOINT_INSTRUCTION,
       "--tools", "", "--permission-mode", "dontAsk", "--no-chrome",
       "--disable-slash-commands", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
       "--setting-sources", "", "--settings", '{"disableAllHooks":true}',

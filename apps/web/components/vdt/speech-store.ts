@@ -80,18 +80,36 @@ interface SpeechStore {
 
 let statusRequest: Promise<void> | undefined;
 let appleStatusRequest: Promise<void> | undefined;
+let enableAfterInstall: SpeechModelId | undefined;
 let hydrated = false;
 function savePreferences() {
   const { modelId, language, stt, tts, ttsLocale, appleVoicePreferences, autoSpeak, realtime } = useSpeechStore.getState();
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ modelId, language, stt, tts, ttsLocale, appleVoicePreferences, autoSpeak, realtime })); } catch { /* Session preferences still work. */ }
 }
 
+function receiveStatus(status: SpeechStatus) {
+  const { installation, engineReady, installedModels } = status;
+  const pending = enableAfterInstall;
+  const finished = installation.state !== "downloading" && installation.state !== "verifying";
+  if (finished) enableAfterInstall = undefined;
+  const enable = finished && pending && pending === useSpeechStore.getState().modelId
+    && installation.state !== "error" && installation.state !== "cancelled"
+    && (!installation.modelId || installation.modelId === pending)
+    && engineReady && installedModels.includes(pending);
+  useSpeechStore.setState({ status, error: undefined, ...(enable ? { stt: "whisper_local" as const } : {}) });
+  if (enable) savePreferences();
+}
+
 export const useSpeechStore = create<SpeechStore>((set, get) => ({
   modelId: "base", language: "ru", stt: "off", tts: "off", ttsLocale: "en", appleVoicePreferences: {}, autoSpeak: false, spokenMuted: false, realtime: "off", status: undefined, appleStatus: undefined, error: undefined,
-  setModel: (modelId) => { set({ modelId }); savePreferences(); },
+  setModel: (modelId) => {
+    enableAfterInstall = undefined;
+    set({ modelId, ...(get().status ? { error: undefined } : {}) });
+    savePreferences();
+  },
   setLanguage: (language) => { set({ language }); savePreferences(); },
-  setEnabled: (enabled) => { set({ stt: enabled ? "whisper_local" : "off" }); savePreferences(); },
-  setStt: (stt) => { set({ stt }); savePreferences(); },
+  setEnabled: (enabled) => { enableAfterInstall = undefined; set({ stt: enabled ? "whisper_local" : "off" }); savePreferences(); },
+  setStt: (stt) => { enableAfterInstall = undefined; set({ stt }); savePreferences(); },
   setTts: (tts) => { set(tts === "off" ? { tts, autoSpeak: false } : { tts }); savePreferences(); },
   setSpokenMuted: (spokenMuted) => set({ spokenMuted }),
   setAutoSpeak: (enabled) => {
@@ -132,22 +150,32 @@ export const useSpeechStore = create<SpeechStore>((set, get) => ({
       set({ error: "Local voice input is available in VDT Studio Desktop or on localhost." });
       return Promise.resolve();
     }
-    statusRequest = speechRequest<SpeechStatus>({ operation: "status" })
-      .then((status) => { set({ status, error: undefined }); })
-      .catch((error: unknown) => { set({ error: error instanceof Error ? error.message : "Voice input is unavailable." }); })
-      .finally(() => { statusRequest = undefined; });
-    return statusRequest;
+    const request: Promise<void> = speechRequest<SpeechStatus>({ operation: "status" })
+      .then((status) => { if (request === statusRequest) receiveStatus(status); })
+      .catch((error: unknown) => {
+        if (request === statusRequest) set({ error: error instanceof Error ? error.message : "Voice input is unavailable." });
+      })
+      .finally(() => { if (request === statusRequest) statusRequest = undefined; });
+    statusRequest = request;
+    return request;
   },
   install: async () => {
+    const { modelId, stt } = get();
     try {
-      const status = await speechRequest<SpeechStatus>({ operation: "install", modelId: get().modelId, confirmed: true });
-      set({ status, error: undefined, stt: "whisper_local" });
-      savePreferences();
+      const status = await speechRequest<SpeechStatus>({ operation: "install", modelId, confirmed: true });
+      // A slower poll started before the install must not discard its progress.
+      statusRequest = undefined;
+      enableAfterInstall = get().modelId === modelId && get().stt === stt ? modelId : undefined;
+      receiveStatus(status);
     } catch (error) { set({ error: error instanceof Error ? error.message : "The download could not be started." }); }
   },
   cancelInstall: async () => {
-    try { set({ status: await speechRequest<SpeechStatus>({ operation: "cancel_install" }) }); }
-    catch (error) { set({ error: error instanceof Error ? error.message : "The download could not be cancelled." }); }
+    enableAfterInstall = undefined;
+    try {
+      const status = await speechRequest<SpeechStatus>({ operation: "cancel_install" });
+      statusRequest = undefined;
+      receiveStatus(status);
+    } catch (error) { set({ error: error instanceof Error ? error.message : "The download could not be cancelled." }); }
   }
 }));
 

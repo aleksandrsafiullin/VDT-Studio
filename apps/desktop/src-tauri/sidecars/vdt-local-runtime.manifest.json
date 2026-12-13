@@ -6,7 +6,7 @@
   "entrypoint": "sidecars/vdt-local-runtime.mjs",
   "launcherSha256": "53a53dba0485fecb6509bd859d35c0d7a6357428ef074c36b406d218eb369923",
   "windowsLauncherSha256": "f77472174de2c14660011fc4b0545cd77ba9ad831906098957dacdc35901daa0",
-  "bundleSha256": "9ad7996abdfc219f220bc0ebf34c58b5e1c2f691cabbca4ed9775ea3e8236993",
+  "bundleSha256": "6c8b65036b7c4d4ca7e58a06564eeabc925647f390d20e77205a1b7fe4578df9",
   "skillLibrarySha256": "f4288c28a17fc7d1ec476c8d586887ccc06c8a212ba98c1ca18f6f9d115bd250",
   "selfContained": false,
   "requiresNode": ">=24 <25"

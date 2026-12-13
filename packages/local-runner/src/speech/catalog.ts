@@ -1,8 +1,12 @@
 /** Browser-safe, closed catalog. URLs and executable paths belong to the runtime. */
 export const SPEECH_MODELS = [
-  { id: "tiny", label: "Tiny", description: "Fastest, lower accuracy", bytes: 77_691_713 },
-  { id: "base", label: "Base", description: "Balanced speed and accuracy", bytes: 147_951_465 },
-  { id: "small", label: "Small", description: "Higher accuracy, more processing", bytes: 487_601_967 }
+  { id: "tiny", label: "Tiny", description: "Smallest download. May miss numbers or instructions.", bytes: 77_691_713 },
+  { id: "base", label: "Base", description: "A lighter model for quick drafts.", bytes: 147_951_465 },
+  { id: "small", label: "Small", description: "A good starting point for Russian dictation.", bytes: 487_601_967 },
+  { id: "medium", label: "Medium", description: "A larger model that needs more processing time.", bytes: 1_533_763_059 },
+  { id: "large-v3-turbo-q5_0", label: "Large v3 Turbo Q5", description: "A compressed version of Turbo for a smaller download.", bytes: 574_041_195 },
+  { id: "large-v3-turbo", label: "Large v3 Turbo", description: "Optimized for speed within the Large family. Allow extra time on CPU.", bytes: 1_624_555_275 },
+  { id: "large-v3", label: "Large v3", description: "Full-size model. Needs substantial memory and processing time.", bytes: 3_095_033_483 }
 ] as const;
 
 export type SpeechModelId = (typeof SPEECH_MODELS)[number]["id"];
@@ -22,6 +26,8 @@ export interface SpeechStatus {
   supported: boolean;
   engineReady: boolean;
   installedModels: SpeechModelId[];
+  /** Optional advice only. Device characteristics stay in the local host. */
+  recommendedModel?: "base" | "small";
   installation: {
     state: "idle" | "downloading" | "verifying" | "ready" | "error" | "cancelled";
     modelId?: SpeechModelId;
@@ -158,5 +164,11 @@ export function isSpeechLanguage(value: unknown): value is SpeechLanguage {
 }
 
 export function speechModelSize(bytes: number): string {
-  return `${Math.ceil(bytes / 1024 / 1024)} MB`;
+  return bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GiB` : `${Math.ceil(bytes / 1024 ** 2)} MiB`;
+}
+
+/** Reserve room for staging and a replacement, plus the engine and its archive. */
+export function speechSetupSpace(modelBytes: number): { bytes: number; label: string } {
+  const bytes = modelBytes * 2 + 256 * 1024 ** 2;
+  return { bytes, label: `${Math.ceil(bytes / 1024 ** 3 * 10) / 10} GiB` };
 }

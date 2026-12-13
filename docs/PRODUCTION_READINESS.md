@@ -1,6 +1,21 @@
 # Production Readiness
 
+## Packaged CLI and voice qualification
+
+[Updated source and verification](implementation/DESKTOP_CHAT_AND_VOICE_2026-12-13.md)
+supersede the development-only limit for the two CLI session profiles.
+Live credentials, installed application interaction, offline speech with
+synthetic clips and microphone quality are separate checks. Certification
+levels and the joint release decision remain unchanged.
+
 ## AI-first remediation · 13 December 2026
+
+**P1 remains open.** On the installed alpha.3 runtime from `76a43b3`,
+Windows x64 passed an [Ollama connection check](https://github.com/aleksandrsafiullin/VDT-Studio/actions/runs/49134839136).
+The signed Mac runtime returned starters using Claude Code and Codex.
+Two of six Mac Ollama chat tasks did not deliver the requested result.
+Updated source, installed binaries and independent spreadsheet checks have
+different coverage. See the [P1 evidence and pending pilot](implementation/AI_FIRST_P1_2026-12-13.md).
 
 The `0.1.0-alpha.3` source corrects the stale runtime and adds the Windows SDK
 synchronization library. [Native Windows storage on cf75bc6](https://github.com/aleksandrsafiullin/VDT-Studio/actions/runs/49117522582)
@@ -69,7 +84,7 @@ The development CLI retest used one compact inference per eligible edit.
 Both Claude Code and Codex committed the three literal inputs as one
 revision. Claude completed the small sample within five seconds. Codex
 exceeded five seconds on the default connection. These are server timings.
-The standby is experimental and production CLI admission remains closed.
+The earlier build had no packaged Claude Code or Codex standby.
 Small samples and older installed desktop smoke checks leave cold starts,
 memory pressure, larger graphs and native acceptance on the current packages
 open. Keep the installed application gates in force.

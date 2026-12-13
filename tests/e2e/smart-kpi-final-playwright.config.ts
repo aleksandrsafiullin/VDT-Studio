@@ -2,6 +2,7 @@ import { defineConfig } from "@playwright/test";
 import mixed from "./smart-kpi-mixed-playwright.config";
 
 const chrome = mixed.projects?.[0]?.use;
+if (!chrome) throw new Error("The Suggested KPI suite requires the installed Chrome project.");
 
 // One owned server session: timing first, then affected functional regressions.
 // A fresh worker isolates the timing browser from full functional trace capture.

@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { kpiCanonicalJson } from "@vdt-studio/vdt-core";
 import { createIncomingGraphFixture } from "../../../../packages/vdt-core/src/suggestions/incoming-contract.fixtures";
 import { AgentStartUnconfirmed, type VdtAgentRunSnapshot } from "@/lib/agent-client";
@@ -20,6 +22,12 @@ vi.stubGlobal("localStorage", {
   removeItem: (key: string) => memory.delete(key)
 });
 const { useVdtStudioStore: store } = await import("./vdt-store");
+const { GenerateActivityPanel } = await import("./generate-activity-panel");
+function expectElapsed(elapsed: string) {
+  const activity = store.getState().generateActivity!;
+  const html = renderToStaticMarkup(createElement(GenerateActivityPanel, { activity, onCancel: vi.fn() }));
+  expect(html).toContain(`data-testid="generate-activity-elapsed">${elapsed}</span>`);
+}
 const timestamp = "2026-10-21T10:00:00.000Z";
 function snapshot(status: "needs_user_input" | "cancelled"): VdtAgentRunSnapshot {
   return {
@@ -59,7 +67,16 @@ afterEach(() => {
   store.getState().startNewAgentChat();
 });
 
-describe("Stop before a run ID is available", () => {
+it("freezes the clock at the server question even when a paused chat reloads much later", async () => {
+  store.getState().applyAgentGraphPatch({
+    ...snapshot("needs_user_input"), updatedAt: new Date(Date.parse(timestamp) + 3700).toISOString()
+  });
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse(timestamp) + 180000);
+  await store.persist.rehydrate();
+  expectElapsed("0:03");
+});
+
+describe("Submitting an agent run", () => {
   const options = { executionBindingId: "synthetic_model_binding" };
   let issued: AgentStartTicket, issuedRunId: string;
   const accepted = () => ({ ok: true, runId: issuedRunId, snapshot: { ...snapshot("needs_user_input"), runId: issuedRunId } });
@@ -75,6 +92,34 @@ describe("Stop before a run ID is available", () => {
     });
     subscribe.mockClear();
   });
+
+  it.each([[3700, "0:03"], [6300, "0:06"]] as const)(
+    "shows the original %i ms run completed inside POST on receipt, reload and reopen", async (duration, elapsed) => {
+      const end = new Date(Date.parse(timestamp) + duration).toISOString();
+      startRun.mockImplementationOnce(async (_request, onDispatch) => {
+        onDispatch(issued);
+        return { ...accepted(), snapshot: {
+          ...accepted().snapshot, status: "succeeded", pendingQuestions: undefined, updatedAt: end,
+          ...(duration === 3700 ? { completedAt: end } : {})
+        } };
+      });
+      expect(await store.getState().startAgentRun("Edit the driver", options)).toBe(true);
+      expect(store.getState().generateActivity).toMatchObject({ startedAt: timestamp, completedAt: end, status: "ready" });
+      expectElapsed(elapsed);
+
+      // Older panels saved the time the client received the completed run.
+      const persisted = JSON.parse(memory.get("vdt-studio-state")!);
+      const old = persisted.state.agentChatHistory.find((entry: { runId: string }) => entry.runId === issuedRunId);
+      old.startedAt = old.activity.startedAt = persisted.state.generateActivity.startedAt = end;
+      memory.set("vdt-studio-state", JSON.stringify(persisted));
+      await store.persist.rehydrate();
+      expect(store.getState().agentChatHistory.find(entry => entry.runId === issuedRunId)?.startedAt).toBe(timestamp);
+      expectElapsed(elapsed);
+      store.getState().startNewAgentChat();
+      expect(store.getState().openAgentChat(issuedRunId)).toBe(true);
+      expectElapsed(elapsed);
+    }
+  );
 
   it("aborts discovery immediately and ignores a late result even after a retry", async () => {
     let finish!: (value: { bindings: never[] }) => void;
@@ -105,11 +150,13 @@ describe("Stop before a run ID is available", () => {
     }));
     const before = store.getState().project;
     const pending = store.getState().startAgentRun("Add a driver", options);
+    const startedAt = store.getState().agentStartPending?.startedAt;
+    expect(startedAt).toBeTruthy();
     await vi.waitFor(() => expect(startRun).toHaveBeenCalledOnce());
-    expect(store.getState().agentStartPending?.phase).toBe("starting");
+    expect(store.getState().agentStartPending).toMatchObject({ phase: "starting", startedAt });
     store.getState().cancelGenerate();
     store.getState().cancelGenerate();
-    expect(store.getState().agentStartPending?.phase).toBe("stopping");
+    expect(store.getState().agentStartPending).toMatchObject({ phase: "stopping", startedAt });
     await expect(store.getState().startAgentRun("Duplicate", options)).resolves.toBe(false);
     expect(cancel).not.toHaveBeenCalled();
     finish(accepted());

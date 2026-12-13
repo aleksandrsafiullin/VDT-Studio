@@ -116,6 +116,16 @@ curl --fail --silent --show-error --location --retry 2 \
   tar -xJf "$node_archive.tar.xz" -- "$node_archive/bin/node" "$node_archive/LICENSE"
 )
 
+# Sign first. The digest is compiled into the native host, never read from
+# a settings file. Neither building nor installing the app downloads weights.
+cmake -S packages/local-runner/native/whisper-worker -B "$stage/whisper" \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
+cmake --build "$stage/whisper" --config Release --target vdt-whisper-worker --parallel 2
+whisper_worker="$stage/whisper/bin/vdt-whisper-worker"
+sign_code --identifier com.vdtstudio.desktop.whisper-worker "$whisper_worker"
+VDT_BUNDLED_WHISPER_SHA256="$(shasum -a 256 "$whisper_worker" | awk '{ print $1 }')"
+export VDT_BUNDLED_WHISPER_SHA256
+
 (
   cd apps/desktop
   corepack pnpm exec tauri icon ../web/public/favicon.svg --output "$stage/icons"
@@ -144,6 +154,8 @@ cargo fetch --locked --target aarch64-apple-darwin --manifest-path apps/desktop/
 node scripts/collect-third-party-notices.mjs "$contents/Resources/THIRD-PARTY-NOTICES" aarch64-apple-darwin
 mkdir "$contents/Helpers"
 install -m 755 "$stage/$node_archive/bin/node" "$contents/Helpers/node"
+install -m 755 "$whisper_worker" "$contents/Helpers/vdt-whisper-worker"
+install -m 644 "$stage/whisper/bin/whisper.cpp-LICENSE.txt" "$contents/Resources/whisper.cpp-LICENSE.txt"
 clang -arch arm64 -mmacosx-version-min=14.0 -O2 -Wall -Wextra -Werror \
   apps/desktop/native-checks/src/cursor-macos-supervisor.c \
   -o "$contents/Helpers/vdt-cursor-macos-supervisor"
@@ -253,6 +265,7 @@ writeFileSync(join(output, "macos-package.json"), JSON.stringify({
   schemaVersion: 1, platform: "darwin", architecture: "arm64", version, sourceCommit,
   nodeVersion: "24.22.2", signed, notarized: notarized === "true", qualification: intentsQualification === "true" ? "app-intents-validation-only" : "unverified",
   cursorIsolation: JSON.parse(readFileSync(cursorManifest, "utf8")).digests,
+  whisperWorkerSha256: process.env.VDT_BUNDLED_WHISPER_SHA256,
   installer: { fileName, sha256: createHash("sha256").update(readFileSync(join(output, fileName))).digest("hex"),
     signatureStatus: signed ? "developer-id" : "ad-hoc-validation" }
 }, null, 2) + "\n");

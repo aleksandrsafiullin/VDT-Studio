@@ -1,5 +1,19 @@
 # Agentic VDT Runtime Implementation Spec
 
+## Quoted measurement provenance
+
+For `vdt.update_node`, a user-provided measurement must agree across
+`value` and `baselineValue` when both are sent. Conflicts return
+`CONFLICTING_INPUT_VALUE_EDIT` before staging. For an eligible input or
+external factor, the host can normalize a missing tier or a recognized
+user alias (including `user_message`) to `user_input`. It checks the
+current user's exact excerpt, a single complete numeric occurrence, any
+submitted answer, competing bindings, unit compatibility and existing
+provenance. An answer alone cannot certify a note. Ambiguous, mapped,
+catalogued or conflicting evidence is never promoted by this step.
+The host keeps the original note and confirmation flags. Existing source
+validation and approval still run. No historical revision is migrated.
+
 ## Interruption and multi-step delivery
 
 For a combined workspace and Excel instruction, the finish check reports
@@ -41,6 +55,12 @@ action. Storage denial limits the browser-side proof to the active page.
 Existing provider admission and CLI restrictions remain in force.
 
 ## Prestarted checkpoint transport
+
+On a packaged host, the registry admits only fresh authenticated entries for
+the selected subscription CLI. Recheck the launcher and login before use.
+Keep the binding immutable across the run. Missing admission blocks startup,
+including requests that omit the binding and supply only a CLI provider.
+The independent review and revision gates still apply.
 
 A prepared CLI can own exactly one active run at a time. A verified empty
 new thread or a new blank process is required for another run. Warm
@@ -1273,7 +1293,7 @@ revision reconstruction, paused question/approval restoration, removal of the
 compatibility loop and a successful terminal post-change live profile benchmark.
 Finish-receipt hydration and exact-successor recovered finalization exist in
 the Supervisor/Sequence 4 authority, but have no public process-loss
-coordinator. Codex checkpoint/resume has a development-only executable transport and a
+coordinator. Codex checkpoint/resume has a desktop and development transport and a
 real selected-model connection check that reached a question. This is not
 full VDT, performance or isolation qualification; Claude qualification claims
 remain unchanged. The Cursor checkpoint canary is executable but remains explicitly

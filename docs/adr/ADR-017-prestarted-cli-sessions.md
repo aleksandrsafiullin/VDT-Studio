@@ -1,6 +1,6 @@
 # ADR-017 · Reusing selected CLI processes
 
-**Implemented experimentally on trusted development hosts, 13 December 2026.** Production admission stays closed. See [ADR-016](ADR-016-host-execution-admission.md) for the binding contract.
+**Implemented for trusted development and verified desktop bootstrap paths, 13 December 2026.** Distribution qualification remains open. See [ADR-016](ADR-016-host-execution-admission.md) for the binding contract.
 
 ## Problem
 
@@ -14,6 +14,18 @@ The host keeps one standby for the selected authenticated chat binding. A reques
 - [Claude Code streaming JSON](https://code.claude.com/docs/en/cli-reference) carries all exchanges of one run. The installed protocol preserves session identity between messages. The host starts another blank stream in the background after checkout. It never hands a used Claude stream to the next run.
 
 The opaque workspace nonce is created before a run ID is known. At checkout the environment fingerprint binds it to the durable run binding. Recovery checks both cursor directions and the segment number. Recovery opens the original private directory and resumes a confirmed session through the existing one-shot transport. Old cursors keep their original paths.
+
+## Packaged session ownership
+
+The desktop host owns its registry, credential check, workspaces and pool
+across Next route bundles. A native boot marker and desktop storage mode are
+required. A catalog entry binds the absolute launcher and file identity
+for this host lifetime. A login check runs before preparation and again
+before use. Sign-out removes the binding from new selections. Replacing the
+executable requires restarting VDT. Controlled parent disconnect disposes
+the standby. When the Windows account cannot link a private Codex auth file,
+a supported fresh invocation can use the signed-in profile. A failed
+dispatch is never repeated to switch transports.
 
 ## Consequences
 

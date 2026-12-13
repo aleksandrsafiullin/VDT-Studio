@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createLocalNotificationSynthesis } from "@/lib/local-notification-synthesis";
 import type { SpeechRequest, SpeechResponse } from "@vdt-studio/local-runner/speech-catalog";
-import { SpeechSettings, SystemVoicePreview } from "./speech-settings";
+import { SpeechSettings, SystemVoicePreview, WhisperModelPicker } from "./speech-settings";
 import { installedAppleVoices, selectedAppleVoice, useSpeechStore } from "./speech-store";
 
 const fixture = vi.hoisted(() => ({ apple: false }));
@@ -27,6 +27,36 @@ it("renders the analytics connection separately and starts with voice components
   expect(html).toContain("<dt>Realtime voice</dt><dd>Off</dd>");
 });
 
+it("keeps the existing preference and distinguishes device advice from the selected mode", () => {
+  const select = vi.fn();
+  const status = {
+    supported: true, engineReady: true, installedModels: ["base" as const], recommendedModel: "small" as const,
+    installation: { state: "idle" as const, downloadedBytes: 0, totalBytes: 0 }
+  };
+  const html = renderToStaticMarkup(<WhisperModelPicker modelId="base" status={status} disabled={false} onSelect={select} />);
+  const [modes, advanced] = html.split("<details");
+  expect(modes?.match(/type="radio"/g)).toHaveLength(3);
+  expect(modes?.match(/checked=""/g)).toHaveLength(1);
+  expect(modes).toContain("Fast");
+  expect(modes).toContain("Balanced");
+  expect(modes).toContain("High accuracy");
+  expect(modes).toContain("Recommended for this device");
+  expect(modes).not.toContain("Tiny");
+  expect(advanced).toContain("All Whisper models");
+  expect(advanced).toContain("Base · 142 MiB · Installed");
+  expect(advanced?.match(/<option /g)).toHaveLength(7);
+  expect(select).not.toHaveBeenCalled();
+});
+
+it.each(["tiny", "medium", "large-v3", "large-v3-turbo-q5_0"] as const)("keeps a saved custom %s selection visible", id => {
+  const html = renderToStaticMarkup(<WhisperModelPicker modelId={id} status={undefined} disabled onSelect={vi.fn()} />);
+  expect(html).toContain("Custom model");
+  expect(html).toContain(`value="${id}" selected=""`);
+  expect(html).not.toContain('checked=""');
+  expect(html).not.toContain("Recommended for this device");
+  expect(html).toContain('disabled=""');
+});
+
 it("labels the selected Apple analytical provider as on-device", () => {
   fixture.apple = true;
   try {
@@ -44,7 +74,9 @@ it("shows the Pro credit and direct API key setup even when the OpenAI diagnosti
   vi.stubEnv("NEXT_PUBLIC_VDT_OPENAI_SPEECH_BYOK_ENABLED", "");
   try {
     const html = renderToStaticMarkup(<SpeechSettings />);
-    expect(html).toMatch(/<details[^>]*><summary[^>]*>Using ChatGPT Pro with voice<\/summary>/);
+    expect(html).toMatch(/<details[^>]*><summary[^>]*>Voice API credits with ChatGPT Pro or Business<\/summary>/);
+    expect(html).toContain("must own both the workspace and the API organization");
+    expect(html).toContain("credits or paid balance");
     expect(html).toContain('aria-label="Copy link to OpenAI’s eligibility and activation guide"');
     expect(html).toContain('aria-label="Copy link to ChatGPT Settings → Billing"');
     expect(html).toContain('title="https://platform.openai.com/settings/organization/billing/credit-grants"');

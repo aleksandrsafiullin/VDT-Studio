@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { createReadStream, type Stats } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, open, readFile, rename, rm, statfs, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -9,11 +9,12 @@ import { inflateRawSync } from "node:zlib";
 import { SpeechError, admitDictationSelection, parseAppleVoicePreview, parseSpeechSelection } from "./admission";
 import { AppleVoiceOutputTooLargeError, type AppleVoiceAdapter } from "./apple-voice";
 import { pcmWave } from "./audio";
+import { WhisperSession } from "./whisper-session";
 import type { NeuralVoiceEngine } from "./neural-voice-engine";
 import { SPEECH_LICENSE_NOTICES } from "./notices";
 import {
   SPEECH_MAX_AUDIO_BYTES, SPEECH_MODELS, SPEECH_SAMPLE_RATE, SPEECH_TTS_MAX_TEXT, SPEECH_TTS_MAX_WAVE_BASE64,
-  isSpeechLanguage, isSpeechModelId, type AppleAssetOffer, type AppleAssetSetup, type AppleSpeechLanguage,
+  isSpeechLanguage, isSpeechModelId, speechSetupSpace, type AppleAssetOffer, type AppleAssetSetup, type AppleSpeechLanguage,
   type SpeechJobResult, type SpeechModelId, type SpeechRequest, type SpeechResponse, type SpeechSessionAdmission, type SpeechStatus,
   type SpeechSynthesisGrant, type SpeechSynthesisResult
 } from "./catalog";
@@ -22,7 +23,11 @@ const MODEL_REVISION = "5359861c739e955e79d9a303bcbc70fb988958b1";
 const MODEL_HASHES: Record<SpeechModelId, string> = {
   tiny: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
   base: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
-  small: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"
+  small: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+  medium: "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208",
+  "large-v3-turbo-q5_0": "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+  "large-v3-turbo": "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
+  "large-v3": "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2"
 };
 // Pinned static whisper.cpp builds; provenance and licensing: docs/VOICE_INPUT.md.
 const ENGINE_RELEASE = "https://github.com/sjoerdteunisse/whisper.cpp/releases/download/v1.0.0/";
@@ -112,7 +117,16 @@ interface SpeechRuntimeOptions {
 }
 
 interface SpeechJob { result: SpeechJobResult; controller: AbortController; updated: number; sessionId: string }
-interface ActiveSpeechSession { admission: SpeechSessionAdmission; touchedAt: number }
+interface ActiveSpeechSession {
+  admission: SpeechSessionAdmission;
+  touchedAt: number;
+  expiry: ReturnType<typeof setTimeout>;
+  worker: WhisperSession | undefined;
+}
+function fileStamp(stat: Stats): string {
+  return [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join("/");
+}
+
 interface ActiveTts {
   admission: SpeechSynthesisGrant;
   controller: AbortController;
@@ -136,10 +150,12 @@ export class SpeechRuntime {
   #recognizing = false;
   #captureSession: ActiveSpeechSession | undefined;
   #openingSession = false;
+  #captureClosed = false;
   #tts: ActiveTts | undefined;
   #renderingTts = false;
   #spokenEvents = new Set<string>();
-  #verified = new Map<string, { size: number; mtime: number }>();
+  #verified = new Map<string, string>();
+  #verifying = new Map<string, Promise<boolean>>();
 
   constructor(options: SpeechRuntimeOptions = {}) {
     this.directory = options.directory ?? speechDirectory();
@@ -157,7 +173,7 @@ export class SpeechRuntime {
       return this.#appleVoice ? this.#appleVoice.status() : { state: "apple_voice_status", supported: false, recognition: [], voices: [] };
     }
     if (this.#captureSession && Date.now() - this.#captureSession.touchedAt > SESSION_IDLE_MS) {
-      this.closeSession(this.#captureSession.admission.sessionId);
+      await this.closeSession(this.#captureSession.admission.sessionId);
     }
     if (request.operation === "apple_install_offer") return this.appleInstallOffer(request.locale);
     if (request.operation === "apple_install") return this.beginAppleInstall(request);
@@ -205,14 +221,19 @@ export class SpeechRuntime {
       this.#openingSession = true;
       try {
         await this.requireRecognizer(admitted);
+        if (this.#captureClosed) throw new SpeechError("Voice capture has shut down.", 409);
         const admission: SpeechSessionAdmission = { ...admitted, sessionId: randomUUID() };
-        this.#captureSession = { admission, touchedAt: Date.now() };
+        const worker = !this.#recognize && admission.stt.providerId === "whisper_local"
+          ? WhisperSession.open(this.modelPath(admission.stt.modelId), admission.language) : undefined;
+        const expiry = setTimeout(() => { void this.closeSession(admission.sessionId); }, SESSION_IDLE_MS);
+        expiry.unref();
+        this.#captureSession = { admission, touchedAt: Date.now(), expiry, worker };
         return admission;
       } finally { this.#openingSession = false; }
     }
 
     if (request.operation === "close_session") {
-      this.closeSession(request.sessionId);
+      await this.closeSession(request.sessionId);
       return { state: "closed" };
     }
     const session = this.#captureSession;
@@ -221,15 +242,18 @@ export class SpeechRuntime {
     }
     if (request.operation === "keep_session") {
       session.touchedAt = Date.now();
+      session.expiry.refresh();
       return { state: "active" };
     }
     if (request.operation === "transcribe") {
       session.touchedAt = Date.now();
+      session.expiry.refresh();
       return this.transcribe(request, session.admission);
     }
     const job = this.#jobs.get(request.jobId);
     if (!job || job.sessionId !== request.sessionId) throw new SpeechError("This transcription has expired. Start dictation again.", 404);
     session.touchedAt = Date.now();
+    session.expiry.refresh();
     job.updated = Date.now();
     if (request.operation === "cancel") {
       job.controller.abort();
@@ -352,14 +376,23 @@ export class SpeechRuntime {
     return setup.result;
   }
 
-  private closeSession(sessionId: string): void {
+  /** Called on private host disconnect, including while model verification is pending. */
+  async shutdownCapture(): Promise<void> {
+    this.#captureClosed = true;
+    if (this.#captureSession) await this.closeSession(this.#captureSession.admission.sessionId);
+  }
+
+  private async closeSession(sessionId: string): Promise<void> {
     if (this.#captureSession?.admission.sessionId !== sessionId) return;
+    const { expiry, worker } = this.#captureSession;
+    clearTimeout(expiry);
     this.#captureSession = undefined;
     for (const [jobId, job] of this.#jobs) {
       if (job.sessionId !== sessionId) continue;
       job.controller.abort();
       this.#jobs.delete(jobId);
     }
+    await worker?.close();
   }
 
   private async requireRecognizer(admission: Omit<SpeechSessionAdmission, "sessionId">): Promise<void> {
@@ -370,19 +403,26 @@ export class SpeechRuntime {
       }
       return;
     }
-    const status = await this.status();
+    // Only the selected weights can affect a capture. Avoid scanning several
+    // gigabytes of unrelated models when opening the first session.
+    const status = await this.status(admission.stt.modelId);
     if (!status.engineReady || !status.installedModels.includes(admission.stt.modelId)) {
       throw new SpeechError("Download the selected speech model in Settings → Voice input first.", 409);
     }
   }
 
-  async status(): Promise<SpeechStatus> {
-    const engineReady = Boolean(this.#engine && await this.verifiedFile(this.enginePath(), this.#engine.binarySha256));
-    const installed = await Promise.all(SPEECH_MODELS.map(async (model) =>
+  async status(selectedModel?: SpeechModelId): Promise<SpeechStatus> {
+    const worker = WhisperSession.identity();
+    const engineReady = Boolean(this.#engine && (
+      (worker && await this.verifiedFile(worker.executable, worker.digest)) || await this.verifiedLegacyEngine()
+    ));
+    const models = selectedModel ? SPEECH_MODELS.filter(model => model.id === selectedModel) : SPEECH_MODELS;
+    const installed = await Promise.all(models.map(async (model) =>
       await this.verifiedFile(this.modelPath(model.id), MODEL_HASHES[model.id], model.bytes) ? model.id : undefined));
     return {
       supported: Boolean(this.#engine), engineReady,
       installedModels: installed.filter((id): id is SpeechModelId => Boolean(id)),
+      ...(this.#engine ? { recommendedModel: os.availableParallelism() >= 4 && os.totalmem() >= 8 * 1024 ** 3 ? "small" : "base" } : {}),
       installation: { ...this.#installation },
       ...(!this.#engine ? { message: "Local voice input supports macOS (Apple silicon / Intel) and Windows x64." } : {})
     };
@@ -390,18 +430,34 @@ export class SpeechRuntime {
 
   private modelPath(id: SpeechModelId): string { return path.join(this.directory, `ggml-${id}.bin`); }
   private enginePath(): string { return path.join(this.directory, this.#engine?.file ?? "unavailable"); }
+  private async verifiedLegacyEngine(): Promise<boolean> {
+    return Boolean(this.#engine && await this.verifiedFile(this.enginePath(), this.#engine.binarySha256));
+  }
   private async verifiedFile(file: string, digest: string, size?: number): Promise<boolean> {
     if (!/^[a-f0-9]{64}$/.test(digest)) return false;
     try {
       const stat = await lstat(file);
       if (!stat.isFile() || stat.isSymbolicLink() || (size !== undefined && stat.size !== size)) return false;
-      const cached = this.#verified.get(file);
-      if (cached?.size === stat.size && cached.mtime === stat.mtimeMs) return true;
-      const hash = createHash("sha256");
-      for await (const chunk of createReadStream(file)) hash.update(chunk);
-      if (hash.digest("hex") !== digest) return false;
-      this.#verified.set(file, { size: stat.size, mtime: stat.mtimeMs });
-      return true;
+      if (size === undefined && (stat.size <= 0 || stat.size > 64 * 1024 ** 2 ||
+        (process.platform !== "win32" && !(stat.mode & 0o111)))) return false;
+      const stamp = fileStamp(stat);
+      const identity = digest + ":" + stamp;
+      if (this.#verified.get(file) === identity) return true;
+      // Several UI surfaces can poll at once. Share the initial multi-GiB read.
+      const key = file + ":" + identity;
+      const active = this.#verifying.get(key);
+      if (active) return await active;
+      const check = (async () => {
+        const hash = createHash("sha256");
+        for await (const chunk of createReadStream(file, { highWaterMark: 1024 * 1024 })) hash.update(chunk);
+        if (hash.digest("hex") !== digest) return false;
+        const current = await lstat(file);
+        if (!current.isFile() || fileStamp(current) !== stamp) return false;
+        this.#verified.set(file, identity);
+        return true;
+      })();
+      this.#verifying.set(key, check);
+      try { return await check; } finally { this.#verifying.delete(key); }
     } catch { return false; }
   }
 
@@ -413,11 +469,20 @@ export class SpeechRuntime {
       await mkdir(this.directory, { recursive: true, mode: 0o700 });
       if ((await lstat(this.directory)).isSymbolicLink()) throw new SpeechError("The voice input directory must not be a symbolic link.");
       const model = SPEECH_MODELS.find((entry) => entry.id === modelId)!;
-      const disk = await statfs(this.directory);
-      if (disk.bavail * disk.bsize < model.bytes * 2 + 256 * 1024 * 1024) throw new SpeechError("Free at least 1.5 GB of disk space before installing a speech model.");
       const status = await this.status();
-      if (status.engineReady && status.installedModels.includes(modelId) && this.#installation.state === "ready") { this.#installController = undefined; return status; }
-      this.#installation = { state: "downloading", phase: "engine", modelId, downloadedBytes: 0, totalBytes: model.bytes + this.#engine!.bytes };
+      // A broken or missing packaged resource never authorizes us to fetch
+      // a different executable. Only older hosts install the standalone CLI.
+      if (!status.engineReady && WhisperSession.configured) {
+        throw new SpeechError("The bundled speech engine could not be verified. Reinstall VDT Studio.", 409);
+      }
+      const modelBytes = status.installedModels.includes(modelId) ? 0 : model.bytes;
+      const engineBytes = status.engineReady ? 0 : this.#engine!.bytes;
+      const disk = await statfs(this.directory);
+      const required = speechSetupSpace(modelBytes);
+      if (disk.bavail * disk.bsize < required.bytes) {
+        throw new SpeechError(`Installing ${model.label} requires ${required.label} of free disk space.`);
+      }
+      this.#installation = { state: "downloading", phase: status.engineReady ? "model" : "engine", modelId, downloadedBytes: 0, totalBytes: modelBytes + engineBytes };
       void this.performInstall(modelId, status, controller).finally(() => { this.#installController = undefined; });
       return this.status();
     } catch (error) { this.#installController = undefined; throw error; }
@@ -442,17 +507,26 @@ export class SpeechRuntime {
         await rename(target, this.enginePath());
       }
       this.#installation.phase = "model";
-      if (!initial.installedModels.includes(modelId)) {
+      const newModel = !initial.installedModels.includes(modelId);
+      const target = newModel ? path.join(staging, `ggml-${modelId}.bin`) : this.modelPath(modelId);
+      if (newModel) {
         const model = SPEECH_MODELS.find((entry) => entry.id === modelId)!;
-        const target = path.join(staging, "model.bin");
         await this.download(`https://huggingface.co/ggerganov/whisper.cpp/resolve/${MODEL_REVISION}/ggml-${modelId}.bin`, target, model.bytes, MODEL_HASHES[modelId], controller.signal);
         controller.signal.throwIfAborted();
-        await rename(target, this.modelPath(modelId));
       }
       this.#installation = { ...this.#installation, state: "verifying", downloadedBytes: this.#installation.totalBytes };
-      // Validate real inference before advertising a freshly installed recognizer as ready.
-      await this.recognize(this.modelPath(modelId), pcmWave(new Float32Array(SPEECH_SAMPLE_RATE)), "en", controller.signal);
+      // Verify one real decode before publishing the staged weights. Installation
+      // has its own short-lived worker and never uses a capture session.
+      const silence = Buffer.from(pcmWave(new Float32Array(SPEECH_SAMPLE_RATE)));
+      const probe = WhisperSession.open(target, "en");
+      try {
+        if (await probe?.transcribe(silence, controller.signal) === undefined) {
+          await this.recognizeWithVerifiedCli(target, silence, "en", controller.signal);
+        }
+      } finally { await probe?.close(); }
       await writeFile(path.join(this.directory, "LICENSES.txt"), SPEECH_LICENSE_NOTICES, { mode: 0o600 });
+      controller.signal.throwIfAborted();
+      if (newModel) await rename(target, this.modelPath(modelId));
       this.#installation = { ...this.#installation, state: "ready" };
     } catch (error) {
       this.#installation = {
@@ -465,7 +539,9 @@ export class SpeechRuntime {
   }
 
   private async download(url: string, file: string, expectedBytes: number, digest: string, signal: AbortSignal): Promise<void> {
-    const timeout = AbortSignal.timeout(15 * 60_000);
+    // Preserve the original timeout for the compact models and allow large
+    // downloads on a 1 MiB/s link. Cancellation still applies immediately.
+    const timeout = AbortSignal.timeout(Math.max(15 * 60_000, Math.ceil(expectedBytes / 1024 ** 2) * 1000));
     const combined = AbortSignal.any([signal, timeout]);
     let response: Response | undefined;
     for (let redirects = 0; redirects < 8; redirects++) {
@@ -516,12 +592,26 @@ export class SpeechRuntime {
     try {
       if (admission.stt.providerId === "whisper_local") await this.requireRecognizer(admission);
     } catch (error) { this.#recognizing = false; this.#jobs.delete(request.jobId); throw error; }
-    const recognize = this.#recognize ?? this.recognize.bind(this);
-    void Promise.resolve().then(() => {
+    const recognize = this.#recognize ?? this.recognizeWithVerifiedCli.bind(this);
+    void Promise.resolve().then(async () => {
       job.controller.signal.throwIfAborted();
       if (admission.stt.providerId === "apple_local") {
         if (!this.#appleVoice || admission.language === "auto") throw new SpeechError("Apple recognition is unavailable.", 409);
         return this.#appleVoice.recognize(wav, admission.language, job.controller.signal);
+      }
+      const session = this.#captureSession;
+      if (session?.admission !== admission) throw new SpeechError("Voice session expired.", 404);
+      if (session.worker) {
+        try {
+          const text = await session.worker.transcribe(wav, job.controller.signal);
+          if (text !== undefined) return cleanTranscript(text);
+        } catch (error) {
+          const worker = session.worker;
+          session.worker = undefined;
+          await worker.close();
+          throw error;
+        }
+        job.controller.signal.throwIfAborted();
       }
       return recognize(this.modelPath(admission.stt.modelId), wav, admission.language, job.controller.signal);
     })
@@ -536,14 +626,27 @@ export class SpeechRuntime {
     return { state: "processing" };
   }
 
+  private async recognizeWithVerifiedCli(model: string, wav: Uint8Array, language: string, signal: AbortSignal): Promise<string> {
+    signal.throwIfAborted();
+    if (!await this.verifiedLegacyEngine()) {
+      throw new SpeechError("Local recognition could not start. Check your VDT Studio installation.", 409);
+    }
+    signal.throwIfAborted();
+    return this.recognize(model, wav, language, signal);
+  }
+
   private async recognize(model: string, wav: Uint8Array, language: string, signal: AbortSignal): Promise<string> {
     // The pinned CLI reads "-" from stdin. A fixed -of value preserves its
     // transcript callback without creating a file (no output format flags).
     const output = await runWhisper(this.enginePath(), [
       "-m", model, "-f", "-", "-of", "vdt-dictation", "-l", language, "-nt", "-np", "-t", "4", "-bs", "1", "-bo", "1", "-ng"
     ], this.directory, wav, signal);
-    return output.replace(/\[(?:BLANK_AUDIO|SILENCE|MUSIC|NO_SPEECH)\]/gi, "").trim();
+    return cleanTranscript(output);
   }
+}
+
+function cleanTranscript(text: string): string {
+  return text.replace(/\[(?:BLANK_AUDIO|SILENCE|MUSIC|NO_SPEECH)\]/gi, "").trim();
 }
 
 function allowedDownloadHost(host: string): boolean {
@@ -619,7 +722,7 @@ function runWhisper(binary: string, args: string[], cwd: string, wav: Uint8Array
       const acknowledged = diagnostics.split(/\r?\n/).slice(0, -1)
         .includes(`read_audio_data: read ${wav.byteLength} bytes from stdin`);
       if (failed || code !== 0 || !acknowledged) {
-        reject(new SpeechError("Local recognition failed. Try the Tiny model or restart dictation."));
+        reject(new SpeechError("Local recognition failed. Choose a smaller model or restart dictation."));
       } else {
         resolve(output + outputDecoder.end());
       }
@@ -632,9 +735,10 @@ function runWhisper(binary: string, args: string[], cwd: string, wav: Uint8Array
 const globalSpeech = globalThis as typeof globalThis & { __vdtSpeechRuntime?: SpeechRuntime; __vdtSpeechRuntimeRevision?: number };
 export function getSpeechRuntime(options: Pick<SpeechRuntimeOptions, "appleVoice"> = {}): SpeechRuntime {
   // Deliberately invalidate only when the local speech runtime contract changes during development.
-  if (globalSpeech.__vdtSpeechRuntimeRevision !== 9) {
+  if (globalSpeech.__vdtSpeechRuntimeRevision !== 10) {
+    void globalSpeech.__vdtSpeechRuntime?.shutdownCapture?.();
     globalSpeech.__vdtSpeechRuntime = new SpeechRuntime(options);
-    globalSpeech.__vdtSpeechRuntimeRevision = 9;
+    globalSpeech.__vdtSpeechRuntimeRevision = 10;
   }
   return globalSpeech.__vdtSpeechRuntime ??= new SpeechRuntime(options);
 }

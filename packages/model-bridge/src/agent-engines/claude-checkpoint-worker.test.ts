@@ -133,6 +133,9 @@ describe.skipIf(process.platform === "win32")("persistent Claude checkpoints", (
       ])
     })]);
     run.environment.environmentId = "checked-out";
+    const { argv } = (await run.logs())[0]!;
+    expect(argv[argv.indexOf("--append-system-prompt") + 1]).toContain("vdt.set_decomposition_plan alone");
+    expect(argv).not.toContain("--json-schema");
     const first = await run.segment("open\nтест");
     expect(first).toMatchObject({ processSpawnCount: 0, turn });
     expect(run.ready()).toBe(false);

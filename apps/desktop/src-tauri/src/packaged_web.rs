@@ -103,6 +103,8 @@ pub(crate) fn setup(
         .env("NODE_ENV", "production")
         .env("NEXT_TELEMETRY_DISABLED", "1")
         .env("VDT_PACKAGED_SPEECH_FD", "4")
+        .env_remove("VDT_WHISPER_WORKER_PATH")
+        .env_remove("VDT_WHISPER_WORKER_SHA256")
         .env_remove("NODE_OPTIONS")
         .env_remove("NODE_PATH")
         .stdin(Stdio::piped())

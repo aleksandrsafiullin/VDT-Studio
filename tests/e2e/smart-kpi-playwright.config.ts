@@ -6,10 +6,14 @@ import base from "../../playwright.config";
 const repository = path.resolve(__dirname, "../..");
 const run = process.env.VDT_SMART_E2E_RUN ?? new Date().toISOString().replace(/[:.]/g, "-");
 process.env.VDT_SMART_E2E_RUN = run;
+export const smartKpiSpecs = [
+  "smart-kpi-suggestions.spec.ts", "smart-kpi-warm-cache.spec.ts",
+  "smart-kpi-returns.spec.ts", "smart-kpi-undo-recovery.spec.ts"
+];
 export default defineConfig({
   ...base,
   testDir: __dirname,
-  testMatch: ["smart-kpi-suggestions.spec.ts", "smart-kpi-warm-cache.spec.ts"],
+  testMatch: smartKpiSpecs,
   workers: 1,
   use: { ...base.use, actionTimeout: 10_000, navigationTimeout: 120_000 },
   outputDir: path.join(repository, `output/smart-kpi-suggestions/${run}/test-results`),

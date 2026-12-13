@@ -194,6 +194,13 @@ export function verifyNativeAlphaArtifact(directory, {
   const identity = json(resources, "build-info.json");
   if (identity.sourceCommit !== sourceCommit || identity.version !== metadata.version || identity.dirty !== false || identity.platform !== platform || identity.architecture !== architecture || !Number.isFinite(Date.parse(identity.buildTime))) fail("packaged application build identity mismatch");
   const node = platform === "darwin" ? file(application, "Contents/Helpers/node") : file(application, "runtime/node.exe");
+  const whisperWorker = file(application, platform === "darwin" ? "Contents/Helpers/vdt-whisper-worker" : "runtime/vdt-whisper-worker.exe");
+  const desktopHost = file(application, platform === "darwin" ? "Contents/MacOS/vdt-studio-desktop" : "vdt-studio-desktop.exe");
+  const whisperLicense = file(resources, platform === "darwin" ? "whisper.cpp-LICENSE.txt" : "runtime/whisper.cpp-LICENSE.txt");
+  if (!SHA.test(metadata.whisperWorkerSha256) || digest(whisperWorker) !== metadata.whisperWorkerSha256 ||
+      !readFileSync(desktopHost).includes(metadata.whisperWorkerSha256) || lstatSync(whisperLicense).size === 0) {
+    fail("Whisper worker bytes, host pin or license mismatch");
+  }
   const resourcesResult = { ...verifyResources(resources), ...verifyNotices(resources) };
   const cursorIsolation = verifyCursorResources(resources, platform, architecture, metadata.cursorIsolation);
   if (cursorIsolation && platform === "darwin") file(application, "Contents/Helpers/vdt-cursor-macos-supervisor");
@@ -203,7 +210,6 @@ export function verifyNativeAlphaArtifact(directory, {
   let trustVerified = false;
   let storageAddon;
   if (platform === "darwin") {
-    file(application, "Contents/MacOS/vdt-studio-desktop");
     if (existsSync(join(resources, "Metadata.appintents"))) fail("App Intents metadata requires separate qualification");
     const appleHelpers = verifyAppleHelpers(application, resources);
     command("codesign", ["--verify", "--deep", "--strict", application]);
@@ -211,7 +217,7 @@ export function verifyNativeAlphaArtifact(directory, {
     if (metadata.signed) {
       const teams = new Set();
       const cursorHelper = cursorIsolation ? [file(application, "Contents/Helpers/vdt-cursor-macos-supervisor")] : [];
-      for (const target of [application, node, installer, ...cursorHelper, ...appleHelpers]) {
+      for (const target of [application, node, installer, whisperWorker, ...cursorHelper, ...appleHelpers]) {
         const signature = command("codesign", ["--display", "--verbose=4", target]);
         if (!signature.includes("Authority=Developer ID Application:") || !/^TeamIdentifier=\w+/m.test(signature)) fail("candidate does not carry a Developer ID signature");
         teams.add(signature.match(/^TeamIdentifier=(\w+)/m)[1]);
@@ -224,7 +230,6 @@ export function verifyNativeAlphaArtifact(directory, {
       }
     }
   } else {
-    file(application, "vdt-studio-desktop.exe");
     file(application, "windows-runtime.cjs");
     file(resources, "web/apps/web/.next/server/instrumentation.js");
     storageAddon = json(application, "runtime/windows-storage.manifest.json");
@@ -265,6 +270,7 @@ export function verifyNativeAlphaArtifact(directory, {
     schemaVersion: 1, sourceCommit, version: metadata.version, platform, architecture,
     installer: { fileName: installerName, sha256: installerSha256 }, nodeVersion: metadata.nodeVersion,
     ...resourcesResult, ...(storageAddon && { storageAddon }), ...(cursorIsolation && { cursorIsolation }),
+    whisperWorkerSha256: metadata.whisperWorkerSha256,
     ...(cursorIsolation && platform === "win32" && { cursorWorkerPolicyHash: metadata.cursorWorkerPolicyHash }),
     artifactIntegrity: "passed", distributionTrust: trustVerified ? "passed" : "unverified-validation-only",
     installedApplicationQualification: "unverified", liveProviderQualification: "unverified",

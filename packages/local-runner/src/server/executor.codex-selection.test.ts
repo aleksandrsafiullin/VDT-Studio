@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as cliRuntime from "@vdt-studio/model-bridge/local-runtime";
 import { detectSubscriptionCli } from "@vdt-studio/model-bridge/node";
 import { executeCompletion, listBackendModels } from "./executor";
 import { createManifestRegistry } from "./manifests";
@@ -26,10 +27,41 @@ async function installations() {
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
 describe.skipIf(process.platform === "win32")("Codex selection across detection, model discovery and execution", () => {
+  it("allows the shared selector to find the ChatGPT app outside inherited PATH for listing and execution", async () => {
+    const { current, env } = await installations();
+    vi.stubEnv("HOME", env.HOME);
+    vi.stubEnv("CODEX_HOME", env.HOME);
+    vi.stubEnv("PATH", path.dirname(process.execPath));
+    const selector = vi.spyOn(cliRuntime, "selectCodexExecutable").mockResolvedValue({
+      executable: current, alias: "codex", version: "codex-cli 0.162.0-alpha.17.2"
+    });
+    const manifest = createManifestRegistry().get("codex_subscription")!;
+    const signal = new AbortController().signal;
+    expect(await listBackendModels(manifest, signal)).toContain("gpt-6.1-sol");
+    const result = await executeCompletion(manifest, {
+      requestId: crypto.randomUUID(), backendId: manifest.id, taskType: "generate_tree",
+      schemaId: "connection-test-v1", input: { probe: true }
+    }, signal);
+    expect(result.output).toEqual({ ok: true });
+    expect(selector.mock.calls.map(([options]) => options?.path)).toEqual([undefined, undefined]);
+  });
+
+  it("keeps a supplied host environment PATH-only even when its PATH is missing", async () => {
+    const selector = vi.spyOn(cliRuntime, "selectCodexExecutable").mockResolvedValue(null);
+    const manifest = createManifestRegistry().get("codex_subscription")!;
+    for (const env of [{ PATH: "/trusted/bin" }, { PATH: "" }, {}]) {
+      await expect(listBackendModels(manifest, new AbortController().signal, { env }))
+        .rejects.toMatchObject({ code: "BACKEND_NOT_INSTALLED" });
+    }
+    expect(selector.mock.calls.map(([options]) => options?.path)).toEqual(["/trusted/bin", "", ""]);
+  });
+
   it("uses the newer later-on-PATH installation for all three operations", async () => {
     const { old, current, env } = await installations();
     const manifest = createManifestRegistry().get("codex_subscription")!;

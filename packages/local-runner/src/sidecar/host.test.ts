@@ -40,6 +40,14 @@ afterEach(async () => {
 });
 
 describe("sidecar process host", { timeout: 30_000 }, () => {
+  it("keeps the response of a large audio frame and recovers after a rejected frame", async () => {
+    const host = createHost();
+    await expect(host.request("speech", { operation: "transcribe", audioBase64: "A".repeat(450_000) }))
+      .resolves.toEqual({ method: "speech" });
+    await expect(host.request("speech", { operation: "transcribe", audioBase64: "A".repeat(1_048_576) }))
+      .rejects.toMatchObject({ code: "FRAME_TOO_LARGE" });
+    expect(await host.request("list_backends")).toMatchObject({ backends: [{ id: "mock" }] });
+  });
   it("performs the private startup handshake and sends requests", async () => {
     const host = createHost();
     await host.start();

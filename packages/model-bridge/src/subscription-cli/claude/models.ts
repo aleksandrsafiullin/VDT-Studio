@@ -67,7 +67,7 @@ export async function listClaudeModelOptions(
   const workspace = await mkdtemp(path.join(tmpdir(), "vdt-claude-models-"));
   let cleanupConfirmed = true;
   try {
-    const env = { ...process.env, CLAUDE_CODE_ENTRYPOINT: "sdk-ts" };
+    const env = { ...(options.claudeProbeEnvironment ?? process.env), CLAUDE_CODE_ENTRYPOINT: "sdk-ts" };
     const args = [
       "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
       "--await-initialize", "--no-session-persistence", "--tools", "",

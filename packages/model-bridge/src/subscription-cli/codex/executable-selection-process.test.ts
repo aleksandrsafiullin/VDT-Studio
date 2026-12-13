@@ -26,7 +26,7 @@ async function probe(platform: NodeJS.Platform) {
   const temporary = await mkdtemp(path.join(os.tmpdir(), "vdt-codex-probe-events-"));
   const directory = await realpath(temporary);
   directories.push(directory);
-  await writeFile(path.join(directory, "codex"), "mocked process only", { mode: 0o700 });
+  await writeFile(path.join(directory, hostProcess.platform === "win32" ? "codex.exe" : "codex"), "mocked process only", { mode: 0o700 });
   const kill = vi.fn(() => true);
   vi.stubGlobal("process", Object.create(hostProcess, { platform: { value: platform }, kill: { value: kill } }));
   const child = childProcess(123456);

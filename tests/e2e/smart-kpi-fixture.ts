@@ -17,12 +17,15 @@ export interface SmartBrowserFixture {
   cleanup(): Promise<void>;
 }
 export async function createSmartBrowserFixture(page: Page, kind: SmartFixtureKind = "formula", nodeCount = 1,
-  options: { rootPreparationGate?: Promise<void>; configureExecution?: boolean; haulageTarget?: boolean; staleInputType?: boolean; unknownTargetValue?: boolean } = {}): Promise<SmartBrowserFixture> {
+  options: { rootPreparationGate?: Promise<void>; configureExecution?: boolean; haulageTarget?: boolean; staleInputType?: boolean; unknownTargetValue?: boolean;
+    scenario?: { project: VdtProject; targetNodeId: string; suggestion: KpiSuggestionModelOutput } } = {}): Promise<SmartBrowserFixture> {
   const suffix = randomUUID().replaceAll("-", ""), projectId = `project_smart_ui_${suffix}`, vdtId = `vdt_smart_ui_${suffix}`;
-  const project = createSmartKpiMeasuredFixture(100); project.id = `legacy_graph_smart_${suffix}`;
+  const project = options.scenario ? structuredClone(options.scenario.project) : createSmartKpiMeasuredFixture(100); project.id = `legacy_graph_smart_${suffix}`;
   project.graph.nodes[0]!.assumptions = ["Time period: monthly"]; project.graph.nodes[0]!.position = { x: 0, y: 0 };
   let targetNodeId = project.rootNodeId;
-  if (options.haulageTarget) {
+  if (options.scenario) {
+    targetNodeId = options.scenario.targetNodeId;
+  } else if (options.haulageTarget) {
     const root = project.graph.nodes[0]!;
     targetNodeId = "haulage_distance";
     project.graph.nodes.push({ ...root, id: targetNodeId, name: "Measured moving distance", type: "input", unit: "km/trip", baselineValue: 4,
@@ -92,6 +95,7 @@ export async function createSmartBrowserFixture(page: Page, kind: SmartFixtureKi
     expect(body.providerId).toBe("openai_compatible"); expect(body.providerConfig.model).toBeTruthy(); calls.push(body.input.context);
     const root = body.input.context.targetNodeId === targetNodeId;
     if (root && options.rootPreparationGate) await options.rootPreparationGate;
+    if (root && options.scenario) return route.fulfill({ json: { ok: true, result: options.scenario.suggestion } });
     const output: KpiSuggestionModelOutput = root ? { status: "ready", rationale: "Explicit fictitious QA semantic decision for this context.", limitations: ["Fictitious QA proposal; supply values before applying."], groups: [{
       id: "qa_alternative", title: kind === "recipe" ? "Productive time × productivity" : kind === "formula" ? "Measured components" : "Explanatory inputs", selectionMode: kind === "independent" || kind === "contextual" ? "independent" : "all",
       children: kind === "recipe" ? [

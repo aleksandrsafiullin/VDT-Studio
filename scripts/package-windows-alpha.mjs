@@ -204,6 +204,16 @@ export async function packageWindows(args = process.argv.slice(2)) {
     const nodeRoot = join(stage, WINDOWS_NODE.archive.slice(0, -4));
     cpSync(join(nodeRoot, "node.exe"), join(native, "runtime/node.exe"));
     cpSync(join(nodeRoot, "LICENSE"), join(native, "runtime/LICENSE-Node.txt"));
+    const whisperBuild = join(stage, "whisper");
+    run("cmake", ["-S", "packages/local-runner/native/whisper-worker", "-B", whisperBuild, "-A", "x64"], { cwd: source, env });
+    run("cmake", ["--build", whisperBuild, "--config", "Release", "--target", "vdt-whisper-worker", "--parallel", "2"], { cwd: source, env });
+    for (const name of ["vdt-whisper-worker.exe", "whisper.cpp-LICENSE.txt"]) {
+      cpSync(join(whisperBuild, "bin", name), join(native, "runtime", name));
+      resources.push(`runtime/${name}`);
+    }
+    const whisperWorker = join(native, "runtime/vdt-whisper-worker.exe");
+    if (!unsigned) signNativeResource(whisperWorker, { source, env, thumbprint });
+    env.VDT_BUNDLED_WHISPER_SHA256 = hash(whisperWorker);
     const storageEnv = { ...env, Path: [nodeRoot, env.Path ?? env.PATH ?? ""].join(";") };
     delete storageEnv.PATH;
     const storageDependents = stageStorageAddon({ source, stage, native, env: storageEnv, thumbprint, unsigned });
@@ -267,6 +277,7 @@ export async function packageWindows(args = process.argv.slice(2)) {
       schemaVersion: 1, ...buildInfo, nodeVersion: WINDOWS_NODE.version,
       installer: { fileName: installerName, sha256, signatureStatus: installerSignature.status },
       cursorIsolation: cursorIsolation.digests, cursorWorkerPolicyHash,
+      whisperWorkerSha256: env.VDT_BUNDLED_WHISPER_SHA256,
       applicationSignature, nodeSignature, signed: !unsigned, qualification: "unverified",
       validationOnly: unsigned, note: "A successful build does not qualify Windows storage or clean-machine use."
     }, null, 2) + "\n");

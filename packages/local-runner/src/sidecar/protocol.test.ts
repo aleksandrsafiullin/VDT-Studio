@@ -163,6 +163,19 @@ describe("sidecar protocol parser", () => {
     expect(parseSidecarFrame(cancel, { requestTracker: tracker, direction: "host-to-sidecar" })).toMatchObject({ type: "cancel", requestId });
   });
 
+  it("keeps split Cyrillic text and applies the byte limit to each complete frame", () => {
+    const message: SidecarMessage = {
+      protocolVersion: SIDECAR_PROTOCOL_VERSION, type: "response", requestId, ok: true,
+      payload: { text: "Цену не меняй" }
+    };
+    const bytes = Buffer.from(serializeSidecarMessage(message));
+    const split = bytes.indexOf("Ц") + 1;
+    const decoder = new SidecarFrameDecoder({ maxFrameBytes: bytes.length });
+    expect(decoder.push(bytes.subarray(0, split))).toEqual([]);
+    expect(decoder.push(Buffer.concat([bytes.subarray(split), bytes]))).toEqual([message, message]);
+    expectCode(() => decoder.push(Buffer.from([0xff, 0x0a])), "INVALID_JSON");
+  });
+
   it("decodes newline-framed messages and rejects stdout log corruption", () => {
     const decoder = new SidecarFrameDecoder();
     const message: SidecarMessage = {

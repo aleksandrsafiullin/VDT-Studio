@@ -1,5 +1,15 @@
 # AI And Agent Harness
 
+## Claude checkpoint responses
+
+Claude receives a fixed JSON instruction without project data in its CLI
+arguments. The continuation after a successful single skill selection can
+show a plan example if the plan tool is available. Simple edits can share
+a batch. The host rejects duplicate fields, ambiguous result channels,
+incomplete objects and unrecognized events without guessing a repair or
+resubmitting the request. A valid measurement can use the
+[quoted input rules](AGENTIC_VDT_RUNTIME_SPEC.md#quoted-measurement-provenance).
+
 ## Independent review in the editor
 
 The read-only projection includes a shared input's primary parent and
@@ -29,6 +39,12 @@ The verified calculation and saved quantities supply the final text.
 See [the session contract](AGENTIC_VDT_RUNTIME_SPEC.md#prestarted-checkpoint-transport).
 
 ## Host execution admission
+
+Packaged Claude Code and Codex chat use the same checkpoint engines as the
+trusted exercise. Login and model discovery supply eligibility. A server-owned
+binding and a fresh login check are required to start work. The session
+catalog is shared with the prestart route. An expired or replaced executable
+cannot redirect an admitted run. See [ADR-017](adr/ADR-017-prestarted-cli-sessions.md).
 
 For a managed analytical run, the host pins the resolved mode, provider,
 model and observable revision. A client may assert its expected identity.
@@ -556,8 +572,9 @@ restrictive invocation and a prompt-requested 2048-token budget. CLI does not ex
 a verified hard generation-token ceiling. Input/final output are capped at
 192/16 KiB, with separate 24 KiB graph-context and 128 KiB selected-Skill
 content allowances. Full accepted personalisation counts toward the final
-input cap. HTTP/CLI output envelopes remain 64 KiB. Deadlines are at most 15 s HTTP or 30 s
-CLI and respect a lower raw user timeout, including version probing. A bounded
+input cap. HTTP/CLI output envelopes remain 64 KiB. HTTP normally allows 15 s
+and CLI allows 30 s including version probing. Explicit managed local Ollama
+preparation allows up to 60 s. A shorter user timeout wins. A bounded
 cleanup grace awaits owned transport/process termination and never accepts late
 success. Metadata-only identity admission is separate from preparation, capped at
 5 s or the lower raw timeout, plus bounded cleanup.

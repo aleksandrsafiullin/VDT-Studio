@@ -91,6 +91,14 @@ export function runLocalRuntimeSidecar(options: SidecarRuntimeOptions = {}): voi
 
   write({ protocolVersion: SIDECAR_PROTOCOL_VERSION, type: "hello", nonce });
 
+  // A resident decoder holds its own pipes. Release it when the real host
+  // disconnects even if a client never sent close_session.
+  if (stdin === process.stdin) {
+    const disconnect = () => { void getSpeechRuntime().shutdownCapture(); };
+    stdin.once("end", disconnect);
+    stdin.once("close", disconnect);
+  }
+
   stdin.on("data", (chunk) => {
     let messages: SidecarMessage[];
     try {
@@ -165,7 +173,7 @@ async function routeSidecarRequest(message: SidecarRequestMessage, context: Loca
     return checkRuntimeBackendReadiness(requireBackendId(message.payload), context, model, localHttpSelection, modelReasoning);
   }
   if (message.method === "complete") {
-    return completeRuntime(parseCompletionPayload({ ...message.payload, requestId: message.requestId }), context);
+    return completeRuntime(parseCompletionPayload({ ...message.payload, requestId: message.requestId }, "sidecar"), context);
   }
   if (message.method === "smart_execution") {
     const { backendId, model, modelReasoning, timeoutMs = 5000 } = message.payload;

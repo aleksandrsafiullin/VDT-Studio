@@ -4,6 +4,13 @@ Status: accepted design; domain, preparation, state/native-source and credential
 hydration/revocation reviews approved. Bounded local Chrome editor and prepared
 latency fixtures passed; final integrated status belongs to the execution log.
 Date: 2026-10-19.
+
+Deadline amendment, 2026-12-13. A user-initiated Prepare, Retry or Refresh
+on managed local Ollama can use up to 60 seconds with cancellation. Keep
+any lower user timeout, 15 seconds for background HTTP and paired HTTP,
+30 seconds for CLI and the separate metadata limit. A request never
+authorizes a second inference or automatically applies its proposal.
+
 Response-contract amendment 2026-11-11: preparation v15 includes host-derived
 output requirements, exact target units/scales/period and resolved eligible
 recipe shapes on every transport. The graph alone retains 24 KiB independently
@@ -324,7 +331,7 @@ after scope changes. This scheduling change does not alter preparation/cache
 identity, model, reasoning or prompts.
 
 One completion uses at most 24 KiB input, 16 KiB final output and 64 KiB transport
-envelope, with 15 s HTTP/30 s CLI or a lower raw timeout, including CLI version
+envelope, with the deadlines in the December amendment above, including CLI version
 selection. API/local generation is capped at 2048 tokens; CLI transports have no
 verified hard generation-token ceiling. Codex receives a 2048-token prompt
 request; native Cursor exposes no reviewed max-token flag. There is no research, tool execution, full agent loop, schema

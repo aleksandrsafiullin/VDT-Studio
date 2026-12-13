@@ -450,7 +450,7 @@ export interface VdtStudioState {
   scenarioModalOpen: boolean;
   isGenerating: boolean;
   /** One transient start ticket. Stop can abort admission, but a submitted POST must return its run ID. */
-  agentStartPending?: { controller: AbortController; phase: "preparing" | "starting" | "stopping" } | undefined;
+  agentStartPending?: { controller: AbortController; phase: "preparing" | "starting" | "stopping"; startedAt?: string } | undefined;
   generateActivity?: GenerateActivityState | undefined;
   agentChatHistory: AgentChatHistoryEntry[];
   activeAgentRunId?: string | undefined;
@@ -1090,7 +1090,7 @@ async function reconcileAgentStart(get: () => VdtStudioState, set: (patch: Parti
   if (!receipt || state.agentStartPending) return;
   const controller = new AbortController();
   const owns = () => get().agentStartPending?.controller === controller && agentStartScope(get()) === scope;
-  set({ agentStartPending: { controller, phase: receipt.stop ? "stopping" : "starting" } });
+  set({ agentStartPending: { controller, phase: receipt.stop ? "stopping" : "starting", startedAt: nowIso() } });
   try {
     const response = await createAgentClient().recoverStart(receipt);
     if (response) await verifyStartReceipt(receipt, response);
@@ -1250,12 +1250,11 @@ function buildGenerateActivity(
   runId: string,
   executionSettings: ExecutionSettings,
   providerId: ProviderId,
-  providerConfig: Record<string, unknown> | undefined
+  providerConfig: Record<string, unknown> | undefined,
+  timestamp: string
 ): GenerateActivityState {
   const summary = formatExecutionModeSummary(executionSettings);
   const backend = describeBackendLabel(providerId, providerConfig, executionSettings);
-  const timestamp = nowIso();
-
   return {
     runId,
     status: "running",
@@ -1524,10 +1523,21 @@ function withoutSavedCopyProgress(activity: GenerateActivityState): GenerateActi
 }
 
 function withLiveSavedCopyProgress(activity: GenerateActivityState): GenerateActivityState {
-  const saved = withoutSavedCopyProgress(activity);
+  const saved = restoreAgentTiming(withoutSavedCopyProgress(activity));
   return activeSavedCopies.has(saved.runId)
     ? { ...saved, savedCopyInFlight: true, savedCopyOutcome: SAVED_COPY_PROGRESS }
     : saved;
+}
+
+// A whole run can finish during the initial POST. Older saved panels used
+// the local receipt time, which could be later than the server's finish.
+function restoreAgentTiming(activity: GenerateActivityState): GenerateActivityState {
+  const run = activity.runtimeAgentRun;
+  if (!run || run.runId !== activity.runId || !Number.isFinite(Date.parse(run.createdAt))) return activity;
+  const terminal = activity.status === "ready" || activity.status === "cancelled" || activity.status === "error";
+  const completedAt = terminal && !isActiveRuntimeRun(run) ? run.completedAt ?? run.updatedAt : activity.completedAt;
+  if (activity.startedAt === run.createdAt && activity.completedAt === completedAt) return activity;
+  return { ...activity, startedAt: run.createdAt, completedAt };
 }
 
 function withoutSavedCopyHistoryProgress(history: AgentChatHistoryEntry[]): AgentChatHistoryEntry[] {
@@ -1772,7 +1782,8 @@ function applyAgentSnapshot(
           snapshot.runId,
           state.executionSettings,
           requestProviderId,
-          requestProviderConfig
+          requestProviderConfig,
+          Number.isFinite(Date.parse(snapshot.createdAt)) ? snapshot.createdAt : now
         );
     const legacyRun = legacyAgentRunFromRuntimeSnapshot(snapshot);
     const errorMessage = unappliedRevision
@@ -1808,7 +1819,8 @@ function applyAgentSnapshot(
       finalReport: snapshot.finalReport,
       summary: snapshot.finalReport ?? activity.summary,
       message: errorMessage ?? activity.message,
-      completedAt: snapshot.completedAt ?? (status === "ready" || status === "error" || status === "cancelled" ? now : activity.completedAt),
+      startedAt: Number.isFinite(Date.parse(snapshot.createdAt)) ? snapshot.createdAt : activity.startedAt,
+      completedAt: terminal ? snapshot.completedAt ?? snapshot.updatedAt ?? now : undefined,
       updatedAt: snapshot.updatedAt
     };
     return {
@@ -3860,7 +3872,7 @@ export const useVdtStudioStore = create<VdtStudioState>()(
         markAgentStart("submit");
         const before = get();
         const controller = new AbortController();
-        const preparing = { controller, phase: "preparing" } as const;
+        const preparing = { controller, phase: "preparing", startedAt: nowIso() } as const;
         let preview = before.appleNativePreview?.settings === before.executionSettings
           ? before.appleNativePreview.binding : undefined;
         const explicitBindingId = options?.executionBindingId?.trim();
@@ -4063,7 +4075,7 @@ export const useVdtStudioStore = create<VdtStudioState>()(
             }
           );
           // Do not abort this POST. A run may already exist and we need its ID to stop it.
-          set({ agentStartPending: { controller, phase: "starting" } });
+          set({ agentStartPending: { ...preparing, phase: "starting" } });
           markAgentStart("start-post");
           const response = await submitAgentStart(client, startRequest, agentStartScope(state), controller.signal);
           if (!ownsStart()) {
@@ -4814,13 +4826,14 @@ export const useVdtStudioStore = create<VdtStudioState>()(
 
         const openingDraft = openingAgentDraft(state);
         const controller = new AbortController();
+        const startedAt = nowIso();
         const ownsStart = () => get().agentStartPending?.controller === controller
           && get().workspace.activeVdtId === state.workspace.activeVdtId
           && get().workspace.activeProjectId === state.workspace.activeProjectId
           && get().agentWorkspaceDraft === openingDraft;
         set({
           isGenerating: true,
-          agentStartPending: { controller, phase: "preparing" },
+          agentStartPending: { controller, phase: "preparing", startedAt },
           agentWorkspaceDraft: openingDraft,
           aiError: undefined,
           ...clearPendingAiActionState(),
@@ -4863,7 +4876,7 @@ export const useVdtStudioStore = create<VdtStudioState>()(
             }
           );
           if (!ownsStart()) return;
-          set({ agentStartPending: { controller, phase: "starting" } });
+          set({ agentStartPending: { controller, phase: "starting", startedAt } });
           const client = createAgentClient();
           const response = await submitAgentStart(client, startRequest, agentStartScope(state), controller.signal);
           if (!ownsStart()) {
@@ -5416,7 +5429,10 @@ export const useVdtStudioStore = create<VdtStudioState>()(
           removedCliAgentIds,
           ui,
           generateActivity,
-          agentChatHistory: withoutSavedCopyHistoryProgress(persisted?.agentChatHistory ?? []),
+          agentChatHistory: withoutSavedCopyHistoryProgress(persisted?.agentChatHistory ?? []).map(entry => {
+            const activity = restoreAgentTiming(entry.activity);
+            return { ...entry, startedAt: activity.startedAt, activity };
+          }),
           activeAgentRunId,
           agentRun,
           agentEvents: persisted?.agentEvents ?? [],

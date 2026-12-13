@@ -15,7 +15,7 @@ import { taskExecutionAssertion } from "./task-execution-expectation";
 import { SMART_KPI_FAILURE_REASONS } from "./smart-kpi-errors";
 import type { PublicAgentExecutionBindingSummary } from "./agent-client";
 import { prepareAppleNativeAgentBinding } from "./apple-native-client";
-import { APPLE_SMART_FOREGROUND_TIMEOUT_MS, SMART_METADATA_RESPONSE_GRACE_MS, SMART_RUNNER_METADATA_TIMEOUT_MS, SMART_WEB_METADATA_TIMEOUT_MS, SMART_WEB_ROUTE_GRACE_MS } from "./smart-kpi-metadata";
+import { APPLE_SMART_FOREGROUND_TIMEOUT_MS, OLLAMA_SMART_FOREGROUND_TIMEOUT_MS, SMART_METADATA_RESPONSE_GRACE_MS, SMART_RUNNER_METADATA_TIMEOUT_MS, SMART_WEB_METADATA_TIMEOUT_MS, SMART_WEB_ROUTE_GRACE_MS } from "./smart-kpi-metadata";
 
 const error = (code: string) => Object.assign(new Error(code === "CLEANUP_UNCONFIRMED" ? "Preparation transport cleanup is unconfirmed."
   : code === "STALE_SKILL" ? "The selected modelling skill changed. Refresh Suggested KPI to use the current Context selection."
@@ -30,6 +30,7 @@ export interface SmartKpiClientOptions {
 }
 export interface SmartKpiPreparedSelection {
   execution: KpiSuggestionExecutionIdentity;
+  ollamaForegroundMs?: number;
   modelResolution: "exact" | "host_default_alias";
   prepare: SmartKpiSchedulerOptions["prepare"];
   /** Action-time settings/host admission check; never a model request. */
@@ -45,9 +46,11 @@ export async function createSmartKpiPreparedSelection(settings: ExecutionSetting
   const local = resolved.providerId === "local_runner", backendId = local ? String(config.backendId ?? "") : resolved.providerId;
   const cli = backendId.endsWith("_subscription"), mode = options.appMode ?? resolveVdtAppMode();
   if (resolved.providerId === "mock" || resolved.providerId === "apple_foundation_models" || local && !cli && !["ollama", "lm_studio", "vllm"].includes(backendId)) throw error("SUGGESTIONS_UNAVAILABLE");
-  const requestedTimeout = (settings.timeoutSec ?? (cli ? 30 : 15)) * 1000;
+  const ownedOllama = local && backendId === "ollama" && !options.pairingToken && (mode === "desktop" || mode === "development_web");
+  const requestedTimeout = (settings.timeoutSec ?? (ownedOllama ? OLLAMA_SMART_FOREGROUND_TIMEOUT_MS / 1000 : cli ? 30 : 15)) * 1000;
   if (!Number.isSafeInteger(requestedTimeout) || requestedTimeout <= 0) throw error("INVALID_TIMEOUT");
   const timeoutMs = Math.min(requestedTimeout, cli ? 30_000 : 15_000);
+  const ollamaForegroundMs = Math.min(requestedTimeout, OLLAMA_SMART_FOREGROUND_TIMEOUT_MS);
   config.timeoutMs = timeoutMs;
   let identity: KpiSuggestionExecutionIdentity, resolution: SmartKpiPreparedSelection["modelResolution"] = "exact", revalidateCredential = async () => {};
   if (local) {
@@ -113,20 +116,23 @@ export async function createSmartKpiPreparedSelection(settings: ExecutionSetting
   }
   const execution = Object.freeze(identity), key = kpiCanonicalJson(execution);
   const readmitOptions = { ...options }; delete readmitOptions.cliBinding; delete readmitOptions.signal;
-  return { execution, modelResolution: resolution, revalidate: async current => {
+  return { execution, ...(ownedOllama ? { ollamaForegroundMs } : {}), modelResolution: resolution, revalidate: async current => {
     try { return kpiCanonicalJson((await createSmartKpiPreparedSelection(current, readmitOptions)).execution) === key; }
     catch { return false; }
-  }, prepare: async ({ context, execution: expected, signal }) => {
+  }, prepare: async ({ context, execution: expected, signal, foreground }) => {
     if (kpiCanonicalJson(expected) !== key) throw error("STALE_EXECUTION");
     signal.throwIfAborted(); await revalidateCredential(); signal.throwIfAborted(); const input = buildKpiSuggestionTaskInput(context);
+    const explicit = ownedOllama && foreground === true;
+    const budget = explicit ? ollamaForegroundMs : timeoutMs;
+    const providerConfig = { ...config, timeoutMs: budget };
     let output: unknown;
     if (local && mode === "desktop") {
       // IPC complete remains pending until the same sidecar execution returns;
       // cancellation cannot release the slot on the ai_cancel write alone.
       const client = options.executionClient ?? createAiExecutionClient("desktop", fetcher);
-      const result = await client.complete({ taskType: "suggest_incoming_kpis", input, providerId: "local_runner", providerConfig: config }, { signal });
+      const result = await client.complete({ taskType: "suggest_incoming_kpis", input, providerId: "local_runner", providerConfig }, { signal, ...(explicit ? { smartForeground: true } : {}) });
       if (result.kind !== "suggestions") throw error("INVALID_RESPONSE"); output = result.result;
-    } else output = await prepareSmartThroughHttp(fetcher, { input, providerId: resolved.providerId, providerConfig: config, timeoutMs }, signal,
+    } else output = await prepareSmartThroughHttp(fetcher, { input, providerId: resolved.providerId, providerConfig, timeoutMs: budget, ...(explicit ? { foreground: true } : {}) }, signal,
       mode === "development_web" && cli && !options.pairingToken ? SMART_WEB_ROUTE_GRACE_MS : 0);
     signal.throwIfAborted(); const validated = validateKpiSuggestionModelOutput(output);
     if (validated.status === "empty") return { status: "empty", reason: validated.rationale, limitations: validated.limitations };

@@ -17,12 +17,13 @@ interface VoiceInputStatusProps {
   audio: MicrophoneLevels;
   recognizing: boolean;
   openAi?: boolean;
+  reviewDraft?: boolean;
   onStop: () => void;
   onCancel: () => void;
   onDismiss: () => void;
 }
 
-export function VoiceInputStatus({ state, error, audio, recognizing, openAi, onStop, onCancel, onDismiss }: VoiceInputStatusProps) {
+export function VoiceInputStatus({ state, error, audio, recognizing, openAi, reviewDraft, onStop, onCancel, onDismiss }: VoiceInputStatusProps) {
   const [processingMs, setProcessingMs] = useState(0);
   useEffect(() => {
     setProcessingMs(0);
@@ -32,7 +33,9 @@ export function VoiceInputStatus({ state, error, audio, recognizing, openAi, onS
     return () => clearInterval(timer);
   }, [state]);
 
-  if (state === "idle" && !error) return null;
+  if (state === "idle" && !error) return reviewDraft
+    ? <p className="px-2 text-xs leading-5 text-muted" role="status">Check numbers, units and words like “not” before sending.</p>
+    : null;
   if (error) {
     return <div className={styles.voiceError} data-testid="voice-input-status">
       <CircleAlert size={16} aria-hidden="true" />

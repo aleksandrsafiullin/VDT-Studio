@@ -3,7 +3,7 @@ import type { VdtDatabase } from "@vdt-studio/storage";
 import { AgentRunStore, type MutationPreviewCheck, type VdtAgentStartRequest } from "@vdt-studio/vdt-agent-runtime";
 import { productionVolumeProject } from "@vdt-studio/vdt-core";
 import { bindStartConversation } from "./conversation-context";
-import { matchesLiteralPreview, reviewIdentity, reviewPacket, SemanticReviewer } from "./semantic-review";
+import { matchesLiteralPreview, reviewIdentity, reviewPacket, ReviewLinkUnavailable, SemanticReviewer } from "./semantic-review";
 
 const pass = { verdict: "pass", issue: "" };
 const revise = { verdict: "revise", issue: "Remove the extra formula change." };
@@ -12,6 +12,13 @@ const check = (call: ConstructorParameters<typeof SemanticReviewer>[0], timeoutM
 const signal = new AbortController().signal;
 
 describe("read-only semantic review", () => {
+  it("explains denied Codex link creation without exposing the profile or approving the change", async () => {
+    const reviewer = check(async () => { throw new ReviewLinkUnavailable("private-profile"); });
+    const result = await reviewer.review("k", "{}", signal);
+    expect(result).toMatchObject({ verdict: "unavailable", issue: expect.stringContaining("private links") });
+    expect(result.issue).not.toContain("private-profile");
+    expect(reviewer.allows("k")).toBe(false);
+  });
   it.each([
     ["external_cli_agent", "claude_session_canary", "Go ahead with the second one."],
     ["model_agent", "local_model_ollama_test", "Примени второй вариант."]

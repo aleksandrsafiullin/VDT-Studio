@@ -31,7 +31,7 @@ import {
 import { defaultProgressiveBuildPolicy, proposeAndMaybeApplyMutation } from "../mutation-pipeline";
 import { requiresDerivedRootForRun, unboundQuotedFormulaFacts } from "../model-acceptance-contract";
 import { constructionFinishEvidence, constructionSourceFacts, isRunCreatedInputLeaf, matchesQuotedSourceUnit, sourceBindingIssue } from "../construction-source-facts";
-import { normalizeQuotedInputUnit } from "../value-provenance-contract";
+import { literalUserNumberSpans, normalizeQuotedInputUnit } from "../value-provenance-contract";
 import { AgentToolError, isAgentToolError, type AgentTool, type AgentToolContext, type ToolRegistry } from "../tool-registry";
 import type { VdtAgentRunState } from "../types";
 import { summarizeCalculation, summarizeValidation } from "../summaries";
@@ -714,6 +714,74 @@ function appliedSelectedBaselineReplay(
   return prior.id;
 }
 
+// A matching answer can authorize a write without proving the supplied note.
+// Only classify evidence when the quote identifies one complete number in
+// this run's user text. The initial instruction can mirror the brief.
+function uniqueUserQuote(state: VdtAgentRunState, note: string, value: number): string | undefined {
+  if (literalUserNumberSpans(note).length !== 1) return;
+  const { prompt, businessContext } = state.request.input;
+  const sources = new Set([prompt?.trim(), businessContext?.trim()]);
+  for (const message of state.chatMessages) {
+    if (message.runId !== state.runId || message.role !== "user") continue;
+    if (message.kind === "instruction" || (message.kind === "answer" && !message.answers?.length)) {
+      sources.add(message.text?.trim());
+    } else if (message.kind === "answer") {
+      // A rendered answer may repeat the assistant's question and options.
+      for (const answer of message.answers ?? []) {
+        sources.add(answer.freeText?.trim());
+        for (const field of Object.values(answer.fields ?? {})) if (typeof field === "string") sources.add(field.trim());
+      }
+    }
+  }
+  const quoted = [...note.matchAll(/["«“]([^"»”\n]+)["»”]/g)];
+  const excerpt = quoted.length === 1 && ![...sources].some(text => text?.includes(note))
+    ? quoted[0]![1]! : note;
+  let found = false;
+  for (const text of sources) {
+    if (!text) continue;
+    const start = text.indexOf(excerpt);
+    if (start < 0) continue;
+    if (found || start !== text.lastIndexOf(excerpt)) return;
+    const end = start + excerpt.length;
+    const spans = literalUserNumberSpans(text).filter(span => span.start < end && span.end > start);
+    const span = spans[0];
+    if (spans.length !== 1 || !span || span.start < start || span.end > end || span.value !== value) return;
+    found = true;
+  }
+  return found ? excerpt : undefined;
+}
+
+function canonicalizeQuotedInput(
+  context: AgentToolContext, project: VdtProject, node: VdtNode, patch: VdtNodePatch,
+  sourceFacts: ReturnType<typeof constructionSourceFacts> | undefined
+): void {
+  const source = patch.valueSource;
+  const value = patch.baselineValue ?? patch.value;
+  if (patch.valueStatus !== "user_provided_value" || !source?.note || source.sourceTier === "user_input"
+    || value === undefined || (patch.value !== undefined && patch.value !== value)
+    || node.dataMapping || node.goalSeek || node.formula?.trim() || patch.formula?.trim()
+    || (node.type !== "input" && node.type !== "external_factor") || (patch.type && patch.type !== node.type)
+    || patch.status === "assumption" || patch.status === "rejected"
+    || (node.valueStatus && node.valueStatus !== "unknown" && node.valueStatus !== "user_provided_value")) return;
+  for (const evidence of [source, node.valueSource]) {
+    if (evidence && (evidence.catalogRef !== undefined || evidence.acceptedByUserInDialog === false || evidence.range
+      || !["", "user_input", "user_message", "user_provided", "user_provided_value"].includes(normalizeEnumText(evidence.sourceTier) ?? ""))) return;
+  }
+  const state = context.store.getState(context.runId);
+  const answer = Object.hasOwn(state.answers, node.id) ? state.answers[node.id] : undefined;
+  if (answer !== undefined && answer !== value && answer !== String(value)) return;
+  const quote = uniqueUserQuote(state, source.note.trim(), value);
+  if (!quote || !quoteGroundsValue(context, { value, quote: source.note })) return;
+  const facts = sourceFacts ?? constructionSourceFacts(project, state);
+  const { fact, ambiguous } = facts.resolve(value, quote);
+  if (sourceBindingIssue(facts.bindings, { ...fact, nodeId: node.id }, patch.unit ?? node.unit, ambiguous)) return;
+  // Construction bindings only include inputs added during this run.
+  if (project.graph.nodes.some(other => other.id !== node.id && other.valueStatus === "user_provided_value"
+    && (other.baselineValue ?? other.value) === value && other.valueSource?.note
+    && facts.resolve(value, other.valueSource.note).fact.quote === fact.quote)) return;
+  patch.valueSource = { ...source, sourceTier: "user_input" };
+}
+
 const updateNodeTool: AgentTool = {
   name: "vdt.update_node",
   description: "Update allowed fields on an existing node. Use patch.clearInputValue=true to remove its input value and provenance.",
@@ -776,6 +844,9 @@ const updateNodeTool: AgentTool = {
     } else {
       const value = requested.baselineValue ?? requested.value;
       const singleValue = requested.baselineValue === undefined || requested.value === undefined || requested.value === requested.baselineValue;
+      if (!singleValue && requested.valueStatus === "user_provided_value") {
+        throw new AgentToolError("CONFLICTING_INPUT_VALUE_EDIT", "A user-supplied measurement needs one value. Supply matching value and baselineValue or send only one.");
+      }
       if (value !== undefined && singleValue && !node.goalSeek && !node.formula?.trim() && !requested.formula?.trim()
         && node.type !== "calculated" && requested.type !== "calculated") {
         const valuePatch = inputValuePatch(context, project, { nodeId: node.id, value, evidence: requested.valueSource });
@@ -823,15 +894,7 @@ const updateNodeTool: AgentTool = {
         if (correction) patch.unit = correction.unit;
       }
     }
-    // Some CLI replies label a quoted user input "user_provided". Align
-    // only verified measurements with the tier written by the batch tools.
-    const source = patch.valueSource;
-    if (patch.valueStatus === "user_provided_value" && source?.sourceTier === "user_provided"
-      && !node.dataMapping && !source.catalogRef && source.acceptedByUserInDialog !== false
-      && (patch.value === undefined || patch.baselineValue === undefined || patch.value === patch.baselineValue)
-      && quoteGroundsValue(context, { value: patch.baselineValue ?? patch.value, quote: source.note })) {
-      patch.valueSource = { ...source, sourceTier: "user_input" };
-    }
+    canonicalizeQuotedInput(context, project, node, patch, sourceFacts);
     const revision = builder.getRevision();
     const appliedProposalId = appliedSelectedBaselineReplay(context, project, node, requested, patch, revision);
     if (appliedProposalId) {

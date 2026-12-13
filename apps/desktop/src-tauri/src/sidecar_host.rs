@@ -379,7 +379,7 @@ struct SidecarProcess {
 
 impl SidecarProcess {
     fn start(resource_dir: Option<PathBuf>, bundled: Option<&BundledRuntime>) -> Result<Self, RuntimeError> {
-        let binary = sidecar_binary_path(resource_dir.as_deref())?;
+        let binary = sidecar_binary_path(resource_dir.as_deref(), bundled.is_some())?;
         verify_sidecar_integrity(&binary)?;
         #[cfg(not(windows))]
         let mut command = Command::new(&binary);
@@ -389,7 +389,24 @@ impl SidecarProcess {
                 .map_err(|error| RuntimeError::new("SIDECAR_START_FAILED", error.to_string()))?,
             None => Command::new(&binary),
         };
+        // Never inherit a worker selection from the launcher. The package
+        // embeds the digest of the final, signed native executable at build time.
+        command.env_remove("VDT_WHISPER_WORKER_PATH")
+            .env_remove("VDT_WHISPER_WORKER_SHA256");
         if let Some(bundled) = bundled {
+            // Finder can start the application in /. Discovery excludes
+            // executables beneath the current workspace. Use our own resource
+            // folder so CLI discovery agrees with the packaged web host.
+            command.current_dir(binary.parent().ok_or_else(|| {
+                RuntimeError::new("SIDECAR_NOT_FOUND", "Missing sidecar resource directory.")
+            })?);
+            if let (Some(digest), Some(parent)) =
+                (option_env!("VDT_BUNDLED_WHISPER_SHA256"), bundled.node.parent())
+            {
+                let name = if cfg!(windows) { "vdt-whisper-worker.exe" } else { "vdt-whisper-worker" };
+                command.env("VDT_WHISPER_WORKER_PATH", parent.join(name))
+                    .env("VDT_WHISPER_WORKER_SHA256", digest);
+            }
             command
                 .env("VDT_NODE", &bundled.node)
                 .env("VDT_DATA_DIR", &bundled.data_dir)
@@ -755,8 +772,8 @@ fn is_windows_launcher(binary: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn sidecar_binary_path(resource_dir: Option<&Path>) -> Result<PathBuf, RuntimeError> {
-    if let Ok(value) = env::var(DEV_SIDECAR_PATH_ENV) {
+fn sidecar_binary_path(resource_dir: Option<&Path>, bundled: bool) -> Result<PathBuf, RuntimeError> {
+    if let Some(value) = env::var_os(DEV_SIDECAR_PATH_ENV).filter(|_| !bundled) {
         let path = PathBuf::from(value);
         if path.is_absolute() && path.is_file() {
             return Ok(path);

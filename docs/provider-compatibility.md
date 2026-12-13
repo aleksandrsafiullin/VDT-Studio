@@ -3,15 +3,24 @@
 ## Scope of the December source checks
 
 The editor can request a separate review from a pinned structured provider,
-the Apple preview or a development Claude Code or Codex binding. A CLI
+the Apple preview or an admitted Claude Code or Codex binding. A CLI
 without this capability needs human approval. The additional call can
 consume quota. Live construction results cover the specific connections and
 tasks in the [report](implementation/AI_FIRST_DELIVERY_2026-12-13.md). They
-do not change provider certification or enable a packaged CLI.
+do not change provider certification.
 
 ## Current desktop alpha qualification
 
-No real AI configuration is yet qualified for the current Mac or Windows
+The [alpha.3 connection evidence](implementation/AI_FIRST_P1_2026-12-13.md)
+is for installed `76a43b3` components. Claude Code and Codex starter
+completions on macOS, Ollama edits on macOS and Ollama's connection
+probe on hosted Windows x64 passed. This does not certify either desktop
+chat matrix. That build had no packaged Codex or Claude Supervisor session.
+The [new desktop path](implementation/DESKTOP_CHAT_AND_VOICE_2026-12-13.md)
+registers signed-in models only under the verified desktop bootstrap.
+The registered certification levels are unchanged.
+
+No real AI configuration was qualified for the earlier Mac or Windows
 installed alpha.2 candidate. Statuses and `liveVerified` in the certification
 manifest describe only their named evidence, including historical host runs;
 they do not establish native per-platform acceptance. The deterministic mock
@@ -59,10 +68,10 @@ active saved direct run can authorize a fixed sample, one-shot
 dictation with local output, or readback of the current verified
 question or pending approval with local recognition. The API organization
 associated with the key governs usage, permissions and billing. Eligible
-ChatGPT Pro users can claim API credits from ChatGPT Billing and link one
+ChatGPT Pro and Business owners can claim API credits and link one
 organization. VDT's Codex CLI option separately checks an experimental
 installed protocol. Account-specific Codex speech access and live API
-voice remain unqualified. [Voice Input setup](VOICE_INPUT.md#set-up-openai-voice-with-eligible-chatgpt-pro-api-credits)
+voice remain unqualified. [Voice Input setup](VOICE_INPUT.md#openai-voice-and-api-credits)
 
 ## Original GPT-5 effort discovery (2026-11-11)
 

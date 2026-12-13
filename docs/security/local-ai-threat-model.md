@@ -2,6 +2,12 @@
 
 ## Review and release-check boundaries
 
+The [Windows diagnostic](implementation/OPEN_ALPHA_W8_2026-11-13.md#manual-connection-check-on-an-installed-validation-build)
+uses a fixed validation archive and a verified, loopback-only model
+server under a disposable runner profile. It skips installed subscription
+probes to avoid invoking signed-in accounts. No project or credentials
+are needed. The outcome cannot qualify trust in the installer publisher.
+
 Review evidence can contain the current user request, business context,
 corrections and project facts. Send it only through the selected connection.
 The separate request has no Gateway, approval or search authority. Treat
@@ -21,7 +27,19 @@ It sends no project, chat, local credentials or installation ID. The host
 uses a fixed repository, bounds pages, bytes and time, and refuses redirects.
 The app offers a release link and does not run an installer.
 
-## Warm CLI processes on trusted development hosts
+## Warm CLI processes on desktop and trusted development hosts
+
+A production host must have the protected launcher marker, supported OS,
+architecture and desktop storage authority. Ambient API keys and alternate
+login homes are excluded from subscription discovery. Revalidate the login
+and pinned launcher before use. A catalog timeout must never turn into a
+paid completion. Headless development flags cannot open the production path.
+
+The native host strips inherited speech worker path and digest overrides.
+Its private sidecar checks the compiled digest against the bundled worker
+and verifies the selected model. No worker choice, backend path or command
+arguments come from a chat prompt. Stop or disconnect releases the process.
+Synthetic installer test executables live only in the test profile.
 
 The same-origin selection endpoint accepts an existing Claude or Codex
 binding ID or null. It cannot set credentials, arguments, model strings,

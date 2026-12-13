@@ -33,6 +33,16 @@ export function SmartKpiUndoNotice({ controller }: { controller: SmartKpiControl
   const [dismissed, setDismissed] = useState(false);
   const mutation = controller.mutation;
   useEffect(() => { setDismissed(false); }, [controller.ownerKey, mutation.canUndo]);
+  if (!controller.active && controller.undoRecovery) {
+    const pending = controller.undoRecovery === "reconciling";
+    return <div role="status" aria-live="polite" data-testid="smart-kpi-undo-recovery"
+      className="absolute bottom-4 right-4 z-40 flex max-w-[calc(100%-2rem)] flex-wrap items-center gap-2 rounded-xl border border-line bg-white px-3 py-2 text-xs text-ink shadow-sm">
+      <span className="max-w-60">{pending ? "Undo is unconfirmed. Reconcile before editing."
+        : "Undo needs review. Your draft is still open. Check Versions before editing."}</span>
+      {pending ? <Button type="button" size="sm" data-testid="smart-kpi-reconcile" disabled={controller.replaying}
+        onClick={() => { void controller.reconcile(); }}>{controller.replaying ? "Reconciling…" : "Reconcile undo"}</Button> : null}
+    </div>;
+  }
   const working = mutation.status === "undoing";
   if (controller.active || dismissed || !mutation.canUndo && !working) return null;
   return <div role="status" aria-live="polite" data-testid="smart-kpi-undo-notice"
@@ -194,10 +204,13 @@ export function SmartKpiPanel({ controller, viewportRevision }: { controller: Sm
   const preparing = canvasPreview && !sourceProposal && !entry?.dirty && (state.status === "preparing" || controller.admission.status === "preparing" || controller.contextPending);
   const showDefinition = !applied && !preparationMismatch && (!canvasPreview || !!sourceProposal || !!entry?.dirty);
   const execution = controller.admission.selection?.execution;
+  const localBudget = controller.admission.selection?.ollamaForegroundMs;
+  const localPreparing = state.status === "preparing" && localBudget !== undefined;
   const prepareNotice = !execution ? "Prepare suggestions for this KPI."
     : execution.backendId === "apple_foundation_models" ? "Prepare uses Apple on-device for this KPI."
     : `Prepare sends the KPI context and modelling skill to ${execution.modelId} via ${execution.mode === "api" ? "the configured API. Usage charges may apply." : execution.mode === "cli" ? "the selected CLI. Usage limits may apply." : "the local model connection."}`;
-  const statusReason = preparationMismatch ? "A decomposition needs at least two component KPIs. Refresh suggestions."
+  const statusReason = localPreparing ? `Preparing suggestions with Ollama. This can take up to ${Math.ceil(localBudget / 1000)} seconds. No KPIs have been added.`
+    : preparationMismatch ? "A decomposition needs at least two component KPIs. Refresh suggestions."
     : controller.contextError ?? ("reason" in state ? state.reason : state.status === "preparing" || controller.admission.status === "preparing" ? "Preparing suggestions…" :
       state.status === "idle" ? prepareNotice : "");
   const actionFeedback = controller.feedback ?? (controller.mutation?.targetNodeId === active.targetNodeId
@@ -287,7 +300,7 @@ export function SmartKpiPanel({ controller, viewportRevision }: { controller: Sm
         {preparing ? <div aria-busy="true" aria-label="Preparing suggested KPIs" className={styles.cards}>
           {[0, 1].map(index => <div key={index} data-smart-kpi-card="loading" className={`${styles.card} ${styles.loading}`} aria-hidden="true"><span className={styles.skeleton} /><span className={styles.skeleton} /><span className={styles.skeleton} /></div>)}
         </div> : null}
-        {!applied && (!sourceProposal || preparationMismatch) && active.mode !== "manual" && statusReason ? <div className={preparing ? styles.note : styles.status}><SmartKpiPreparationNotice reason={controller.admission.status === "unavailable" ? controller.admission.reason ?? statusReason : statusReason}
+        {localPreparing || !applied && (!sourceProposal || preparationMismatch) && active.mode !== "manual" && statusReason ? <div className={preparing ? styles.note : styles.status}><SmartKpiPreparationNotice reason={controller.admission.status === "unavailable" ? controller.admission.reason ?? statusReason : statusReason}
           {...("limitations" in state && state.limitations ? { limitations: state.limitations } : {})} /></div> : null}
         {showDefinition && draft ? <div className={canvasPreview && editing ? styles.editor : undefined}><IncomingKpiFormulaField key={entry?.key} rawValue={draft.formula} references={references} disabled={working} expanded={editing} onExpandedChange={setEditing} compact={canvasPreview}
           {...(addReason ? { error: addReason } : {})} onChange={formula => edit({ formula })}>
@@ -351,12 +364,16 @@ export function SmartKpiPanel({ controller, viewportRevision }: { controller: Sm
             draft: { ...entry.input.draft, contextHash: controller.latestContext.contextHash, revision: entry.input.draft.revision + 1 } }));
           controller.refreshContext();
         }}>Refresh context</Button> : null}
-        {!applied && source?.kind !== "manual" && (snapshot.stale || snapshot.refreshAvailable || executionStale || preparationMismatch) ? <Button type="button" size="sm" disabled={working || controller.admission.status === "preparing"} onClick={controller.refresh} icon={<RefreshCw className="h-3 w-3" />}>Refresh</Button> : null}
+        {localPreparing ? <Button type="button" size="sm" onClick={controller.cancelPreparation}>Cancel preparation</Button> : null}
+        {!localPreparing && !applied && source?.kind !== "manual" && (snapshot.stale || snapshot.refreshAvailable || executionStale || preparationMismatch) ? <Button type="button" size="sm" disabled={working || controller.admission.status === "preparing"} onClick={controller.refresh} icon={<RefreshCw className="h-3 w-3" />}>Refresh</Button> : null}
         {!preparing && !sourceProposal && state.status !== "preparing" && controller.admission.status !== "preparing" ? <Button type="button" size="sm" disabled={working || state.status === "blocked" || controller.admission.status === "blocked"}
           onClick={controller.retry}>{state.status === "idle" || state.status === "unavailable" ? "Prepare" : "Retry"}</Button> : null}
+        {canvasPreview && state.status === "timeout" && !preparing && !showDefinition && !applied && !active.handoff && !active.returnFocus
+          ? <Button type="button" size="sm" disabled={working || !!controller.blockedReason}
+              onClick={() => controller.activateManual(active.targetNodeId, active.rail, active.trigger)}>Enter manually</Button> : null}
         {controller.mutation?.canUndo ? <Button type="button" size="sm" disabled={working} data-testid="smart-kpi-undo" onClick={() => runOwnedAction(() => { void controller.undo(); })}>Undo</Button> : null}
         {controller.mutation?.status === "reconciling" ? <Button type="button" size="sm" data-testid="smart-kpi-reconcile" disabled={controller.replaying}
-          onClick={() => runOwnedAction(() => { void controller.reconcile(); })}>{controller.replaying ? "Reconciling…" : "Reconcile save"}</Button> : null}
+          onClick={() => runOwnedAction(() => { void controller.reconcile(); })}>{controller.replaying ? "Reconciling…" : controller.undoRecovery === "reconciling" ? "Reconcile undo" : "Reconcile save"}</Button> : null}
       </div>
     </div>;
   return canvasPreview ? <SmartKpiCanvasPreview targetNodeId={active.targetNodeId} expanded={editing} reveal={active.reveal} revealKey={`${entry?.key ?? state.status}/${applied}`}>{content}</SmartKpiCanvasPreview> : createPortal(<>

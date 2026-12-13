@@ -1,5 +1,16 @@
 # Runtime Protocol
 
+## Local recognition process
+
+The browser continues to use private speech operations and opaque session
+IDs. The status reply can include a recommended model ID. A verified worker
+receives a sequence number and WAV length as two little-endian u32 values,
+then one 16 kHz mono PCM16 WAV. Its reply echoes both numbers, a u32 UTF-8
+length and the text. Sequence zero announces the backend before the first
+request. Only one frame is pending. Invalid lengths, sequence mismatches
+and late responses cannot update a new session. The process owns no network
+listener. [Lifecycle](../VOICE_INPUT.md#recognition-and-latency).
+
 ## Reading interrupted runs
 
 The web host accepts a same-origin `POST /api/agent/runs/recovery` with a
@@ -84,6 +95,13 @@ runs CLI discovery and cancellation off the WebKit event thread. It sends a
 cancel frame only while the request still owns the sidecar writer.
 
 ## Smart completion registration (partial product integration)
+
+The private handler passes its transport identity to the host parser.
+The existing `timeoutMs` on an Ollama suggestion can carry an explicit
+foreground budget of up to 60 seconds. Generic HTTP completion retains
+the 15-second cap. The dedicated web suggestions service accepts an
+optional boolean `foreground` and checks for a trusted, managed Ollama
+binding before allowing the larger budget. No new pipe fields are needed.
 
 The existing `complete` method now admits the registered
 `suggest_incoming_kpis` / `suggest-incoming-kpis-v1` compact input/output contract.

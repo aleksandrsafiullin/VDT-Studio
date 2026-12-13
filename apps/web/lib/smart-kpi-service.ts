@@ -4,7 +4,7 @@ import { getHarnessDefinition } from "@vdt-studio/model-bridge/node";
 import { AnthropicProvider, AzureOpenAiProvider, GeminiProvider, OpenAiCompatibleProvider, ProviderHttpError, runSuggestIncomingKpis, isModelReasoningValue, type ModelReasoningValue, type AiProvider } from "@vdt-studio/ai-harness";
 import { providerModelCapabilities, validatedReasoningConfig, type ProviderConnection } from "../app/api/agent/runs/provider-model-capabilities";
 import { KPI_SUGGESTION_LIMITS, validateKpiSuggestionTaskInput, smartAssert, smartRecord, smartString, type KpiSuggestionModelOutput } from "@vdt-studio/vdt-core";
-import { APPLE_SMART_FOREGROUND_TIMEOUT_MS } from "./smart-kpi-metadata";
+import { APPLE_SMART_FOREGROUND_TIMEOUT_MS, OLLAMA_SMART_FOREGROUND_TIMEOUT_MS } from "./smart-kpi-metadata";
 import { assertCurrentSmartKpiSkill } from "./smart-kpi-skill-host";
 import { resolveProviderTarget, type ProxyProvider } from "./provider-target-security";
 import { fetchPinnedProvider } from "./pinned-provider-fetch";
@@ -13,7 +13,7 @@ import { resolveTrustedStorageWriteMode } from "../app/api/vdt/storage-write-ada
 
 /** No defaults or env credentials. Config already comes from the selected UI
  * destination; only model/destination/protocol credentials are admitted. */
-export interface SmartKpiServiceRequest { input: unknown; providerId: string; providerConfig?: Record<string, unknown>; timeoutMs?: number; requestId?: string; expectedExecution?: unknown }
+export interface SmartKpiServiceRequest { input: unknown; providerId: string; providerConfig?: Record<string, unknown>; timeoutMs?: number; foreground?: boolean; requestId?: string; expectedExecution?: unknown }
 export type SmartKpiServiceDependencies = { provider?: (request: SmartKpiServiceRequest, signal: AbortSignal) => Promise<AiProvider> };
 
 type TrackedPreparation = { controller: AbortController; done: Promise<void>; workspaceId: string; executionKey: string; errorCode?: string; completedAt?: number; cleanupReconciled?: true };
@@ -131,12 +131,21 @@ export async function smartReasoningConfig(request: SmartKpiServiceRequest, valu
 }
 
 async function prepareResponse(raw: SmartKpiServiceRequest, caller: AbortSignal, requestUrl: string, deps: SmartKpiServiceDependencies = {}): Promise<KpiSuggestionModelOutput> {
-  smartRecord(raw, ["input", "providerId", "providerConfig", "timeoutMs", "requestId", "expectedExecution"], ["input", "providerId"]); smartString(raw.providerId, 160);
+  smartRecord(raw, ["input", "providerId", "providerConfig", "timeoutMs", "foreground", "requestId", "expectedExecution"], ["input", "providerId"]); smartString(raw.providerId, 160);
+  smartAssert(raw.foreground === undefined || typeof raw.foreground === "boolean", "INVALID_PROPOSAL", "Invalid Smart preparation mode.");
   const input = validateKpiSuggestionTaskInput(raw.input), cli = raw.providerId === "local_runner" && String(raw.providerConfig?.backendId).endsWith("_subscription");
-  const maxDuration = raw.providerId === APPLE_NATIVE_PROVIDER_ID ? APPLE_SMART_FOREGROUND_TIMEOUT_MS : cli ? 30_000 : 15_000;
-  const requested = raw.timeoutMs ?? raw.providerConfig?.timeoutMs ?? maxDuration;
-  smartAssert(typeof requested === "number" && Number.isSafeInteger(requested) && requested > 0, "INVALID_TIMEOUT", "Smart timeout must be a positive integer.");
-  const duration = Math.min(requested, maxDuration), controller = new AbortController(); let timedOut = false;
+  const defaultDuration = raw.providerId === APPLE_NATIVE_PROVIDER_ID ? APPLE_SMART_FOREGROUND_TIMEOUT_MS
+    : cli ? KPI_SUGGESTION_LIMITS.cliTimeoutMs : KPI_SUGGESTION_LIMITS.apiTimeoutMs;
+  const foregroundOllama = raw.foreground === true && raw.providerId === "local_runner" && raw.providerConfig?.backendId === "ollama"
+    && raw.providerConfig.pairingToken === undefined && resolveTrustedStorageWriteMode() !== null;
+  let requested: number | undefined;
+  for (const value of [raw.timeoutMs, raw.providerConfig?.timeoutMs]) {
+    if (value === undefined) continue;
+    smartAssert(typeof value === "number" && Number.isSafeInteger(value) && value > 0, "INVALID_TIMEOUT", "Smart timeout must be a positive integer.");
+    requested = Math.min(requested ?? value, value);
+  }
+  const duration = Math.min(requested ?? defaultDuration, foregroundOllama ? OLLAMA_SMART_FOREGROUND_TIMEOUT_MS : defaultDuration);
+  const controller = new AbortController(); let timedOut = false;
   const abort = () => controller.abort(); caller.addEventListener("abort", abort, { once: true }); if (caller.aborted) abort();
   const timer = setTimeout(() => { timedOut = true; controller.abort(); }, duration);
   try {

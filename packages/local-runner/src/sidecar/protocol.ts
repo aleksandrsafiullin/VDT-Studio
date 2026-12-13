@@ -153,21 +153,28 @@ export interface ParseSidecarFrameOptions {
 export class SidecarFrameDecoder {
   readonly #options: ParseSidecarFrameOptions;
   #buffer = "";
+  readonly #utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
   constructor(options: ParseSidecarFrameOptions = {}) {
     this.#options = options;
   }
 
   push(chunk: string | Uint8Array): SidecarMessage[] {
-    this.#buffer += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
-    const maxFrameBytes = this.#options.maxFrameBytes ?? DEFAULT_SIDECAR_MAX_FRAME_BYTES;
-    if (Buffer.byteLength(this.#buffer, "utf8") > maxFrameBytes) {
-      throw new SidecarProtocolError("FRAME_TOO_LARGE", "Sidecar frame exceeds the configured byte limit.");
+    try {
+      // A Cyrillic character can straddle two reads. Preserve its bytes while
+      // still rejecting invalid input before passing a transcript to chat.
+      this.#buffer += this.#utf8.decode(typeof chunk === "string" ? Buffer.from(chunk) : chunk, { stream: true });
+    } catch {
+      throw new SidecarProtocolError("INVALID_JSON", "Sidecar frame must contain valid UTF-8.");
     }
-
+    const maxFrameBytes = this.#options.maxFrameBytes ?? DEFAULT_SIDECAR_MAX_FRAME_BYTES;
     const messages: SidecarMessage[] = [];
     for (;;) {
       const newlineIndex = this.#buffer.indexOf("\n");
+      const current = newlineIndex < 0 ? this.#buffer : this.#buffer.slice(0, newlineIndex + 1);
+      if (Buffer.byteLength(current, "utf8") > maxFrameBytes) {
+        throw new SidecarProtocolError("FRAME_TOO_LARGE", "Sidecar frame exceeds the configured byte limit.");
+      }
       if (newlineIndex === -1) break;
       const frame = this.#buffer.slice(0, newlineIndex).replace(/\r$/, "");
       this.#buffer = this.#buffer.slice(newlineIndex + 1);

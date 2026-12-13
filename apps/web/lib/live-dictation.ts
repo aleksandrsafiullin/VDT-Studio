@@ -81,6 +81,7 @@ export class LiveDictationSession {
   #busy = false;
   #closed = false;
   #cancelled = false;
+  #unconfirmedPhrase = false;
   #controller = new AbortController();
   #done: (() => void) | undefined;
 
@@ -107,12 +108,14 @@ export class LiveDictationSession {
     if (final || this.#samples - this.#lastSnapshot >= SPEECH_SAMPLE_RATE * 1.6) this.snapshot(final);
   }
 
-  finish(): Promise<void> {
-    if (this.#cancelled) return Promise.resolve();
+  async finish(): Promise<void> {
+    if (this.#cancelled) return;
     this.#closed = true;
     if (this.#hasVoice) this.snapshot(true);
-    if (!this.#busy && !this.#queue.length) return Promise.resolve();
-    return new Promise((resolve) => { this.#done = resolve; });
+    if (!this.#cancelled && (this.#busy || this.#queue.length)) await new Promise<void>((resolve) => { this.#done = resolve; });
+    if (!this.#cancelled && this.#unconfirmedPhrase) {
+      throw new Error("Part of the recording could not be confirmed. Check the draft for missing words before sending.");
+    }
   }
 
   cancel(): void {
@@ -157,6 +160,9 @@ export class LiveDictationSession {
         const text = await this.recognize(fragment.audio, this.#controller.signal);
         if (this.#cancelled) return;
         if (text.trim()) this.#text.set(fragment.segment, text.trim());
+        // An empty final decode must retract this phrase's provisional words.
+        // Keep other phrases and the original selection intact.
+        else if (fragment.final && this.#text.delete(fragment.segment)) this.#unconfirmedPhrase = true;
         this.onText([...this.#text.entries()].sort(([a], [b]) => a - b).map(([, value]) => value).join(" "));
       }
     } catch (error) {

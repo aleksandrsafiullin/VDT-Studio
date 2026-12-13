@@ -19,7 +19,8 @@ async function fixture(platform: "darwin" | "win32" = "darwin", signed = true) {
   const installer = `VDT-Studio-${version}-${architecture}${platform === "darwin" ? ".dmg" : "-setup.exe"}`;
   const installerBytes = "installer fixture";
   const put = async (name: string, contents: string) => { await mkdir(path.dirname(name), { recursive: true }); await writeFile(name, contents); };
-  const metadata = { schemaVersion: 1, platform, architecture, version, sourceCommit, nodeVersion: "24.22.2", signed, qualification: "unverified", installer: { fileName: installer, sha256: sha(installerBytes) } };
+  const whisperWorkerSha256 = sha("whisper fixture");
+  const metadata = { schemaVersion: 1, platform, architecture, version, sourceCommit, nodeVersion: "24.22.2", signed, qualification: "unverified", whisperWorkerSha256, installer: { fileName: installer, sha256: sha(installerBytes) } };
   await put(path.join(root, installer), installerBytes);
   const metadataPath = path.join(root, platform === "darwin" ? "macos-package.json" : "windows-package.json");
   await put(metadataPath, JSON.stringify(metadata));
@@ -27,7 +28,10 @@ async function fixture(platform: "darwin" | "win32" = "darwin", signed = true) {
   await put(path.join(root, "SHA256SUMS"), `${sha(installerBytes)}  ${installer}\n`);
   await put(path.join(resources, "build-info.json"), JSON.stringify({ version, sourceCommit, dirty: false, buildTime: "2026-11-13T00:00:00.000Z", platform, architecture }));
   await put(path.join(application, platform === "darwin" ? "Contents/Helpers/node" : "runtime/node.exe"), "embedded runtime fixture");
-  await put(path.join(application, platform === "darwin" ? "Contents/MacOS/vdt-studio-desktop" : "vdt-studio-desktop.exe"), "application fixture");
+  const whisper = path.join(application, platform === "darwin" ? "Contents/Helpers/vdt-whisper-worker" : "runtime/vdt-whisper-worker.exe");
+  await put(whisper, "whisper fixture");
+  await put(path.join(resources, platform === "darwin" ? "whisper.cpp-LICENSE.txt" : "runtime/whisper.cpp-LICENSE.txt"), "upstream license");
+  await put(path.join(application, platform === "darwin" ? "Contents/MacOS/vdt-studio-desktop" : "vdt-studio-desktop.exe"), "application fixture " + whisperWorkerSha256);
   await put(path.join(resources, "packaged-web.cjs"), "const cursorIsolationResourceManifest = Object.freeze({});\n");
   if (platform === "win32") {
     await put(path.join(resources, "windows-runtime.cjs"), "windows host fixture");
@@ -67,10 +71,19 @@ async function fixture(platform: "darwin" | "win32" = "darwin", signed = true) {
     if (name === "codesign" && args.includes("--display")) return "Authority=Developer ID Application: Fixture\nTeamIdentifier=FIXTURE123";
     return "passed";
   });
-  return { root, resources, installer, metadata, metadataPath, workerPath, noticePath, command };
+  return { root, resources, installer, metadata, metadataPath, workerPath, noticePath, command, whisper };
 }
 
 describe("native alpha artifact verification", () => {
+  it.each(["darwin", "win32"] as const)("checks the %s speech executable against both metadata and the compiled host", async platform => {
+    const f = await fixture(platform);
+    const verify = () => verifyNativeAlphaArtifact(f.root, { sourceCommit, platform, command: f.command });
+    await writeFile(f.whisper, "changed");
+    expect(verify).toThrow(/Whisper worker/);
+    await writeFile(f.metadataPath, JSON.stringify({ ...f.metadata, whisperWorkerSha256: sha("changed") }));
+    expect(verify).toThrow(/host pin/);
+    expect(f.command).not.toHaveBeenCalled();
+  });
   it("rejects enabled image optimization before loading executable resources", async () => {
     const f = await fixture();
     await writeFile(path.join(f.resources, "web/apps/web/.next/required-server-files.json"), JSON.stringify({ config: { images: { unoptimized: false } } }));

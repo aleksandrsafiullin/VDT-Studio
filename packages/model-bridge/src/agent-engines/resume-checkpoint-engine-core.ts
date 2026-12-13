@@ -540,6 +540,7 @@ function buildInitialPrompt(
   start: AgentEngineStart,
   allowedToolNames: readonly string[]
 ): string {
+  const exampleBatch = { calls: [{ externalCallId: "unique-call-1", toolName: "skill.list", args: {} }] };
   return canonicalJson({
     protocolVersion: descriptor.turnProtocolVersion,
     constraints: {
@@ -548,9 +549,7 @@ function buildInitialPrompt(
       example: {
         protocolVersion: descriptor.turnProtocolVersion,
         assistantMessage: null,
-        action: { type: "action_batch", batch: { calls: [
-          { externalCallId: "unique-call-1", toolName: "skill.list", args: {} }
-        ] } }
+        action: { type: "action_batch", ...(descriptor.cliName === "claude" ? exampleBatch : { batch: exampleBatch }) }
       },
       fieldNames: "Use action.type, never actionType. Every call requires a unique externalCallId, toolName and args. The example shows the envelope only; select actual tools and arguments from the catalog. The JSON response IS the dispatch interface: the host executes its action_batch calls after your final response. These gateway tools are not native CLI tools. Discover retained file sources via data.list_sources in your JSON, not via native filesystem investigation or a request for another attachment.",
       actionTypes: SHARED_PROMPT_RULES.actionTypes,
@@ -578,10 +577,31 @@ function buildInitialPrompt(
   });
 }
 
-function buildResumePrompt(descriptor: ResumeCheckpointProviderDescriptor, delta: CheckpointDelta): string {
+function buildResumePrompt(descriptor: ResumeCheckpointProviderDescriptor, delta: CheckpointDelta, allowedTools: readonly string[]): string {
+  const completed = delta.type === "tool_results" && delta.results.length === 1 ? delta.results[0] : undefined;
+  const showPlan = descriptor.cliName === "claude" && completed?.toolName === "skill.select"
+    && (completed.status === "succeeded" || completed.status === "replayed")
+    && allowedTools.includes("vdt.set_decomposition_plan");
   return canonicalJson({
     protocolVersion: descriptor.turnProtocolVersion,
     constraints: SHARED_RESUME_CONSTRAINTS,
+    // Give the first deeply nested turn an already supported, shallower
+    // action.calls example. This supplies syntax only, never a Gateway call.
+    ...(showPlan ? {
+      planFormat: {
+        instruction: "Only if a plan is needed, use this JSON shape. Replace every example value with your own unique call ID, goal, actual root ID and complete node list. Each node is one object. Separate nodes with commas. Check the closing brackets. Wait for the plan result before adding drivers.",
+        example: {
+          protocolVersion: descriptor.turnProtocolVersion,
+          assistantMessage: null,
+          action: { type: "action_batch", calls: [{
+            externalCallId: "example_plan", toolName: "vdt.set_decomposition_plan",
+            args: { plan: { version: 1, goal: "Example goal", nodes: [
+              { nodeId: "example_factor", parentNodeId: "actual_root_id", kind: "input" }
+            ] } }
+          }] }
+        }
+      }
+    } : {}),
     delta
   });
 }
@@ -1029,7 +1049,7 @@ class ResumeCheckpointSession implements AgentRunSession {
           try {
             const prompt = this.#proposal
               ? canonicalJson({ originalTask: JSON.parse(this.#proposal.fullContext), delta, constraints: SHARED_RESUME_CONSTRAINTS })
-              : buildResumePrompt(d, delta);
+              : buildResumePrompt(d, delta, this.#allowedToolNames);
             this.#proposal = undefined;
             const result = await this.#transport.executeSegment({
               mode: "resume",

@@ -24,7 +24,7 @@ import {
   type VdtSchemaId
 } from "@vdt-studio/model-bridge";
 import type { BackendManifest, CompletionRequest } from "../cli/types";
-import { cursorLaunchTarget, isWindowsCursorPayload, detectSubscriptionCli, selectCodexExecutable, windowsCursorLaunchIssueMessage } from "@vdt-studio/model-bridge/local-runtime";
+import { cursorLaunchTarget, isWindowsCursorPayload, detectSubscriptionCli, selectCodexExecutable, selectWindowsClaudeExecutable, windowsCursorLaunchIssueMessage } from "@vdt-studio/model-bridge/local-runtime";
 import { executeChatStarters, executeSmartSuggestion, readLocalSmartReasoningCapabilities } from "./smart-suggestions";
 import { executeHarnessCompletion } from "./harness-completion";
 import { probeHarnessModels } from "@vdt-studio/model-bridge/local-runtime";
@@ -495,24 +495,53 @@ function isClosedStdinError(error: unknown): boolean {
   return code === "EPIPE" || code === "ERR_STREAM_DESTROYED";
 }
 
-function safeEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+function safeEnvironment(source: NodeJS.ProcessEnv, windowsSubscription = false): NodeJS.ProcessEnv {
   const result: Record<string, string> = {};
   for (const key of ALLOWED_ENV_KEYS) {
     const value = source[key];
     if (value !== undefined) result[key] = value;
   }
+  if (windowsSubscription) {
+    for (const key of ["USERPROFILE", "SystemRoot", "WINDIR"] as const) {
+      if (source[key]) result[key] = source[key];
+    }
+  }
   result.NO_COLOR = "1";
   return result as NodeJS.ProcessEnv;
 }
 
-async function defaultResolveExecutable(manifest: BackendManifest, env: NodeJS.ProcessEnv): Promise<string> {
+// Explorer does not normally set HOME. Match the packaged chat worker's
+// current Windows profile without inheriting secondary login directories,
+// endpoint overrides or API keys. An explicit host fixture stays isolated.
+export function subscriptionSource(backendId: string, options: ExecutorOptions): NodeJS.ProcessEnv {
+  if (process.platform !== "win32" || options.env !== undefined || options.resolveExecutable
+    || (backendId !== "codex_subscription" && backendId !== "claude_subscription")) {
+    return options.env ?? process.env;
+  }
+  const home = os.homedir();
+  if (!/^[a-z]:[\\/]/i.test(home)) {
+    throw Object.assign(new Error("A local Windows login profile is required."), { code: "AUTHENTICATION_REQUIRED" });
+  }
+  return { ...safeEnvironment(process.env, true), HOME: home, USERPROFILE: home };
+}
+
+async function resolveExecutorExecutable(manifest: BackendManifest, options: ExecutorOptions): Promise<string> {
+  const env = options.env ?? process.env;
+  if (options.resolveExecutable) return options.resolveExecutable(manifest, env);
   const cli = manifest.cli;
   if (!cli) throw Object.assign(new Error("Backend has no executable manifest."), { code: "INVALID_MANIFEST" });
   const pathValue = env.PATH ?? "";
   if (manifest.id === "codex_subscription") {
-    const selected = await selectCodexExecutable({ path: pathValue, env });
+    // Only an explicit host environment restricts discovery to PATH. The
+    // desktop default must also consider the same app locations as detection.
+    const selected = await selectCodexExecutable(options.env === undefined ? { env } : { path: pathValue, env });
     if (selected) return selected.executable;
     throw Object.assign(new Error("Codex CLI executable was not found on a safe absolute PATH entry."), { code: "BACKEND_NOT_INSTALLED" });
+  }
+  if (process.platform === "win32" && manifest.id === "claude_subscription") {
+    const selected = await selectWindowsClaudeExecutable(options.env === undefined ? {} : { path: pathValue });
+    if (selected) return selected.executable;
+    throw Object.assign(new Error("The native Claude Code executable was not found."), { code: "BACKEND_NOT_INSTALLED" });
   }
   if (process.platform === "win32" && manifest.id === "cursor_subscription") {
     const selection = await detectSubscriptionCli("cursor-agent", { path: pathValue, versionProbe: async () => ({ stdout: "", stderr: "" }) });
@@ -872,8 +901,8 @@ export async function executeCli(
   const claudeChatStarters = request.taskType === "suggest_chat_starters" && manifest.id === "claude_subscription";
   const ownsProcessGroup = readOnlyCompletion && process.platform !== "win32";
   const adapter = manifest.kind === "subscription_cli" ? getSubscriptionCliAdapter(manifest.id) : undefined;
-  const envSource = options.env ?? process.env;
-  const selected = await (options.resolveExecutable ?? defaultResolveExecutable)(manifest, envSource);
+  const envSource = subscriptionSource(manifest.id, options);
+  const selected = await resolveExecutorExecutable(manifest, options);
   const bundledCursor = manifest.id === "cursor_subscription" && isWindowsCursorPayload(selected);
   const executable = bundledCursor ? selected : await normalizeResolvedExecutable(selected);
   const payload = JSON.stringify({
@@ -922,8 +951,10 @@ export async function executeCli(
     const promptText = await readFile(promptPath, "utf8");
 
     const staticArgs = manifest.cli?.args ?? [];
+    const windowsSubscription = process.platform === "win32" && (manifest.id === "claude_subscription" || manifest.id === "codex_subscription");
+    const childEnv = safeEnvironment(envSource, windowsSubscription);
     const directClaudeSubscriptionVerified = manifest.id === "claude_subscription" && request.modelReasoning === false
-      ? await verifyDirectClaudeSubscription(executable, cwd, safeEnvironment(envSource), signal) : false;
+      ? await verifyDirectClaudeSubscription(executable, cwd, childEnv, signal) : false;
     const dynamicArgs = adapter
       ? adapter.buildArgs({
           ...(request.model ? { model: request.model } : {}),
@@ -951,7 +982,6 @@ export async function executeCli(
       allowScopedTrust: manifest.safety.trustEphemeralWorkspace === true
     });
 
-    const childEnv = safeEnvironment(envSource);
     if (manifest.id === "cursor_subscription") childEnv.NODE_COMPILE_CACHE = path.join(cwd, "node-compile-cache");
     if (bundledCursor) {
       for (const key of ["LOCALAPPDATA", "APPDATA", "USERPROFILE", "SystemRoot"] as const) {
@@ -973,24 +1003,22 @@ export async function executeCli(
       spawnArgs = [scriptPath, ...spawnArgs];
     }
 
-    let finalArgs = spawnArgs;
-
     if (manifest.id === "codex_subscription") {
       const codexHome = await prepareEphemeralCodexHome(cwd, envSource);
       if (codexHome) childEnv.CODEX_HOME = codexHome;
+      if (windowsSubscription) childEnv.HOME = childEnv.USERPROFILE = cwd;
     }
     if (signal.aborted) throw abortError();
     const child = (options.spawn ?? ((spawnCommand, args, spawnOptions) =>
       nodeSpawn(spawnCommand, [...args], spawnOptions) as ChildProcessWithoutNullStreams))(
       command,
-      finalArgs,
+      spawnArgs,
       { cwd, env: cursorTarget?.env ?? childEnv, shell: false, windowsHide: true, ...(readOnlyCompletion ? { detached: ownsProcessGroup } : {}), stdio: ["pipe", "pipe", "pipe"] }
     );
     processStarted = true;
 
     let stdout = "";
     let stderr = "";
-    let timeout: NodeJS.Timeout | undefined;
     let forceKill: NodeJS.Timeout | undefined;
     let cancelled = false;
     let outputLimitExceeded = false;
@@ -1020,7 +1048,7 @@ export async function executeCli(
     };
     signal.addEventListener("abort", terminate, { once: true });
     const effectiveTimeout = Math.min(timeoutMs, EXECUTION_LIMITS.timeoutMs);
-    timeout = setTimeout(terminate, effectiveTimeout);
+    const timeout = setTimeout(terminate, effectiveTimeout);
     timeout.unref?.();
 
     type CompletionEvent =
@@ -1713,8 +1741,7 @@ export async function listBackendModels(
   const adapter = getSubscriptionCliAdapter(manifest.id);
   if (!adapter?.listModels) return [];
 
-  const envSource = options.env ?? process.env;
-  const selected = await (options.resolveExecutable ?? defaultResolveExecutable)(manifest, envSource);
+  const selected = await resolveExecutorExecutable(manifest, options);
   const bundledCursor = manifest.id === "cursor_subscription" && isWindowsCursorPayload(selected);
   const executable = bundledCursor ? selected : await normalizeResolvedExecutable(selected);
 

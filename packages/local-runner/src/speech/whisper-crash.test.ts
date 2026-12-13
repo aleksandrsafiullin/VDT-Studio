@@ -67,7 +67,7 @@ process.stdin.on("end", () => {
         process.exitCode = 5;
       }
     `;
-    const error = "Local recognition failed. Try the Tiny model or restart dictation.";
+    const error = "Local recognition failed. Choose a smaller model or restart dictation.";
     for (const [mode, expectedCode, expectedSignal, expectedOutput] of [
       ["transcript", 0, null, "Проверка"],
       ["silence", 0, null, ""],

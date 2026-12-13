@@ -11,11 +11,23 @@ can propose up to three explicit baseline values in one model call. VDT
 checks each value and commits the group in one revision. Speed depends on
 the model, its readiness and the machine.
 
-On a trusted development host, selecting a connected Codex or Claude Code
-chat model starts the CLI in the background. Simple edits can use the same
-one-proposal workflow. Each run has separate conversation state. These
-[experimental CLI bindings](docs/LOCAL_RUNNER.md#preparing-a-chat-cli)
-remain unavailable in production packages.
+For a proposed breakdown, choose **Prepare** on an input. You can cancel
+while the model works, review units and totals, then add or decline the
+proposal. A manual request to a managed local Ollama model can take up to
+60 seconds, subject to a lower configured limit. In Excel, use the KPI
+label in Guide to locate a Source input after sorting. See the
+[P1 checks and remaining limitations](docs/implementation/AI_FIRST_P1_2026-12-13.md).
+
+In updated desktop builds, sign in to Claude Code or Codex, select the CLI
+and model, then wait for **Chat ready**. A successful connection test alone
+does not establish chat access. A supported selection can prepare an idle
+process. Each run gets separate conversation state. See [desktop checks](docs/implementation/DESKTOP_CHAT_AND_VOICE_2026-12-13.md)
+for the builds tested and outstanding release checks.
+
+For offline dictation, choose **Fast**, **Balanced** or **High accuracy** in
+**Settings → Voice input**. Review the model and download size before enabling
+it. Check the draft, especially signs, numbers and units, before sending.
+[Whisper models and local processing](docs/VOICE_INPUT.md).
 [Scope and measurements](docs/implementation/AI_FIRST_REMEDIATION_2026-12-13.md)
 
 For new trees and open-ended changes, supported connections check the
@@ -300,7 +312,7 @@ VDT Studio is an AI-first, local-first workspace for building editable Value Dri
 - BYOK API providers, fixed local HTTP backends and reviewed subscription-CLI adapters.
 - Standalone paired local runner for development and a private-pipe desktop sidecar foundation.
 - Local whisper.cpp dictation into an editable chat draft, with incremental text, model selection and confirmed downloads in Settings → Voice input. See [Voice input](docs/VOICE_INPUT.md) for platform and verification limits.
-- Settings → Voice input includes setup guidance for eligible ChatGPT Pro API credits and the separate experimental Codex CLI protocol check. See [OpenAI voice setup](docs/VOICE_INPUT.md#set-up-openai-voice-with-eligible-chatgpt-pro-api-credits) for preview availability and billing.
+- Settings → Voice input includes setup guidance for eligible ChatGPT Pro and Business API credits and the separate experimental Codex CLI protocol check. See [OpenAI voice setup](docs/VOICE_INPUT.md#openai-voice-and-api-credits) for preview availability and billing.
 - Editable Excel (`.xlsx`) export directly from the VDT editor. **More exports** downloads the current tree as JSON or Markdown with the same serializers as the CLI.
 - Experimental raw-data discovery for CSV/TSV, XLS/XLSX, JSON/NDJSON and Parquet.
 

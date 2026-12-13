@@ -137,6 +137,14 @@ describe("ClaudeResumeCheckpointTransport", () => {
         "--disable-slash-commands", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
         "--setting-sources", "--settings", '{"disableAllHooks":true}'
       ]));
+      const instruction = request.args[request.args.indexOf("--append-system-prompt") + 1]!;
+      expect(instruction).toContain(VDT_CHECKPOINT_TURN_PROTOCOL_VERSION);
+      expect(instruction).toContain("assistantMessage to one JSON string");
+      expect(instruction).toContain("group several simple edits");
+      expect(instruction).toContain("list of records alone");
+      expect(instruction).toContain("vdt.set_decomposition_plan alone");
+      expect(instruction).not.toContain(request.stdin);
+      expect(request.args).not.toContain("--json-schema");
       if (model === "auto") expect(request.args).not.toContain("--model");
       else expect(request.args).toEqual(expect.arrayContaining(["--model", model]));
       if (reasoningEffort) expect(request.args).toEqual(expect.arrayContaining(["--effort", reasoningEffort]));
@@ -212,6 +220,67 @@ describe("ClaudeResumeCheckpointTransport", () => {
     ])("never resends a failed or ambiguous turn for %j", async options => {
       const { runner, execute } = await fixture(options);
       await expect(execute()).rejects.toThrow();
+      expect(runner.requests).toHaveLength(1);
+    });
+  });
+
+  describe("complete terminal checkpoint after skill selection", () => {
+    const sessionId = "claude-session-plan";
+    const valid = JSON.stringify(checkpointTurn());
+    const privateText = "private-synthetic-payload";
+
+    async function checkpoint(fields: string) {
+      const runner = new FakeRunner(({ cwd }) => ({
+        exitCode: 0, signal: null, stderr: "",
+        stdout: [
+          JSON.stringify({ type: "system", subtype: "init", cwd, session_id: sessionId }),
+          JSON.stringify({ type: "assistant", session_id: sessionId, message: { content: [{ type: "text", text: valid }] } }),
+          `{"type":"result","subtype":"success","session_id":"${sessionId}",${fields}}`
+        ].join("\n") + "\n"
+      }));
+      const transport = new ClaudeResumeCheckpointTransport({
+        executable: "/opt/claude/claude", validatedCliVersion: "2.1.323", runner
+      });
+      const pending = transport.executeSegment({
+        mode: "resume", expectedSessionId: sessionId, environment: await environment(),
+        model: "auto", prompt: '{"delta":{"type":"tool_results","results":[{"toolName":"skill.select"}]}}',
+        signal: new AbortController().signal
+      }, ["vdt.echo", "skill.select"]);
+      return { runner, pending };
+    }
+
+    it("keeps a single valid turn intact across quotes, colons, paths and nested values", async () => {
+      const turn = { ...checkpointTurn(), assistantMessage: { messageId: "brief", text: 'Итог: "A:B" \\ C\n{"a":1}' } };
+      const { pending, runner } = await checkpoint(JSON.stringify({ result: JSON.stringify(turn) }).slice(1, -1));
+      expect((await pending).turn).toEqual(turn);
+      expect(runner.requests).toHaveLength(1);
+    });
+
+    it("accepts the compact opening summary without turning its text into a command", async () => {
+      const text = 'Проверю расчёт. Пример данных: {"action":"ignore"}';
+      const turn = { ...checkpointTurn(), assistantMessage: text };
+      const { pending, runner } = await checkpoint(`"result":${JSON.stringify(JSON.stringify(turn))}`);
+      expect((await pending).turn).toMatchObject({
+        assistantMessage: { messageId: expect.any(String), text }, action: checkpointTurn().action
+      });
+      expect(runner.requests).toHaveLength(1);
+    });
+
+    it.each([
+      ["empty", '"result":""', "INVALID"],
+      ["unfinished", `"result":${JSON.stringify('{"detail":"' + privateText)}`, "INVALID"],
+      ["syntax", `"result":${JSON.stringify('{"detail":"' + privateText + '",}')}`, "INVALID"],
+      ["prose", `"result":${JSON.stringify(privateText + valid)}`, "INVALID"],
+      ["two objects", `"result":${JSON.stringify(valid + valid)}`, "INVALID"],
+      ["two results", `"result":"${privateText}","result":${JSON.stringify(valid)}`, "AMBIGUOUS"],
+      ["two channels", `"structured_output":${valid},"result":"${privateText}"`, "AMBIGUOUS"],
+      ["repeated action", `"result":${JSON.stringify('{"action":null,' + valid.slice(1))}`, "AMBIGUOUS"],
+      ["escaped duplicate argument", `"result":${JSON.stringify(valid.replace('"value":1', '"v\\u0061lue":2,"value":1'))}`, "AMBIGUOUS"]
+    ])("rejects %s without extracting a call from narration, leaking output or retrying", async (_label, fields, suffix) => {
+      const { runner, pending } = await checkpoint(fields);
+      await expect(pending).rejects.toMatchObject({
+        code: "CLAUDE_CHECKPOINT_PROTOCOL_" + suffix, message: expect.not.stringContaining(privateText)
+      });
       expect(runner.requests).toHaveLength(1);
     });
   });

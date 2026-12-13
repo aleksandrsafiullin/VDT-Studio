@@ -30,7 +30,7 @@ export interface SmartKpiNodeSnapshot {
   stale: boolean; refreshAvailable: boolean; canApply: boolean;
 }
 export interface SmartKpiSchedulerOptions {
-  prepare: (input: { context: KpiSuggestionContext; execution: KpiSuggestionExecutionIdentity; signal: AbortSignal }) => Promise<SmartKpiPreparationResult>;
+  prepare: (input: { context: KpiSuggestionContext; execution: KpiSuggestionExecutionIdentity; signal: AbortSignal; foreground?: boolean }) => Promise<SmartKpiPreparationResult>;
   cache?: SmartKpiCache;
   library?: (context: KpiSuggestionContext) => KpiSuggestionSet | undefined;
   /** Only a host with explicit permission for this execution may prefetch.
@@ -237,7 +237,7 @@ export class SmartKpiScheduler {
     this.frozen.set(target, immutable({ ...snapshot, selection })); this.emit(); return true;
   }
 
-  async request(target: string, options: { priority?: SmartKpiPriority; explicit?: boolean } = {}): Promise<SmartKpiNodeSnapshot> {
+  async request(target: string, options: { priority?: SmartKpiPriority; explicit?: boolean; signal?: AbortSignal } = {}): Promise<SmartKpiNodeSnapshot> {
     await this.pendingUpdate;
     if (this.disposed || !this.workspace) return this.getSnapshot(target);
     if (!this.targets.has(target)) return this.getSnapshot(target);
@@ -248,7 +248,7 @@ export class SmartKpiScheduler {
       if (!this.disposed && generation === this.generation) this.publish(target, "", { status: "stale", reason: "The target KPI no longer exists or its context is invalid." });
       return this.getSnapshot(target);
     }
-    if (this.disposed || generation !== this.generation) return this.getSnapshot(target);
+    if (this.disposed || generation !== this.generation || options.signal?.aborted) return this.getSnapshot(target);
     const scope: SmartKpiCacheScope = { context, ...(this.workspace.execution ? { execution: this.workspace.execution } : {}) }, key = this.cache.key(scope);
     // A background cache hit must not replace a fresh explicit attempt while
     // that same target is queued/running (and freeze the older proposal again).
@@ -319,7 +319,24 @@ export class SmartKpiScheduler {
     const ids = [...new Set(this.workspace?.project.graph.edges.filter(e => e.sourceNodeId === parentNodeId).map(e => e.targetNodeId))].filter(id => this.targets.has(id)).slice(0, SMART_KPI_SCHEDULER_LIMITS.children);
     await Promise.all(ids.map(id => this.request(id, { priority: "new_child" })));
   }
-  retry(target: string): Promise<SmartKpiNodeSnapshot> { return this.request(target, { priority: "hover", explicit: true }); }
+  retry(target: string, signal?: AbortSignal): Promise<SmartKpiNodeSnapshot> {
+    return this.request(target, { priority: "hover", explicit: true, ...(signal ? { signal } : {}) });
+  }
+
+  cancelForeground(target: string): void {
+    // Cancel only this target. The running job retains its lane until the host
+    // confirms terminal cleanup, even if the user immediately asks to retry.
+    const matches = (job: Job) => job.explicit && job.targetNodeId === target && this.current(job);
+    for (const job of this.queue.values()) if (matches(job)) {
+      this.queue.delete(job.key);
+      this.publish(target, job.key, { status: "idle" });
+    }
+    const job = this.active?.job;
+    if (job && matches(job)) {
+      this.cancelActive();
+      this.publish(target, job.key, { status: "idle" });
+    }
+  }
   setFullAgentActive(active: boolean): void { this.fullAgentActive = active; this.schedule(); }
   private hidden(): boolean { return this.options.visibility?.isHidden() ?? (typeof document !== "undefined" && document.hidden); }
   private eligible(job: Job): boolean { return job.explicit || (!this.fullAgentActive && !this.hidden()); }
@@ -388,7 +405,7 @@ export class SmartKpiScheduler {
   private current(job: Job): boolean { return !this.disposed && this.generation === job.generation && !job.controller.signal.aborted; }
   private async run(job: Job, lane: Lane, executionKey: string): Promise<void> {
     try {
-      const result = await this.options.prepare({ context: job.scope.context, execution: job.scope.execution!, signal: job.controller.signal });
+      const result = await this.options.prepare({ context: job.scope.context, execution: job.scope.execution!, signal: job.controller.signal, foreground: job.explicit });
       await this.pendingUpdate;
       if (!this.current(job)) { this.counters.stale++; return; }
       if (result === undefined || "status" in result && result.status !== "ready") {
@@ -422,7 +439,8 @@ export class SmartKpiScheduler {
       const reason = SMART_KPI_FAILURE_REASONS[code] ?? (code === "NOT_A_DECOMPOSITION" ? "The suggestion did not split this KPI into at least two components. Retry to prepare a decomposition."
         : code === "REASONING_UNSUPPORTED" ? "This model does not support the selected Suggested KPI reasoning setting. Choose another model or explicitly select Provider default in Execution mode."
         : code === "UNSAFE_DECOMPOSITION" ? "The suggestion reused context instead of this KPI's own lower-level components. Retry to prepare a valid decomposition."
-        : status === "timeout" ? "Preparation timed out. Choose a lower supported reasoning level or another model, then Retry." : status === "unavailable" ? "This execution backend cannot currently prepare suggestions." : "Preparation failed validation or execution. Choose Retry for a new bounded attempt.");
+        : status === "timeout" ? "Preparation timed out. No KPIs were added. Retry or choose another model in Suggested KPI settings."
+        : status === "unavailable" ? "This execution backend cannot currently prepare suggestions." : "Preparation failed validation or execution. Choose Retry for a new bounded attempt.");
       if (status === "timeout") this.counters.timedOut++; else this.counters.failed++;
       this.cache.setNegative(job.scope, status, reason); this.publish(job.targetNodeId, job.key, { status, reason });
     }

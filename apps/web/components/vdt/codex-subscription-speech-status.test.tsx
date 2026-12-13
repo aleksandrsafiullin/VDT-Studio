@@ -28,10 +28,15 @@ it("offers the check through Voice Input only for the selected local Codex conne
   vi.stubEnv("NEXT_PUBLIC_VDT_APP_MODE", "desktop");
   const selected = renderToStaticMarkup(<SpeechSettings />);
   expect(selected).toContain("Check installed Codex voice protocol");
+  expect(selected).toContain("Codex CLI handles the chat.");
+  expect(selected).toContain("For Russian, try Small");
   expect(selected).toContain("<dt>Realtime voice</dt><dd>Off</dd>");
   expect(selected).toContain('data-testid="speech-download-button"');
   activeProvider.id = "claude";
-  expect(renderToStaticMarkup(<SpeechSettings />)).not.toContain("Check installed Codex voice protocol");
+  const claude = renderToStaticMarkup(<SpeechSettings />);
+  expect(claude).not.toContain("Check installed Codex voice protocol");
+  expect(claude).toContain("Claude Code handles the chat.");
+  expect(claude).toContain("only text from local dictation");
   activeProvider.id = "codex";
   vi.stubEnv("NEXT_PUBLIC_VDT_APP_MODE", "hosted_web");
   expect(renderToStaticMarkup(<SpeechSettings />)).not.toContain("Check installed Codex voice protocol");

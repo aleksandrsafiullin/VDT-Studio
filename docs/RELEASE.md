@@ -1,10 +1,24 @@
 # Alpha Release
 
+## Bundled Whisper runtime
+
+Both native builders require CMake 3.22 or newer and a C++17 toolchain.
+The build fetches pinned whisper.cpp source, builds a local stdio helper,
+signs it for distribution and compiles its SHA-256 into the Rust host. The
+artifact verifier compares the executable with the host pin and package
+metadata and checks for the upstream license. Models are separate downloads.
+Use the same source commit for Apple silicon and Windows x64.
+
 ## Matching desktop artifacts
 
 Windows and macOS ship together through GitHub. Use the [release-pair
 verification procedure](release/github-delivery.md) before proposing a release.
 Both native trust checks and installed acceptance are still required.
+
+The optional [Windows connection diagnostic](implementation/OPEN_ALPHA_W8_2026-11-13.md#manual-connection-check-on-an-installed-validation-build)
+reuses a pinned validation installer. Review its archive ID and all hashes
+before changing candidates. Preserve the three JSON reports separately
+from the public release assets.
 
 The local harness integration adds the reviewed `ai_harness_settings` desktop
 command. Desktop foundation verification includes it. Tauri's all-platform

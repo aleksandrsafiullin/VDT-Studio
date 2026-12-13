@@ -1,5 +1,16 @@
 # Desktop Local Execution
 
+## Subscription chat and local dictation
+
+The packaged launcher owns a protected startup marker. Its web child can
+register supported signed-in Claude Code and Codex sessions on Apple silicon
+and Windows x64. The private sidecar owns a separate offline speech worker.
+The Rust executable embeds the worker digest after signing and supplies the
+path beside bundled Node. The packaged sidecar starts in its own resource
+directory regardless of the launcher working directory. The development
+sidecar override is ignored for a bundled launch. Each installation includes the executable and
+license. Model downloads remain a separate choice. [Transport](runtime-protocol.md).
+
 ## Desktop source changes under qualification
 
 Both desktop foundation jobs verify the checked-in runtime and parser
@@ -10,7 +21,7 @@ installer under a standard account. See [installed smoke scope](../implementatio
 A manual update check uses the same-origin desktop web route and a fixed
 GitHub release feed. The host never launches an installer. The macOS preview
 reports the observed system variant and supported context profile. No new
-packaged provider is admitted. See [delivery status](../implementation/AI_FIRST_DELIVERY_2026-12-13.md).
+Apple provider is admitted by this update check. See [delivery status](../implementation/AI_FIRST_DELIVERY_2026-12-13.md).
 
 ## Apple AI preview helper resources
 
@@ -59,6 +70,12 @@ model and isolated runner using a single read-only segment. The terminal result
 passes the same model, workspace and tool-event checks as other Cursor segments.
 
 ## Smart preparation and metadata boundary
+
+An explicit managed Ollama request can carry up to 60 seconds in
+`timeoutMs` on the private completion path. The desktop deadline observes
+the selected lower user limit. Automatic preparation retains 15 seconds.
+The [installed connection probe](../implementation/OPEN_ALPHA_W8_2026-11-13.md#manual-connection-check-on-an-installed-validation-build)
+tests the older package separately from this source change.
 
 The existing `ai_complete` command/task registry carries the compact read-only
 Smart task to the common one-completion runtime. Selected model and manifest

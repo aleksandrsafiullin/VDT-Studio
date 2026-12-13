@@ -1,6 +1,6 @@
 # W8: Windows packaged desktop runtime
 
-**Status: implementation and native process fixture passed; no installed Windows qualification.** W7's storage admission guard is still enforced.
+**Status: installed validation smoke passed on hosted x64. Windows client qualification remains open.** W7's storage admission guard is still enforced.
 
 ## Installed validation build smoke, 13 December 2026
 
@@ -40,7 +40,45 @@ developer tools present. It does not qualify Windows client versions,
 Authenticode trust, the rendered editor, real provider workflows, project
 preservation or upgrade. Those still require the exact release installer,
 clean native Windows x64 environments and independent acceptance. Windows
-on Arm emulation is supplemental. The first hosted run remains pending.
+on Arm emulation is supplemental. The [hosted installation check for
+`76a43b3`](https://github.com/aleksandrsafiullin/VDT-Studio/actions/runs/49122353344)
+passed both launches and cleanup.
+
+## Manual connection check on an installed validation build
+
+[Run 49134839136](https://github.com/aleksandrsafiullin/VDT-Studio/actions/runs/49134839136)
+passed for `76a43b3`. The two windows appeared in 5,399 and 1,694 ms.
+The cold local probe reported 1,294 ms and a valid connection response.
+Claude and Codex were absent on this runner. The probe confirmed server
+shutdown and removal of its account, staging area and profile.
+
+In [Windows package diagnostics](../../.github/workflows/windows-package-diagnostic.yml),
+choose **Run workflow** and select **connections**. Only that manual choice
+downloads Ollama. The job reuses the installer smoke on a fresh Windows x64
+runner with a disposable standard account. The selected archive is fixed to
+run `49122353344`. To check a later build, review and change the workflow
+run and artifact name, [installer and executable hashes](../../scripts/verify-windows-installer-download.mjs),
+[installed runtime hashes](../../.github/scripts/windows-installed-providers.ps1)
+and [Node version](../../scripts/verify-windows-installed-providers.mjs) together.
+An expired or changed archive blocks the check.
+
+The probe verifies the official Ollama 0.40.22 ZIP before extracting it,
+starts its own loopback server with cloud models disabled, and pulls
+`qwen3:0.6b` into private storage. Allow about 2.3 GB of network traffic
+for Ollama and the model. The job has a 30-minute deadline. After both GUI
+launches, the installed Node and sidecar must list the model, return
+exactly `{"ok":true}` through `test_backend` without a schema repair, and
+leave the expected model digest loaded after a cold start. A CLI found on
+PATH is reported as `present_probe_skipped` because a status check can trigger
+subscription usage. For an absent Claude or Codex CLI the sidecar must
+return `not_installed`.
+
+Inspect `installation.json` in `windows-installed-providers-<run ID>`
+alongside `identity.json` and `cleanup.json`. A completed check requires
+`providers.phase=completed`, `providers.inference=true`, a stopped server
+and no retained account, profile or stage. This covers local connectivity
+through the installed runtime. UI selection, tree generation, authenticated
+subscriptions, Cursor and release qualification still require separate checks.
 
 ## Packaged architecture
 

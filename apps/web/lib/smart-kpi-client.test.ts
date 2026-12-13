@@ -210,6 +210,36 @@ describe("stable credential and selection identities", () => {
     expect(JSON.parse(String(fetch.mock.calls[1]![1]?.body))).toMatchObject({ model: "fast-cli", modelReasoning: false });
     expect(settings.cliModelSelection?.customModel).toBe("selected");
   });
+  it.each([[false, 90, 15_000], [true, 90, 60_000], [true, 2, 2_000]] as const)(
+    "limits Ollama foreground=%s with a user timeout of %s seconds to %s ms", async (foreground, timeoutSec, budget) => {
+      const settings = { ...applyLocalRunnerPreset(DEFAULT_EXECUTION_SETTINGS, "ollama_openai"), localModel: "selected", timeoutSec };
+      const sent: Record<string, unknown>[] = [];
+      const selected = await createSmartKpiPreparedSelection(settings, { appMode: "development_web", fetch: async (url, init) => {
+        if (url === "/api/ai/suggestions/execution") return json({ ok: true, identity: { ...binding, backendId: "ollama", reasoningValues: [false] } });
+        sent.push(JSON.parse(String(init?.body)));
+        return json({ ok: true, result: empty });
+      } });
+      await selected.prepare({ foreground, context: await context(), execution: selected.execution, signal: new AbortController().signal });
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({ providerId: "local_runner", timeoutMs: budget, providerConfig: { backendId: "ollama", timeoutMs: budget } });
+      expect(sent[0]?.foreground).toBe(foreground || undefined);
+    });
+  it("lets an explicit desktop Ollama request finish past 15 seconds while keeping a 60 second limit", async () => {
+    const ctx = await context();
+    vi.useFakeTimers();
+    const invoke = vi.fn(async (command: string, payload?: Record<string, unknown>) => {
+      expect(command).toBe("ai_complete");
+      expect(payload?.request).toMatchObject({ backendId: "ollama", timeoutMs: 60_000, taskType: "suggest_incoming_kpis" });
+      await new Promise(resolve => setTimeout(resolve, 32_000));
+      return { ok: true, output: empty, run: { status: "succeeded" } };
+    });
+    const settings = { ...applyLocalRunnerPreset(DEFAULT_EXECUTION_SETTINGS, "ollama_openai"), localModel: "selected", timeoutSec: 90 };
+    const selected = await createSmartKpiPreparedSelection(settings, { appMode: "desktop", executionClient: new DesktopAiExecutionClient(vi.fn(), invoke) });
+    const pending = selected.prepare({ foreground: true, context: ctx, execution: selected.execution, signal: new AbortController().signal });
+    await vi.advanceTimersByTimeAsync(32_001);
+    await expect(pending).resolves.toMatchObject({ status: "empty" });
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
   it("pins Smart Fast independently and detects a change to the model's effective level", async () => {
     const settings = configureLocalReasoning(DEFAULT_EXECUTION_SETTINGS, {
       ...applyLocalRunnerPreset(DEFAULT_EXECUTION_SETTINGS, "ollama_openai"), localModel: "selected", timeoutSec: 2

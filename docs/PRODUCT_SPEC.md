@@ -23,7 +23,7 @@ checks are under Help. [Scope and limitations](implementation/AI_FIRST_DELIVERY_
 
 ## Preparing CLI chat
 
-On a trusted development host, restoring or choosing a signed-in Codex or
+On eligible desktop or trusted development hosts, choosing a signed-in Codex or
 Claude Code model prepares it after the exact model and effort are verified.
 The composer stays available during startup. Changing the selection or
 leaving the page releases the idle process. The active run keeps its model.
@@ -31,6 +31,10 @@ For a saved tree, automatic application can commit up to three unambiguous
 baseline values in one revision. Questions, approvals, attached sources and
 custom instructions retain the general workflow. Installed release support
 and a five-second response guarantee remain open.
+
+**Voice input** exposes Fast, Balanced and High accuracy plus the full local
+model list. The device recommendation does not replace a saved choice or
+authorize a download. [Voice behavior](VOICE_INPUT.md).
 
 ## Feedback-alpha recovery and support (2026-11-13)
 
@@ -641,6 +645,10 @@ send explicit `selectedNodeId: null` so the model clears earlier KPI focus.
 - Expose real run events rather than synthetic reasoning.
 - Respect user research policy and manual changes.
 - Offer Suggested KPI layers only for undecomposed Inputs. The duplicate card AI/chat button is removed; explicit agent-chat decomposition and the bounded compatibility `deepen_node` runtime action remain available.
+- An explicit request on managed local Ollama can wait up to 60 seconds,
+  respecting a shorter user deadline. Cancel discards late results. An
+  interrupted Suggested KPI Undo can be reconciled from its owning canvas
+  after reload, even when the original suggestion panel is closed.
 
 Current status: working legacy agent prototype plus a production-disabled,
 checkpoint/resume Cursor qualification canary and a partially qualified dual-profile
@@ -672,13 +680,18 @@ requires compatible operand units and the scale conversion in the formula.
 
 ### Local voice input
 
+After dictation, the composer suggests checking numbers, units and negatives.
+If the final recognizer returns empty text for a previously displayed phrase,
+that phrase is withdrawn and the user is warned. The recognizer is selected
+independently of Claude Code or Codex chat. See [voice evidence](VOICE_INPUT.md#recognition-and-latency).
+
 Implemented alpha: a microphone beside the chat model/provider selector dictates into the editable draft using local whisper.cpp. Provisional text appears during recording, Stop finishes recognition and Send remains manual. Settings → Voice input selects the multilingual model/language and requires explicit download confirmation. Model installation supports Apple silicon/Intel macOS and Windows x64; hosted web fails closed. Native packaged/Windows verification remains open. See [Voice input](VOICE_INPUT.md).
 
-Voice Input includes a ChatGPT Pro setup guide for eligible OpenAI API credits. The
+Voice Input explains OpenAI API credits for eligible Pro and Business plans. The
 optional OpenAI direct adapter is off by default. An enabled local build can check
 the current saved run's direct credential and offer an explicitly API-billed fixed
 sample. Local conversation and Codex CLI protocol discovery have separate controls.
-[OpenAI voice setup](VOICE_INPUT.md#set-up-openai-voice-with-eligible-chatgpt-pro-api-credits)
+[OpenAI voice setup](VOICE_INPUT.md#openai-voice-and-api-credits)
 
 The composer displays actual captured microphone energy and elapsed recording
 time before recognition finishes, then a distinct final-transcription state and
@@ -784,6 +797,9 @@ In the project workspace, **New VDT** can start from a blank brief or a built-in
 ### Export
 
 - The editor’s **Export to Excel** button uses the visible snapshot and selected scenario, including unsaved edits.
+- Repeated KPI names include a branch where there is one unambiguous parent.
+  Scenario Mode also identifies the corresponding VDT card. Guide lists
+  the exact Source key and the editable scenario cell when available.
 - An empty planned reference heading also displays `Reference group` in Excel. Its children retain individual values. A missing numerical input still produces an unavailable result for dependent calculations.
 - Chat exports the saved revision and the scenario named in a clear Excel request. When the request omits a scenario, it uses the editor's active scenario. A named workbook must be available before the chat run finishes.
 - **More exports** downloads the visible VDT as JSON or Markdown, including unsaved edits. Chat can open the same format chooser for the current VDT. **Import JSON** accepts a model file up to 4 MiB and detaches external source bindings before import. Full project archives with attachments remain planned.

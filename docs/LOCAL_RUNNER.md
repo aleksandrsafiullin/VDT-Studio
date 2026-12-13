@@ -2,7 +2,7 @@
 
 ## Review transports and Apple identity
 
-The Claude Code and Codex development paths can open an isolated review
+Admitted Claude Code and Codex checkpoint paths can open an isolated review
 session with no Gateway tools. Local providers stay on the selected route.
 The Apple preview exposes the actual model name when available. Bounded
 profiles cover 4,096 and 8,192 tokens, subject to the capability probe.
@@ -11,8 +11,9 @@ The OS selects the variant. The smaller context has fixture evidence only. Autom
 
 ## Preparing a chat CLI
 
-On a trusted development launch with `VDT_CLI_SESSION_CANARY_ENABLED=true`,
-choose a connected Claude Code or Codex model. After hydration and exact
+In the packaged macOS arm64 or Windows x64 app, choose an authenticated
+Claude Code or Codex model. The trusted development route uses
+`VDT_CLI_SESSION_CANARY_ENABLED=true`. After hydration and exact
 binding discovery the client waits 200 ms for picker changes to settle.
 It posts `{"bindingId":"…"}` to `/api/agent/bindings/warm`. The server
 accepts local same-origin JSON up to 512 bytes. A null ID releases
@@ -25,6 +26,11 @@ preparation, or `VDT_CLI_QUICK_EDITS=false` to retain warm processes and
 exercise the full checkpoint loop. These flags never enable production
 bindings. Suggested KPI, arbitrary commands and API-key routes are outside
 this pool. See [ADR-017](adr/ADR-017-prestarted-cli-sessions.md).
+
+If a standard Windows user cannot create private links, a Codex checkout
+can use a fresh process for an ordinary edit. Independent Codex review
+still requires a private profile. An unavailable review stops the write.
+Choose another connection supporting review or use explicit manual editing.
 
 ## Third-party model servers
 
@@ -227,8 +233,12 @@ the desktop `complete` pipe method. It never boots/resumes an agent, researches,
 retains conversation or repairs output. API/BYOK uses the same compact task via
 the guarded `/api/ai/suggestions` service. Input/final output are 192/16 KiB and
 transport envelopes 64 KiB. API/local generation is capped at 2048 tokens; Codex's
-2048 is prompt-requested only. HTTP/CLI execution is bounded by 15/30 s or the
-lower raw user timeout, including CLI version selection.
+2048 is prompt-requested only. HTTP normally allows 15 seconds and CLI allows
+30 seconds including CLI version selection. An explicit Prepare, Retry or
+Refresh through managed local Ollama can take up to 60 seconds. The lower
+user setting wins. Automatic preparation and paired HTTP retain 15 seconds.
+The metadata check has its own five-second cap. Cancel stops waiting for
+the suggestion and prevents late display or application.
 
 The graph-context allowance remains 24 KiB; full Context-selected Skill guidance
 has a separate 128 KiB content bound and participates in context/cache identity.
@@ -366,6 +376,13 @@ segment. [Desktop connection](desktop-installation.md#connect-cursor-in-the-desk
 When multiple Codex installations are already present, detection and default runtime execution share one selector: choose the newest recognizable semantic version, prefer a stable release over a prerelease with the same core version, and retain `PATH` order for equivalent versions. On macOS, discovery also checks the fixed ChatGPT bundled-CLI location under `/Applications` and the host home’s `Applications` folder, even when the development server inherited an older PATH. An explicit trusted-host PATH disables those extra locations unless the host opts in. The selector inspects only absolute directories and reviewed `codex` names, resolves executable regular files outside the current workspace, and deduplicates realpaths before probing. It considers at most 128 directories and eight candidates, with at most two concurrent version probes bounded to 1.5 seconds and 64 KiB each. Unknown or failed versions cannot outrank recognizable versions; if none are recognizable, detection retains the first safe installation with `version: null` and a sanitized error. This detection fallback does not change independent auth probing or execution-profile qualification. Explicit trusted-host executor overrides remain authoritative. This policy does not install or update a CLI, modify global `PATH` or user configuration, or add model IDs to the provider's response.
 
 Probe termination adds at most 1.25 seconds of grace, then closes the owned read pipes and settles even if process `close` never arrives. POSIX cleanup kills the owned process group; Windows tree termination uses a separately bounded one-second `taskkill` attempt. Descendants that deliberately escape the owned POSIX process group, and native Windows tree-cleanup behavior, are not qualified cleanup guarantees.
+
+The default Codex `list_models` and generic executor now use that same
+selector without treating inherited PATH as a host override. Supplying a
+custom executor environment still constrains discovery, even if PATH is
+empty. A host-supplied executable resolver retains priority. In the
+[P1 comparison](implementation/AI_FIRST_P1_2026-12-13.md), `detect_clis`
+already populated Settings correctly before the separate listing fix.
 
 Example completion request:
 

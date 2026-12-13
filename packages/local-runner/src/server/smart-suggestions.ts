@@ -11,7 +11,7 @@ import { selectSmartCodexExecutable, readCodexSmartDefaultModel, readCodexSmartR
 import { FAST_LOCAL_REASONING, isCheckpointReasoningEffort, parseLocalModelReasoningCapabilities, resolveLocalReasoning, type LocalModelReasoningCapabilities } from "@vdt-studio/model-bridge";
 import type { BackendManifest, CompletionRequest } from "../cli/types";
 import type { ExecutionResult, ExecutorOptions } from "./executor";
-import { executeCli } from "./executor";
+import { executeCli, subscriptionSource } from "./executor";
 import { executeHarnessCompletion } from "./harness-completion";
 
 const fail = (code: string, message: string) => Object.assign(new Error(message), { code });
@@ -166,7 +166,7 @@ async function localCompletion(manifest: BackendManifest, model: string, prompt:
 }
 
 async function cliCompletion(manifest: BackendManifest, model: string, prompt: string, signal: AbortSignal, options: ExecutorOptions, modelReasoning: CompletionRequest["modelReasoning"], contract = kpiCompletionContract): Promise<unknown> {
-  const source = options.env ?? process.env;
+  const source = subscriptionSource(manifest.id, options);
   const starter = contract === starterCompletionContract;
   const selectedModel = model === "auto" ? await readCodexSmartDefaultModel(source) : model;
   const advertised = modelReasoning !== undefined || starter
@@ -178,6 +178,11 @@ async function cliCompletion(manifest: BackendManifest, model: string, prompt: s
   if (effort !== undefined && !isCheckpointReasoningEffort(effort)) throw fail("REASONING_UNSUPPORTED", "Unsupported Codex reasoning setting.");
   if (modelReasoning !== undefined && !advertised.includes(modelReasoning === "none" ? false : modelReasoning)) throw fail("REASONING_UNSUPPORTED", "The selected Codex model does not advertise this reasoning setting. Refresh its model catalog or choose Provider default.");
   const probeEnv: NodeJS.ProcessEnv = { NODE_ENV: source.NODE_ENV ?? "production", ...Object.fromEntries(["PATH", "HOME", "USER", "TMPDIR", "LANG"].flatMap(k => source[k] ? [[k, source[k]!]] : [])) };
+  if (process.platform === "win32") {
+    for (const key of ["SystemRoot", "WINDIR", "TEMP", "TMP"] as const) {
+      if (source[key]) probeEnv[key] = source[key];
+    }
+  }
   const selected = options.resolveExecutable ? await options.resolveExecutable(manifest, source) : (await selectSmartCodexExecutable(source, signal))?.executable;
   signal.throwIfAborted(); if (!selected) throw fail("BACKEND_NOT_INSTALLED", "Selected Codex CLI is unavailable.");
   const executable = await realpath(selected);
@@ -205,7 +210,7 @@ async function cliCompletion(manifest: BackendManifest, model: string, prompt: s
     signal.throwIfAborted();
     const js = /\.(?:cjs|mjs|js)$/.test(executable);
     child = (options.spawn ?? ((file, argv, config) => spawn(file, [...argv], config)))(js ? process.execPath : executable, js ? [executable, ...args] : args,
-      { cwd, env: { ...probeEnv, HOME: cwd, CODEX_HOME: home }, shell: false, detached: process.platform !== "win32", windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }) as ChildProcessWithoutNullStreams;
+      { cwd, env: { ...probeEnv, HOME: cwd, CODEX_HOME: home, ...(process.platform === "win32" ? { USERPROFILE: cwd } : {}) }, shell: false, detached: process.platform !== "win32", windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }) as ChildProcessWithoutNullStreams;
     const running = child; let stdout = "", stdoutBytes = 0, stderr = 0, failure: Error | undefined, killTimer: NodeJS.Timeout | undefined, cleanupTimer: NodeJS.Timeout | undefined;
     let stoppedAfterStarter = false;
     const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -274,7 +279,11 @@ async function cliCompletion(manifest: BackendManifest, model: string, prompt: s
 export async function executeSmartSuggestion(manifest: BackendManifest, request: CompletionRequest, caller: AbortSignal, options: ExecutorOptions): Promise<ExecutionResult> {
   const controller = new AbortController(), abort = () => controller.abort();
   caller.addEventListener("abort", abort, { once: true }); if (caller.aborted) abort();
-  const duration = Math.min(request.timeoutMs ?? Infinity, manifest.kind === "local_http" ? limits.apiTimeoutMs : limits.cliTimeoutMs);
+  const defaultDuration = manifest.kind === "local_http" ? limits.apiTimeoutMs : limits.cliTimeoutMs;
+  // Managed hosts pass the explicit Prepare/Retry budget. Missing budgets and
+  // the paired HTTP entry retain the ordinary Smart deadline.
+  const ollama = manifest.kind === "local_http" && manifest.id === "ollama" && request.backendId === manifest.id;
+  const duration = Math.min(request.timeoutMs ?? defaultDuration, ollama ? limits.ollamaForegroundTimeoutMs : defaultDuration);
   let timedOut = false; const timer = setTimeout(() => { timedOut = true; controller.abort(); }, duration);
   try {
     const wrapped = request.input && typeof request.input === "object" && "data" in request.input ? (request.input as { data: unknown }).data : request.input;

@@ -24,7 +24,7 @@ import {
   type DetectionOptions,
   type SubscriptionCliId
 } from "@vdt-studio/model-bridge/local-runtime";
-import { validateGraph, validateKpiSuggestionTaskInput, type VdtGraph, type VdtProject, type VdtWarning } from "@vdt-studio/vdt-core";
+import { KPI_SUGGESTION_LIMITS, validateGraph, validateKpiSuggestionTaskInput, type VdtGraph, type VdtProject, type VdtWarning } from "@vdt-studio/vdt-core";
 import {
   appendAgenticVdtRunEvent,
   finalizeAgenticVdtRun,
@@ -860,7 +860,7 @@ export async function openRuntimeProviderAuth(backendId: string, context: LocalR
 
 function subscriptionAgentIdForBackend(backendId: string): SubscriptionCliId | undefined { return getHarnessDefinition(backendId)?.id; }
 
-export function parseCompletionPayload(value: unknown): CompletionRequest {
+export function parseCompletionPayload(value: unknown, transport: "http" | "sidecar" = "http"): CompletionRequest {
   if (!isRecord(value)) throw new LocalRuntimeError(400, "INVALID_BODY", "Completion body must be an object.");
   for (const forbidden of ["command", "args", "providerConfig", "schema", "systemPrompt", "userPrompt", "cwd", "env", "extraArgs"]) {
     if (forbidden in value) throw new LocalRuntimeError(400, "FORBIDDEN_FIELD", `Completion body must not include ${forbidden}.`);
@@ -883,9 +883,14 @@ export function parseCompletionPayload(value: unknown): CompletionRequest {
   if (!schemaId || !schemaSupportsTask(schemaId, taskType)) {
     throw new LocalRuntimeError(400, "INVALID_SCHEMA_ID", "schemaId is not approved for this task.");
   }
-  const timeoutMs = value.timeoutMs;
+  let timeoutMs = value.timeoutMs;
   if (timeoutMs !== undefined && (typeof timeoutMs !== "number" || !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > EXECUTION_LIMITS.timeoutMs)) {
     throw new LocalRuntimeError(400, "INVALID_TIMEOUT", `timeoutMs must be at most ${EXECUTION_LIMITS.timeoutMs}.`);
+  }
+  // Neither paired HTTP nor the generic dev-runtime endpoint can opt into the
+  // longer budget. Web Prepare/Retry passes through the dedicated Smart service.
+  if (transport !== "sidecar" && taskType === "suggest_incoming_kpis" && backendId === "ollama" && timeoutMs !== undefined) {
+    timeoutMs = Math.min(timeoutMs, KPI_SUGGESTION_LIMITS.apiTimeoutMs);
   }
   if (value.model !== undefined && (typeof value.model !== "string" || value.model.length > 160 || value.model.includes("\0"))) {
     throw new LocalRuntimeError(400, "INVALID_MODEL", "model must be a bounded string.");

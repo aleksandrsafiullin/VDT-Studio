@@ -153,6 +153,9 @@ export interface AgentExecutionBindingRegistryOptions {
   /** Explicit trusted-local development canary. This exposes an unverified
    * binding without changing its qualification or isolation claims. */
   allowUnverifiedExternalCanary?: boolean | undefined;
+  /** The packaged desktop permits only the current, authenticated host
+   * snapshot. Cursor and custom harnesses keep their own qualification rules. */
+  admitPackagedSession?: ((binding: ExternalCliExecutionBindingDefinition) => boolean) | undefined;
   resolveOwnedLocalHttpRoute?: ResolveOwnedLocalHttpRoute | undefined;
 }
 
@@ -176,6 +179,7 @@ export class AgentExecutionBindingRegistry {
   private readonly externalProfilesEnabled: boolean;
   private readonly externalEngineWired: boolean;
   private readonly allowUnverifiedExternalCanary: boolean;
+  private readonly admitPackagedSession: AgentExecutionBindingRegistryOptions["admitPackagedSession"];
   private readonly resolveOwnedLocalHttpRoute: ResolveOwnedLocalHttpRoute | undefined;
 
   constructor(
@@ -186,6 +190,7 @@ export class AgentExecutionBindingRegistry {
     this.externalProfilesEnabled = options.externalProfilesEnabled === true;
     this.externalEngineWired = options.externalEngineWired === true;
     this.allowUnverifiedExternalCanary = options.allowUnverifiedExternalCanary === true;
+    this.admitPackagedSession = options.admitPackagedSession;
     for (const definition of definitions) this.register(definition);
   }
 
@@ -295,7 +300,7 @@ export class AgentExecutionBindingRegistry {
           "External CLI execution profiles are disabled on this host."
         );
       }
-      const availability = this.allowUnverifiedExternalCanary
+      const availability = this.allowUnverifiedExternalCanary || this.admitPackagedSession?.(definition)
         ? assessExternalCanaryIdentity(definition.capability, definition.currentQualification)
         : assessExternalAgentCapability(definition.capability, definition.currentQualification);
       if (!availability.available) {

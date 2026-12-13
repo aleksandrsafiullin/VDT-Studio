@@ -51,10 +51,10 @@ var AppleTransportError = class extends Error {
   invalidOutputOrigin;
   timeoutOrigin;
 };
-async function verifyAppleHelper(path16, expectedHash) {
+async function verifyAppleHelper(path17, expectedHash) {
   try {
-    if (await realpath(path16) !== path16) throw new Error();
-    const handle = await open(path16, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    if (await realpath(path17) !== path17) throw new Error();
+    const handle = await open(path17, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const stat3 = await handle.stat();
       if (!stat3.isFile() || stat3.size <= 0 || stat3.size > MAX_HELPER_BYTES || !(stat3.mode & 73)) throw new Error();
@@ -75,20 +75,24 @@ async function verifyAppleHelper(path16, expectedHash) {
 }
 
 // ../local-runner/src/speech/runtime.ts
-import { spawn as spawn2 } from "node:child_process";
-import { createHash as createHash2, randomUUID as randomUUID2 } from "node:crypto";
+import { spawn as spawn3 } from "node:child_process";
+import { createHash as createHash3, randomUUID as randomUUID2 } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { chmod, lstat as lstat2, mkdir, mkdtemp as mkdtemp2, open as open2, readFile, rename, rm as rm2, statfs, writeFile } from "node:fs/promises";
+import { chmod, lstat as lstat3, mkdir, mkdtemp as mkdtemp2, open as open3, readFile, rename, rm as rm2, statfs, writeFile } from "node:fs/promises";
 import os2 from "node:os";
-import path2 from "node:path";
+import path3 from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { inflateRawSync } from "node:zlib";
 
 // ../local-runner/src/speech/catalog.ts
 var SPEECH_MODELS = [
-  { id: "tiny", label: "Tiny", description: "Fastest, lower accuracy", bytes: 77691713 },
-  { id: "base", label: "Base", description: "Balanced speed and accuracy", bytes: 147951465 },
-  { id: "small", label: "Small", description: "Higher accuracy, more processing", bytes: 487601967 }
+  { id: "tiny", label: "Tiny", description: "Smallest download. May miss numbers or instructions.", bytes: 77691713 },
+  { id: "base", label: "Base", description: "A lighter model for quick drafts.", bytes: 147951465 },
+  { id: "small", label: "Small", description: "A good starting point for Russian dictation.", bytes: 487601967 },
+  { id: "medium", label: "Medium", description: "A larger model that needs more processing time.", bytes: 1533763059 },
+  { id: "large-v3-turbo-q5_0", label: "Large v3 Turbo Q5", description: "A compressed version of Turbo for a smaller download.", bytes: 574041195 },
+  { id: "large-v3-turbo", label: "Large v3 Turbo", description: "Optimized for speed within the Large family. Allow extra time on CPU.", bytes: 1624555275 },
+  { id: "large-v3", label: "Large v3", description: "Full-size model. Needs substantial memory and processing time.", bytes: 3095033483 }
 ];
 var SPEECH_LANGUAGES = [
   { id: "auto", label: "Detect automatically" },
@@ -110,6 +114,10 @@ function isSpeechModelId(value) {
 }
 function isSpeechLanguage(value) {
   return SPEECH_LANGUAGES.some((language) => language.id === value);
+}
+function speechSetupSpace(modelBytes) {
+  const bytes2 = modelBytes * 2 + 256 * 1024 ** 2;
+  return { bytes: bytes2, label: `${Math.ceil(bytes2 / 1024 ** 3 * 10) / 10} GiB` };
 }
 
 // ../local-runner/src/speech/admission.ts
@@ -380,6 +388,221 @@ function pcmWave(samples) {
   return bytes2;
 }
 
+// ../local-runner/src/speech/whisper-session.ts
+import { spawn as spawn2 } from "node:child_process";
+import { createHash as createHash2 } from "node:crypto";
+import { constants as constants2 } from "node:fs";
+import { lstat as lstat2, open as open2 } from "node:fs/promises";
+import path2 from "node:path";
+var failure = () => new SpeechError("Local recognition stopped. Restart dictation or choose a smaller model.");
+var HEADER_SIZE = 12;
+var MAX_REPLY = 8e4;
+async function verifiedWorker(config2) {
+  try {
+    const metadata = await lstat2(config2.executable);
+    if (!metadata.isFile() || metadata.size <= 0 || metadata.size > 64 * 1024 ** 2) return false;
+    const handle = await open2(config2.executable, constants2.O_RDONLY | (process.platform === "win32" ? 0 : constants2.O_NOFOLLOW));
+    try {
+      const hash3 = createHash2("sha256");
+      let bytes2 = 0;
+      for await (const chunk of handle.createReadStream({ autoClose: false })) {
+        bytes2 += chunk.length;
+        if (bytes2 > metadata.size) return false;
+        hash3.update(chunk);
+      }
+      return bytes2 === metadata.size && hash3.digest("hex") === config2.digest;
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return false;
+  }
+}
+function workerEnvironment(backend) {
+  const env = { LANG: "en_US.UTF-8", NODE_ENV: "production" };
+  for (const key2 of ["TMPDIR", "TMP", "TEMP", "SystemRoot", "WINDIR"]) {
+    if (process.env[key2]) env[key2] = process.env[key2];
+  }
+  if (backend === "cpu") env.GGML_METAL_DEVICES = "0";
+  return env;
+}
+var Decoder = class {
+  constructor(config2, backend) {
+    this.backend = backend;
+    const child = this.#child = spawn2(config2.executable, [config2.model, config2.language, backend], {
+      cwd: path2.dirname(config2.executable),
+      env: workerEnvironment(backend),
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+      shell: false
+    });
+    const stop = () => {
+      void this.close();
+    };
+    child.on("error", stop);
+    child.stdin.on("error", stop);
+    child.stdout.on("error", stop);
+    child.stderr.on("error", stop);
+    child.stderr.resume();
+    child.stdout.on("data", (chunk) => {
+      if (!this.#read) this.invalidate();
+      else this.#read(chunk);
+    });
+    this.#closed = new Promise((resolve) => child.once("close", () => {
+      this.#stopping = true;
+      this.#reject?.();
+      resolve();
+    }));
+  }
+  backend;
+  #child;
+  #closed;
+  #stopping = false;
+  #sequence = 0;
+  #read;
+  #reject;
+  #invalid = false;
+  get invalidReply() {
+    return this.#invalid;
+  }
+  close() {
+    if (!this.#stopping) {
+      this.#stopping = true;
+      this.#child.stdin.destroy();
+      this.#child.kill("SIGKILL");
+    }
+    return this.#closed;
+  }
+  invalidate() {
+    this.#invalid = true;
+    void this.close();
+  }
+  async ready() {
+    if (await this.frame(0, 0) !== this.backend) throw failure();
+  }
+  async transcribe(wav) {
+    const sequence = ++this.#sequence;
+    const frame = Buffer.allocUnsafe(8 + wav.length);
+    frame.writeUInt32LE(sequence);
+    frame.writeUInt32LE(wav.length, 4);
+    wav.copy(frame, 8);
+    return this.frame(sequence, wav.length, frame);
+  }
+  frame(sequence, bytes2, request) {
+    if (this.#stopping || this.#read) return Promise.reject(failure());
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        void this.close();
+      }, 45e3);
+      const payload = Buffer.allocUnsafe(HEADER_SIZE + MAX_REPLY);
+      let used = 0;
+      const clear = () => {
+        clearTimeout(timer);
+        this.#read = this.#reject = void 0;
+      };
+      this.#reject = () => {
+        clear();
+        reject(failure());
+      };
+      this.#read = (chunk) => {
+        if (this.#stopping) return;
+        if (used + chunk.length > payload.length) return this.invalidate();
+        used += chunk.copy(payload, used);
+        if (used < HEADER_SIZE) return;
+        const size = payload.readUInt32LE(8);
+        if (payload.readUInt32LE(0) !== sequence || payload.readUInt32LE(4) !== bytes2 || size > MAX_REPLY || used > HEADER_SIZE + size) {
+          return this.invalidate();
+        }
+        if (used < HEADER_SIZE + size) return;
+        try {
+          const text2 = new TextDecoder("utf-8", { fatal: true }).decode(payload.subarray(HEADER_SIZE, used));
+          clear();
+          resolve(text2);
+        } catch {
+          this.invalidate();
+        }
+      };
+      if (request) this.#child.stdin.write(request);
+    });
+  }
+};
+var WhisperSession = class _WhisperSession {
+  constructor(config2) {
+    this.config = config2;
+    this.#ready = this.start(process.platform === "darwin" && process.arch === "arm64" ? "metal" : "cpu");
+  }
+  config;
+  #active;
+  #ready;
+  #closed = false;
+  static get configured() {
+    return process.env.VDT_WHISPER_WORKER_PATH !== void 0 || process.env.VDT_WHISPER_WORKER_SHA256 !== void 0;
+  }
+  static identity() {
+    const executable = process.env.VDT_WHISPER_WORKER_PATH;
+    const digest = process.env.VDT_WHISPER_WORKER_SHA256;
+    const name = process.platform === "win32" ? "vdt-whisper-worker.exe" : "vdt-whisper-worker";
+    if (!executable || !digest || !path2.isAbsolute(executable) || path2.basename(executable) !== name || !/^[0-9a-f]{64}$/.test(digest)) return;
+    return { executable: path2.normalize(executable), digest };
+  }
+  static open(model2, language) {
+    const identity = this.identity();
+    if (identity) return new _WhisperSession({ ...identity, model: model2, language });
+  }
+  async start(backend) {
+    if (this.#closed) return;
+    const verified = await verifiedWorker(this.config);
+    if (!verified || this.#closed) return;
+    try {
+      const decoder = this.#active = new Decoder(this.config, backend);
+      await decoder.ready();
+      return decoder;
+    } catch {
+      await this.#active?.close();
+      if (backend === "metal") return this.start("cpu");
+      return;
+    }
+  }
+  async transcribe(wav, signal) {
+    signal.throwIfAborted();
+    const stop = () => {
+      void this.close();
+    };
+    const deadline = setTimeout(stop, 45e3);
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+      const decoder = await this.#ready;
+      if (this.#closed) throw failure();
+      if (!decoder) return;
+      try {
+        return await decoder.transcribe(wav);
+      } catch (error63) {
+        await decoder.close();
+        if (this.#closed || decoder.invalidReply) throw error63;
+        if (decoder.backend !== "metal") return;
+        this.#ready = this.start("cpu");
+        const cpu = await this.#ready;
+        if (this.#closed) throw error63;
+        if (!cpu) return;
+        try {
+          return await cpu.transcribe(wav);
+        } catch (cpuError) {
+          if (this.#closed || cpu.invalidReply) throw cpuError;
+          return;
+        }
+      }
+    } finally {
+      clearTimeout(deadline);
+      signal.removeEventListener("abort", stop);
+    }
+  }
+  async close() {
+    this.#closed = true;
+    await this.#active?.close();
+    await this.#ready;
+  }
+};
+
 // ../local-runner/src/speech/notices.ts
 var SPEECH_LICENSE_NOTICES = `Local voice input: whisper.cpp and Whisper model weights
 
@@ -472,7 +695,11 @@ var MODEL_REVISION = "5359861c739e955e79d9a303bcbc70fb988958b1";
 var MODEL_HASHES = {
   tiny: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
   base: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
-  small: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"
+  small: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+  medium: "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208",
+  "large-v3-turbo-q5_0": "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+  "large-v3-turbo": "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
+  "large-v3": "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2"
 };
 var ENGINE_RELEASE = "https://github.com/sjoerdteunisse/whisper.cpp/releases/download/v1.0.0/";
 var ENGINES = {
@@ -542,9 +769,12 @@ function parseSpeechRequest(value) {
   return body;
 }
 function speechDirectory() {
-  if (process.env.VDT_SPEECH_DATA_DIR) return path2.resolve(process.env.VDT_SPEECH_DATA_DIR);
-  const base = process.platform === "darwin" ? path2.join(os2.homedir(), "Library", "Application Support") : process.env.LOCALAPPDATA || path2.join(os2.homedir(), "AppData", "Local");
-  return path2.join(base, "VDT Studio", "speech");
+  if (process.env.VDT_SPEECH_DATA_DIR) return path3.resolve(process.env.VDT_SPEECH_DATA_DIR);
+  const base = process.platform === "darwin" ? path3.join(os2.homedir(), "Library", "Application Support") : process.env.LOCALAPPDATA || path3.join(os2.homedir(), "AppData", "Local");
+  return path3.join(base, "VDT Studio", "speech");
+}
+function fileStamp(stat3) {
+  return [stat3.dev, stat3.ino, stat3.size, stat3.mtimeMs, stat3.ctimeMs].join("/");
 }
 var SpeechRuntime = class {
   directory;
@@ -562,10 +792,12 @@ var SpeechRuntime = class {
   #recognizing = false;
   #captureSession;
   #openingSession = false;
+  #captureClosed = false;
   #tts;
   #renderingTts = false;
   #spokenEvents = /* @__PURE__ */ new Set();
   #verified = /* @__PURE__ */ new Map();
+  #verifying = /* @__PURE__ */ new Map();
   constructor(options = {}) {
     this.directory = options.directory ?? speechDirectory();
     this.#engine = ENGINES[`${options.platform ?? process.platform}-${options.arch ?? process.arch}`];
@@ -581,7 +813,7 @@ var SpeechRuntime = class {
       return this.#appleVoice ? this.#appleVoice.status() : { state: "apple_voice_status", supported: false, recognition: [], voices: [] };
     }
     if (this.#captureSession && Date.now() - this.#captureSession.touchedAt > SESSION_IDLE_MS) {
-      this.closeSession(this.#captureSession.admission.sessionId);
+      await this.closeSession(this.#captureSession.admission.sessionId);
     }
     if (request.operation === "apple_install_offer") return this.appleInstallOffer(request.locale);
     if (request.operation === "apple_install") return this.beginAppleInstall(request);
@@ -632,15 +864,21 @@ var SpeechRuntime = class {
       this.#openingSession = true;
       try {
         await this.requireRecognizer(admitted);
+        if (this.#captureClosed) throw new SpeechError("Voice capture has shut down.", 409);
         const admission = { ...admitted, sessionId: randomUUID2() };
-        this.#captureSession = { admission, touchedAt: Date.now() };
+        const worker = !this.#recognize && admission.stt.providerId === "whisper_local" ? WhisperSession.open(this.modelPath(admission.stt.modelId), admission.language) : void 0;
+        const expiry = setTimeout(() => {
+          void this.closeSession(admission.sessionId);
+        }, SESSION_IDLE_MS);
+        expiry.unref();
+        this.#captureSession = { admission, touchedAt: Date.now(), expiry, worker };
         return admission;
       } finally {
         this.#openingSession = false;
       }
     }
     if (request.operation === "close_session") {
-      this.closeSession(request.sessionId);
+      await this.closeSession(request.sessionId);
       return { state: "closed" };
     }
     const session = this.#captureSession;
@@ -649,15 +887,18 @@ var SpeechRuntime = class {
     }
     if (request.operation === "keep_session") {
       session.touchedAt = Date.now();
+      session.expiry.refresh();
       return { state: "active" };
     }
     if (request.operation === "transcribe") {
       session.touchedAt = Date.now();
+      session.expiry.refresh();
       return this.transcribe(request, session.admission);
     }
     const job = this.#jobs.get(request.jobId);
     if (!job || job.sessionId !== request.sessionId) throw new SpeechError("This transcription has expired. Start dictation again.", 404);
     session.touchedAt = Date.now();
+    session.expiry.refresh();
     job.updated = Date.now();
     if (request.operation === "cancel") {
       job.controller.abort();
@@ -780,14 +1021,22 @@ var SpeechRuntime = class {
     });
     return setup.result;
   }
-  closeSession(sessionId) {
+  /** Called on private host disconnect, including while model verification is pending. */
+  async shutdownCapture() {
+    this.#captureClosed = true;
+    if (this.#captureSession) await this.closeSession(this.#captureSession.admission.sessionId);
+  }
+  async closeSession(sessionId) {
     if (this.#captureSession?.admission.sessionId !== sessionId) return;
+    const { expiry, worker } = this.#captureSession;
+    clearTimeout(expiry);
     this.#captureSession = void 0;
     for (const [jobId, job] of this.#jobs) {
       if (job.sessionId !== sessionId) continue;
       job.controller.abort();
       this.#jobs.delete(jobId);
     }
+    await worker?.close();
   }
   async requireRecognizer(admission) {
     if (admission.stt.providerId === "apple_local") {
@@ -797,40 +1046,61 @@ var SpeechRuntime = class {
       }
       return;
     }
-    const status = await this.status();
+    const status = await this.status(admission.stt.modelId);
     if (!status.engineReady || !status.installedModels.includes(admission.stt.modelId)) {
       throw new SpeechError("Download the selected speech model in Settings \u2192 Voice input first.", 409);
     }
   }
-  async status() {
-    const engineReady = Boolean(this.#engine && await this.verifiedFile(this.enginePath(), this.#engine.binarySha256));
-    const installed = await Promise.all(SPEECH_MODELS.map(async (model2) => await this.verifiedFile(this.modelPath(model2.id), MODEL_HASHES[model2.id], model2.bytes) ? model2.id : void 0));
+  async status(selectedModel) {
+    const worker = WhisperSession.identity();
+    const engineReady = Boolean(this.#engine && (worker && await this.verifiedFile(worker.executable, worker.digest) || await this.verifiedLegacyEngine()));
+    const models = selectedModel ? SPEECH_MODELS.filter((model2) => model2.id === selectedModel) : SPEECH_MODELS;
+    const installed = await Promise.all(models.map(async (model2) => await this.verifiedFile(this.modelPath(model2.id), MODEL_HASHES[model2.id], model2.bytes) ? model2.id : void 0));
     return {
       supported: Boolean(this.#engine),
       engineReady,
       installedModels: installed.filter((id3) => Boolean(id3)),
+      ...this.#engine ? { recommendedModel: os2.availableParallelism() >= 4 && os2.totalmem() >= 8 * 1024 ** 3 ? "small" : "base" } : {},
       installation: { ...this.#installation },
       ...!this.#engine ? { message: "Local voice input supports macOS (Apple silicon / Intel) and Windows x64." } : {}
     };
   }
   modelPath(id3) {
-    return path2.join(this.directory, `ggml-${id3}.bin`);
+    return path3.join(this.directory, `ggml-${id3}.bin`);
   }
   enginePath() {
-    return path2.join(this.directory, this.#engine?.file ?? "unavailable");
+    return path3.join(this.directory, this.#engine?.file ?? "unavailable");
+  }
+  async verifiedLegacyEngine() {
+    return Boolean(this.#engine && await this.verifiedFile(this.enginePath(), this.#engine.binarySha256));
   }
   async verifiedFile(file2, digest, size) {
     if (!/^[a-f0-9]{64}$/.test(digest)) return false;
     try {
-      const stat3 = await lstat2(file2);
+      const stat3 = await lstat3(file2);
       if (!stat3.isFile() || stat3.isSymbolicLink() || size !== void 0 && stat3.size !== size) return false;
-      const cached2 = this.#verified.get(file2);
-      if (cached2?.size === stat3.size && cached2.mtime === stat3.mtimeMs) return true;
-      const hash3 = createHash2("sha256");
-      for await (const chunk of createReadStream(file2)) hash3.update(chunk);
-      if (hash3.digest("hex") !== digest) return false;
-      this.#verified.set(file2, { size: stat3.size, mtime: stat3.mtimeMs });
-      return true;
+      if (size === void 0 && (stat3.size <= 0 || stat3.size > 64 * 1024 ** 2 || process.platform !== "win32" && !(stat3.mode & 73))) return false;
+      const stamp = fileStamp(stat3);
+      const identity = digest + ":" + stamp;
+      if (this.#verified.get(file2) === identity) return true;
+      const key2 = file2 + ":" + identity;
+      const active = this.#verifying.get(key2);
+      if (active) return await active;
+      const check2 = (async () => {
+        const hash3 = createHash3("sha256");
+        for await (const chunk of createReadStream(file2, { highWaterMark: 1024 * 1024 })) hash3.update(chunk);
+        if (hash3.digest("hex") !== digest) return false;
+        const current = await lstat3(file2);
+        if (!current.isFile() || fileStamp(current) !== stamp) return false;
+        this.#verified.set(file2, identity);
+        return true;
+      })();
+      this.#verifying.set(key2, check2);
+      try {
+        return await check2;
+      } finally {
+        this.#verifying.delete(key2);
+      }
     } catch {
       return false;
     }
@@ -841,16 +1111,20 @@ var SpeechRuntime = class {
     this.#installController = controller;
     try {
       await mkdir(this.directory, { recursive: true, mode: 448 });
-      if ((await lstat2(this.directory)).isSymbolicLink()) throw new SpeechError("The voice input directory must not be a symbolic link.");
+      if ((await lstat3(this.directory)).isSymbolicLink()) throw new SpeechError("The voice input directory must not be a symbolic link.");
       const model2 = SPEECH_MODELS.find((entry) => entry.id === modelId);
-      const disk = await statfs(this.directory);
-      if (disk.bavail * disk.bsize < model2.bytes * 2 + 256 * 1024 * 1024) throw new SpeechError("Free at least 1.5 GB of disk space before installing a speech model.");
       const status = await this.status();
-      if (status.engineReady && status.installedModels.includes(modelId) && this.#installation.state === "ready") {
-        this.#installController = void 0;
-        return status;
+      if (!status.engineReady && WhisperSession.configured) {
+        throw new SpeechError("The bundled speech engine could not be verified. Reinstall VDT Studio.", 409);
       }
-      this.#installation = { state: "downloading", phase: "engine", modelId, downloadedBytes: 0, totalBytes: model2.bytes + this.#engine.bytes };
+      const modelBytes = status.installedModels.includes(modelId) ? 0 : model2.bytes;
+      const engineBytes = status.engineReady ? 0 : this.#engine.bytes;
+      const disk = await statfs(this.directory);
+      const required2 = speechSetupSpace(modelBytes);
+      if (disk.bavail * disk.bsize < required2.bytes) {
+        throw new SpeechError(`Installing ${model2.label} requires ${required2.label} of free disk space.`);
+      }
+      this.#installation = { state: "downloading", phase: status.engineReady ? "model" : "engine", modelId, downloadedBytes: 0, totalBytes: modelBytes + engineBytes };
       void this.performInstall(modelId, status, controller).finally(() => {
         this.#installController = void 0;
       });
@@ -864,30 +1138,40 @@ var SpeechRuntime = class {
     const engine = this.#engine;
     let staging;
     try {
-      staging = await mkdtemp2(path2.join(this.directory, ".install-"));
+      staging = await mkdtemp2(path3.join(this.directory, ".install-"));
       if (!initial.engineReady) {
-        const archive = path2.join(staging, "engine.zip");
+        const archive = path3.join(staging, "engine.zip");
         const asset = engine.file.replace(/\.exe$/, "");
         await this.download("downloadUrl" in engine ? engine.downloadUrl : `${ENGINE_RELEASE}${asset}.zip`, archive, engine.bytes, engine.sha256, controller.signal);
         const binary = extractPinnedExecutable(await readFile(archive), engine.file);
-        const target = path2.join(staging, engine.file);
-        await writeFile(target, binary, { flag: "wx", mode: 448 });
-        await chmod(target, 448);
-        if (createHash2("sha256").update(binary).digest("hex") !== engine.binarySha256) throw new SpeechError("Speech engine verification failed.");
+        const target2 = path3.join(staging, engine.file);
+        await writeFile(target2, binary, { flag: "wx", mode: 448 });
+        await chmod(target2, 448);
+        if (createHash3("sha256").update(binary).digest("hex") !== engine.binarySha256) throw new SpeechError("Speech engine verification failed.");
         controller.signal.throwIfAborted();
-        await rename(target, this.enginePath());
+        await rename(target2, this.enginePath());
       }
       this.#installation.phase = "model";
-      if (!initial.installedModels.includes(modelId)) {
+      const newModel = !initial.installedModels.includes(modelId);
+      const target = newModel ? path3.join(staging, `ggml-${modelId}.bin`) : this.modelPath(modelId);
+      if (newModel) {
         const model2 = SPEECH_MODELS.find((entry) => entry.id === modelId);
-        const target = path2.join(staging, "model.bin");
         await this.download(`https://huggingface.co/ggerganov/whisper.cpp/resolve/${MODEL_REVISION}/ggml-${modelId}.bin`, target, model2.bytes, MODEL_HASHES[modelId], controller.signal);
         controller.signal.throwIfAborted();
-        await rename(target, this.modelPath(modelId));
       }
       this.#installation = { ...this.#installation, state: "verifying", downloadedBytes: this.#installation.totalBytes };
-      await this.recognize(this.modelPath(modelId), pcmWave(new Float32Array(SPEECH_SAMPLE_RATE)), "en", controller.signal);
-      await writeFile(path2.join(this.directory, "LICENSES.txt"), SPEECH_LICENSE_NOTICES, { mode: 384 });
+      const silence = Buffer.from(pcmWave(new Float32Array(SPEECH_SAMPLE_RATE)));
+      const probe = WhisperSession.open(target, "en");
+      try {
+        if (await probe?.transcribe(silence, controller.signal) === void 0) {
+          await this.recognizeWithVerifiedCli(target, silence, "en", controller.signal);
+        }
+      } finally {
+        await probe?.close();
+      }
+      await writeFile(path3.join(this.directory, "LICENSES.txt"), SPEECH_LICENSE_NOTICES, { mode: 384 });
+      controller.signal.throwIfAborted();
+      if (newModel) await rename(target, this.modelPath(modelId));
       this.#installation = { ...this.#installation, state: "ready" };
     } catch (error63) {
       this.#installation = {
@@ -900,7 +1184,7 @@ var SpeechRuntime = class {
     }
   }
   async download(url2, file2, expectedBytes, digest, signal) {
-    const timeout = AbortSignal.timeout(15 * 6e4);
+    const timeout = AbortSignal.timeout(Math.max(15 * 6e4, Math.ceil(expectedBytes / 1024 ** 2) * 1e3));
     const combined = AbortSignal.any([signal, timeout]);
     let response;
     for (let redirects = 0; redirects < 8; redirects++) {
@@ -915,8 +1199,8 @@ var SpeechRuntime = class {
       } else break;
     }
     if (!response?.ok || !response.body) throw new SpeechError("The download is unavailable. Check your connection and try again.");
-    const output2 = await open2(file2, "wx", 384);
-    const hash3 = createHash2("sha256");
+    const output2 = await open3(file2, "wx", 384);
+    const hash3 = createHash3("sha256");
     let bytes2 = 0;
     try {
       const reader = response.body.getReader();
@@ -957,12 +1241,26 @@ var SpeechRuntime = class {
       this.#jobs.delete(request.jobId);
       throw error63;
     }
-    const recognize = this.#recognize ?? this.recognize.bind(this);
-    void Promise.resolve().then(() => {
+    const recognize = this.#recognize ?? this.recognizeWithVerifiedCli.bind(this);
+    void Promise.resolve().then(async () => {
       job.controller.signal.throwIfAborted();
       if (admission.stt.providerId === "apple_local") {
         if (!this.#appleVoice || admission.language === "auto") throw new SpeechError("Apple recognition is unavailable.", 409);
         return this.#appleVoice.recognize(wav, admission.language, job.controller.signal);
+      }
+      const session = this.#captureSession;
+      if (session?.admission !== admission) throw new SpeechError("Voice session expired.", 404);
+      if (session.worker) {
+        try {
+          const text2 = await session.worker.transcribe(wav, job.controller.signal);
+          if (text2 !== void 0) return cleanTranscript(text2);
+        } catch (error63) {
+          const worker = session.worker;
+          session.worker = void 0;
+          await worker.close();
+          throw error63;
+        }
+        job.controller.signal.throwIfAborted();
       }
       return recognize(this.modelPath(admission.stt.modelId), wav, admission.language, job.controller.signal);
     }).then((text2) => {
@@ -974,6 +1272,14 @@ var SpeechRuntime = class {
       job.updated = Date.now();
     });
     return { state: "processing" };
+  }
+  async recognizeWithVerifiedCli(model2, wav, language, signal) {
+    signal.throwIfAborted();
+    if (!await this.verifiedLegacyEngine()) {
+      throw new SpeechError("Local recognition could not start. Check your VDT Studio installation.", 409);
+    }
+    signal.throwIfAborted();
+    return this.recognize(model2, wav, language, signal);
   }
   async recognize(model2, wav, language, signal) {
     const output2 = await runWhisper(this.enginePath(), [
@@ -995,9 +1301,12 @@ var SpeechRuntime = class {
       "1",
       "-ng"
     ], this.directory, wav, signal);
-    return output2.replace(/\[(?:BLANK_AUDIO|SILENCE|MUSIC|NO_SPEECH)\]/gi, "").trim();
+    return cleanTranscript(output2);
   }
 };
+function cleanTranscript(text2) {
+  return text2.replace(/\[(?:BLANK_AUDIO|SILENCE|MUSIC|NO_SPEECH)\]/gi, "").trim();
+}
 function allowedDownloadHost(host) {
   return ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com", "huggingface.co"].includes(host) || host.endsWith(".huggingface.co") || host.endsWith(".hf.co");
 }
@@ -1035,7 +1344,7 @@ function runWhisper(binary, args, cwd, wav, signal) {
     signal.throwIfAborted();
     const environment = { ...process.env, GGML_METAL_DEVICES: "0" };
     delete environment.GGML_BACKEND_PATH;
-    const child = spawn2(binary, args, { cwd, env: environment, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, shell: false });
+    const child = spawn3(binary, args, { cwd, env: environment, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, shell: false });
     const outputDecoder = new StringDecoder("utf8");
     let output2 = "";
     let diagnostics = "";
@@ -1068,7 +1377,7 @@ function runWhisper(binary, args, cwd, wav, signal) {
       signal.removeEventListener("abort", stop);
       const acknowledged = diagnostics.split(/\r?\n/).slice(0, -1).includes(`read_audio_data: read ${wav.byteLength} bytes from stdin`);
       if (failed || code !== 0 || !acknowledged) {
-        reject(new SpeechError("Local recognition failed. Try the Tiny model or restart dictation."));
+        reject(new SpeechError("Local recognition failed. Choose a smaller model or restart dictation."));
       } else {
         resolve(output2 + outputDecoder.end());
       }
@@ -1079,9 +1388,10 @@ function runWhisper(binary, args, cwd, wav, signal) {
 }
 var globalSpeech = globalThis;
 function getSpeechRuntime(options = {}) {
-  if (globalSpeech.__vdtSpeechRuntimeRevision !== 9) {
+  if (globalSpeech.__vdtSpeechRuntimeRevision !== 10) {
+    void globalSpeech.__vdtSpeechRuntime?.shutdownCapture?.();
     globalSpeech.__vdtSpeechRuntime = new SpeechRuntime(options);
-    globalSpeech.__vdtSpeechRuntimeRevision = 9;
+    globalSpeech.__vdtSpeechRuntimeRevision = 10;
   }
   return globalSpeech.__vdtSpeechRuntime ??= new SpeechRuntime(options);
 }
@@ -1384,39 +1694,39 @@ function validateDataDiscoveryOutput(schemaId, value) {
   const errors = validate(DATA_DISCOVERY_JSON_SCHEMAS[schemaId], value, "$");
   return { valid: errors.length === 0, errors };
 }
-function validate(schema, value, path16) {
+function validate(schema, value, path17) {
   if (Array.isArray(schema.anyOf)) {
-    const results = schema.anyOf.map((branch) => validate(branch, value, path16));
+    const results = schema.anyOf.map((branch) => validate(branch, value, path17));
     return results.some((errors2) => errors2.length === 0) ? [] : results.flat().slice(0, 16);
   }
   const errors = [];
   if (schema.type === "object") {
-    if (!record(value)) return [`${path16} must be an object.`];
+    if (!record(value)) return [`${path17} must be an object.`];
     const properties = schema.properties;
-    for (const key2 of schema.required) if (!Object.hasOwn(value, key2)) errors.push(`${path16}.${key2} is required.`);
+    for (const key2 of schema.required) if (!Object.hasOwn(value, key2)) errors.push(`${path17}.${key2} is required.`);
     for (const [key2, item] of Object.entries(value)) {
-      if (!Object.hasOwn(properties, key2)) errors.push(`${path16}.${key2} is not an approved field.`);
-      else errors.push(...validate(properties[key2], item, `${path16}.${key2}`));
+      if (!Object.hasOwn(properties, key2)) errors.push(`${path17}.${key2} is not an approved field.`);
+      else errors.push(...validate(properties[key2], item, `${path17}.${key2}`));
     }
   } else if (schema.type === "array") {
-    if (!Array.isArray(value)) return [`${path16} must be an array.`];
-    if (typeof schema.minItems === "number" && value.length < schema.minItems) errors.push(`${path16} has too few items.`);
-    if (typeof schema.maxItems === "number" && value.length > schema.maxItems) errors.push(`${path16} has too many items.`);
-    value.forEach((item, index) => errors.push(...validate(schema.items, item, `${path16}[${index}]`)));
+    if (!Array.isArray(value)) return [`${path17} must be an array.`];
+    if (typeof schema.minItems === "number" && value.length < schema.minItems) errors.push(`${path17} has too few items.`);
+    if (typeof schema.maxItems === "number" && value.length > schema.maxItems) errors.push(`${path17} has too many items.`);
+    value.forEach((item, index) => errors.push(...validate(schema.items, item, `${path17}[${index}]`)));
   } else if (schema.type === "string") {
-    if (typeof value !== "string") return [`${path16} must be a string.`];
-    if (typeof schema.minLength === "number" && value.length < schema.minLength) errors.push(`${path16} is too short.`);
-    if (typeof schema.maxLength === "number" && value.length > schema.maxLength) errors.push(`${path16} is too long.`);
-    if (typeof schema.pattern === "string" && !new RegExp(schema.pattern).test(value)) errors.push(`${path16} has an invalid format.`);
+    if (typeof value !== "string") return [`${path17} must be a string.`];
+    if (typeof schema.minLength === "number" && value.length < schema.minLength) errors.push(`${path17} is too short.`);
+    if (typeof schema.maxLength === "number" && value.length > schema.maxLength) errors.push(`${path17} is too long.`);
+    if (typeof schema.pattern === "string" && !new RegExp(schema.pattern).test(value)) errors.push(`${path17} has an invalid format.`);
   } else if (schema.type === "number" || schema.type === "integer") {
-    if (typeof value !== "number" || !Number.isFinite(value)) return [`${path16} must be a finite number.`];
-    if (schema.type === "integer" && !Number.isInteger(value)) errors.push(`${path16} must be an integer.`);
-    if (typeof schema.minimum === "number" && value < schema.minimum) errors.push(`${path16} is below the minimum.`);
-    if (typeof schema.maximum === "number" && value > schema.maximum) errors.push(`${path16} exceeds the maximum.`);
-    if (typeof schema.exclusiveMinimum === "number" && value <= schema.exclusiveMinimum) errors.push(`${path16} must be greater than ${schema.exclusiveMinimum}.`);
+    if (typeof value !== "number" || !Number.isFinite(value)) return [`${path17} must be a finite number.`];
+    if (schema.type === "integer" && !Number.isInteger(value)) errors.push(`${path17} must be an integer.`);
+    if (typeof schema.minimum === "number" && value < schema.minimum) errors.push(`${path17} is below the minimum.`);
+    if (typeof schema.maximum === "number" && value > schema.maximum) errors.push(`${path17} exceeds the maximum.`);
+    if (typeof schema.exclusiveMinimum === "number" && value <= schema.exclusiveMinimum) errors.push(`${path17} must be greater than ${schema.exclusiveMinimum}.`);
   }
-  if ("const" in schema && schema.const !== value) errors.push(`${path16} must equal ${String(schema.const)}.`);
-  if (Array.isArray(schema.enum) && !schema.enum.includes(value)) errors.push(`${path16} is not an allowed value.`);
+  if ("const" in schema && schema.const !== value) errors.push(`${path17} must equal ${String(schema.const)}.`);
+  if (Array.isArray(schema.enum) && !schema.enum.includes(value)) errors.push(`${path17} is not an allowed value.`);
   return errors;
 }
 
@@ -1659,8 +1969,8 @@ var FormulaParser = class {
     throw new FormulaParseError("Expected a number, reference, or parenthesized expression.");
   }
   parseCall(name) {
-    const open5 = this.advance();
-    if (open5.type !== "left_paren") {
+    const open6 = this.advance();
+    if (open6.type !== "left_paren") {
       throw new FormulaParseError("Expected '(' after function name.");
     }
     if (this.peek().type === "right_paren") {
@@ -1862,7 +2172,7 @@ function validateFormulaUnits(node3, expression, nodes, enforcePercentageScale =
     if (!unit) report(key2, `The unit of \u201C${target.name}\u201D is missing or cannot be checked. Set a unit to verify the formula for \u201C${node3.name}\u201D.`, verifyTime ? "error" : "warning");
     return unit;
   };
-  const add = (left, right, path16, operator) => {
+  const add = (left, right, path17, operator) => {
     if (left.literal && right.literal) {
       const a = left.coefficient, b = right.coefficient;
       return { unit: {}, literal: true, coefficient: a === void 0 || b === void 0 ? void 0 : operator === "+" ? a + b : operator === "-" ? a - b : operator.startsWith("min") ? Math.min(a, b) : Math.max(a, b) };
@@ -1874,7 +2184,7 @@ function validateFormulaUnits(node3, expression, nodes, enforcePercentageScale =
       const leftToRight = matchUnits(left.unit, right.unit, left.coefficient);
       if (rightToLeft === true || leftToRight === true) return { unit: rightToLeft ? left.unit : right.unit, literal: false, coefficient: void 0 };
       const scaleHint = (enforcePercentageScale || verifyTime) && left.unit["%"] !== right.unit["%"] ? percentScaleHint : "";
-      report(path16, `Formula for \u201C${node3.name}\u201D combines ${rightToLeft === void 0 ? "unverified custom" : "incompatible"} units with ${operator}: \u201C${formatUnit(left.unit)}\u201D and \u201C${formatUnit(right.unit)}\u201D.${scaleHint}`, rightToLeft === void 0 && !verifyTime ? "warning" : "error");
+      report(path17, `Formula for \u201C${node3.name}\u201D combines ${rightToLeft === void 0 ? "unverified custom" : "incompatible"} units with ${operator}: \u201C${formatUnit(left.unit)}\u201D and \u201C${formatUnit(right.unit)}\u201D.${scaleHint}`, rightToLeft === void 0 && !verifyTime ? "warning" : "error");
     }
     return {
       unit: left.unit && right.unit ? left.unit : void 0,
@@ -1882,19 +2192,19 @@ function validateFormulaUnits(node3, expression, nodes, enforcePercentageScale =
       coefficient: left.coefficient === right.coefficient ? left.coefficient : void 0
     };
   };
-  const visit2 = (ast, path16) => {
+  const visit2 = (ast, path17) => {
     if (ast.type === "number") return { unit: {}, literal: true, coefficient: ast.value };
     if (ast.type === "reference") {
       const target = nodes.get(ast.name);
       return { unit: target ? readUnit(target, `reference-${ast.name}`) : void 0, literal: false, coefficient: 1 };
     }
     if (ast.type === "unary") {
-      const result = visit2(ast.expression, `${path16}-unary`);
+      const result = visit2(ast.expression, `${path17}-unary`);
       return { ...result, coefficient: result.coefficient === void 0 ? void 0 : -result.coefficient };
     }
-    if (ast.type === "call") return ast.args.map((arg, index) => visit2(arg, `${path16}-${index}`)).reduce((left2, right2, index) => add(left2, right2, `${path16}-${index}`, `${ast.name}(...)`));
-    const left = visit2(ast.left, `${path16}-left`), right = visit2(ast.right, `${path16}-right`);
-    if (ast.operator === "+" || ast.operator === "-") return add(left, right, path16, ast.operator);
+    if (ast.type === "call") return ast.args.map((arg, index) => visit2(arg, `${path17}-${index}`)).reduce((left2, right2, index) => add(left2, right2, `${path17}-${index}`, `${ast.name}(...)`));
+    const left = visit2(ast.left, `${path17}-left`), right = visit2(ast.right, `${path17}-right`);
+    if (ast.operator === "+" || ast.operator === "-") return add(left, right, path17, ast.operator);
     const multiply = ast.operator === "*";
     const unit = left.unit && right.unit ? combine(left.unit, right.unit, multiply ? 1 : -1) : void 0;
     const coefficient = left.coefficient === void 0 || right.coefficient === void 0 ? void 0 : multiply ? left.coefficient * right.coefficient : left.coefficient / right.coefficient;
@@ -2347,6 +2657,7 @@ var KPI_SUGGESTION_LIMITS = {
   outputTokens: 2048,
   apiTimeoutMs: 15e3,
   cliTimeoutMs: 3e4,
+  ollamaForegroundTimeoutMs: 6e4,
   contextNodes: 32,
   businessContextChars: 8e3,
   ttlMs: 7 * 24 * 60 * 60 * 1e3
@@ -4546,10 +4857,10 @@ function validateRegisteredSchemaDetailed(schemaId, output2) {
   }
   return { valid: true, errors: [] };
 }
-function validateJsonSchemaSubset(schema, value, path16 = "$") {
+function validateJsonSchemaSubset(schema, value, path17 = "$") {
   if (!isRecord2(schema)) return { valid: true, errors: [] };
   if (Array.isArray(schema.anyOf)) {
-    const branchResults = schema.anyOf.map((branch) => validateJsonSchemaSubset(branch, value, path16));
+    const branchResults = schema.anyOf.map((branch) => validateJsonSchemaSubset(branch, value, path17));
     if (branchResults.some((result) => result.valid)) {
       return { valid: true, errors: [] };
     }
@@ -4562,57 +4873,57 @@ function validateJsonSchemaSubset(schema, value, path16 = "$") {
   const type = schema.type;
   if (type === "object") {
     if (!isRecord2(value)) {
-      return { valid: false, errors: [`${path16} must be an object.`] };
+      return { valid: false, errors: [`${path17} must be an object.`] };
     }
     const properties = isRecord2(schema.properties) ? schema.properties : {};
     const required2 = Array.isArray(schema.required) ? schema.required.filter((key2) => typeof key2 === "string") : [];
     for (const key2 of required2) {
-      if (!(key2 in value)) errors.push(`${path16}.${key2} is required.`);
+      if (!(key2 in value)) errors.push(`${path17}.${key2} is required.`);
     }
     if (schema.additionalProperties === false) {
       for (const key2 of Object.keys(value)) {
-        if (!(key2 in properties)) errors.push(`${path16}.${key2} is not an approved field.`);
+        if (!(key2 in properties)) errors.push(`${path17}.${key2} is not an approved field.`);
       }
     }
     for (const [key2, propertySchema] of Object.entries(properties)) {
-      if (key2 in value) errors.push(...validateJsonSchemaSubset(propertySchema, value[key2], `${path16}.${key2}`).errors);
+      if (key2 in value) errors.push(...validateJsonSchemaSubset(propertySchema, value[key2], `${path17}.${key2}`).errors);
     }
   } else if (type === "array") {
     if (!Array.isArray(value)) {
-      return { valid: false, errors: [`${path16} must be an array.`] };
+      return { valid: false, errors: [`${path17} must be an array.`] };
     }
     if (typeof schema.minItems === "number" && value.length < schema.minItems) {
-      errors.push(`${path16} must contain at least ${schema.minItems} item(s).`);
+      errors.push(`${path17} must contain at least ${schema.minItems} item(s).`);
     }
     if (typeof schema.maxItems === "number" && value.length > schema.maxItems) {
-      errors.push(`${path16} must contain at most ${schema.maxItems} item(s).`);
+      errors.push(`${path17} must contain at most ${schema.maxItems} item(s).`);
     }
     value.forEach((item, index) => {
-      errors.push(...validateJsonSchemaSubset(schema.items, item, `${path16}[${index}]`).errors);
+      errors.push(...validateJsonSchemaSubset(schema.items, item, `${path17}[${index}]`).errors);
     });
   } else if (type === "string") {
     if (typeof value !== "string") {
-      return { valid: false, errors: [`${path16} must be a string.`] };
+      return { valid: false, errors: [`${path17} must be a string.`] };
     }
     if (typeof schema.maxLength === "number" && value.length > schema.maxLength) {
-      errors.push(`${path16} must be at most ${schema.maxLength} character(s).`);
+      errors.push(`${path17} must be at most ${schema.maxLength} character(s).`);
     }
   } else if (type === "number") {
     if (typeof value !== "number" || !Number.isFinite(value)) {
-      return { valid: false, errors: [`${path16} must be a finite number.`] };
+      return { valid: false, errors: [`${path17} must be a finite number.`] };
     }
     if (typeof schema.minimum === "number" && value < schema.minimum) {
-      errors.push(`${path16} must be at least ${schema.minimum}.`);
+      errors.push(`${path17} must be at least ${schema.minimum}.`);
     }
     if (typeof schema.maximum === "number" && value > schema.maximum) {
-      errors.push(`${path16} must be at most ${schema.maximum}.`);
+      errors.push(`${path17} must be at most ${schema.maximum}.`);
     }
   } else if (type === "boolean") {
     if (typeof value !== "boolean") {
-      return { valid: false, errors: [`${path16} must be a boolean.`] };
+      return { valid: false, errors: [`${path17} must be a boolean.`] };
     }
   }
-  if ("const" in schema && value !== schema.const) errors.push(`${path16} must equal ${String(schema.const)}.`);
+  if ("const" in schema && value !== schema.const) errors.push(`${path17} must equal ${String(schema.const)}.`);
   return { valid: errors.length === 0, errors };
 }
 
@@ -4937,19 +5248,19 @@ function evaluateClaudeVersion(version2) {
 }
 
 // ../model-bridge/src/subscription-cli/executable-scope.ts
-import { lstat as lstat3, realpath as realpath3 } from "node:fs/promises";
-import path3 from "node:path";
+import { lstat as lstat4, realpath as realpath3 } from "node:fs/promises";
+import path4 from "node:path";
 function inside(root, candidate) {
-  const relative = path3.relative(root, candidate);
-  return relative === "" || !relative.startsWith(`..${path3.sep}`) && relative !== ".." && !path3.isAbsolute(relative);
+  const relative = path4.relative(root, candidate);
+  return relative === "" || !relative.startsWith(`..${path4.sep}`) && relative !== ".." && !path4.isAbsolute(relative);
 }
 async function currentWorkspaceRoot() {
   const cwd = await realpath3(process.cwd());
   let root = cwd;
   let directory = cwd;
   for (let level = 0; level < 12; level += 1) {
-    if (await lstat3(path3.join(directory, ".git")).catch(() => void 0) || await lstat3(path3.join(directory, "pnpm-workspace.yaml")).catch(() => void 0)) root = directory;
-    const parent = path3.dirname(directory);
+    if (await lstat4(path4.join(directory, ".git")).catch(() => void 0) || await lstat4(path4.join(directory, "pnpm-workspace.yaml")).catch(() => void 0)) root = directory;
+    const parent = path4.dirname(directory);
     if (parent === directory) break;
     directory = parent;
   }
@@ -4957,12 +5268,44 @@ async function currentWorkspaceRoot() {
 }
 
 // ../model-bridge/src/subscription-cli/codex/executable-selection.ts
-import { execFile as execFile2, spawn as spawn3 } from "node:child_process";
-import { constants as constants2 } from "node:fs";
-import { access, lstat as lstat4, mkdtemp as mkdtemp3, realpath as realpath4, rm as rm3 } from "node:fs/promises";
+import { execFile as execFile2, spawn as spawn4 } from "node:child_process";
+import { constants as constants3 } from "node:fs";
+import { access, lstat as lstat6, mkdtemp as mkdtemp3, realpath as realpath4, rm as rm3 } from "node:fs/promises";
 import os3 from "node:os";
-import path4 from "node:path";
+import path5 from "node:path";
 import { StringDecoder as StringDecoder2 } from "node:string_decoder";
+
+// ../model-bridge/src/subscription-cli/codex/constants.ts
+var CODEX_BACKEND_ID = "codex_subscription";
+var CODEX_FAST_SERVICE_TIER_ARGS = Object.freeze(["-c", 'service_tier="fast"']);
+var CODEX_MODEL_CATALOG_MAX_BYTES = 2 * 1024 * 1024;
+
+// ../model-bridge/src/subscription-cli/codex/windows-executable.ts
+import { lstat as lstat5 } from "node:fs/promises";
+import { win32 } from "node:path";
+function localWindowsPath(value) {
+  return /^[a-z]:[\\/]/i.test(value) && !/[\0";]/.test(value) && !value.slice(2).includes(":");
+}
+async function windowsCodexCandidates(directory, arch = process.arch, regularFile = async (candidate) => (await lstat5(candidate).catch(() => void 0))?.isFile() === true) {
+  if (!localWindowsPath(directory)) return [];
+  const candidates = [win32.join(directory, "codex.exe")];
+  if (arch !== "x64" && arch !== "arm64") return candidates;
+  const packageRoot = win32.join(directory, "node_modules", "@openai", "codex");
+  if (!await regularFile(win32.join(directory, "codex.cmd")) || !await regularFile(win32.join(packageRoot, "bin", "codex.js"))) return candidates;
+  const platformPackage = "codex-win32-" + arch;
+  const triple = (arch === "x64" ? "x86_64" : "aarch64") + "-pc-windows-msvc";
+  const roots = [
+    win32.join(packageRoot, "node_modules", "@openai", platformPackage),
+    win32.join(directory, "node_modules", "@openai", platformPackage),
+    packageRoot
+  ];
+  for (const root of roots) {
+    for (const bin of ["bin", "codex"]) candidates.push(win32.join(root, "vendor", triple, bin, "codex.exe"));
+  }
+  return candidates;
+}
+
+// ../model-bridge/src/subscription-cli/codex/executable-selection.ts
 var CODEX_SELECTION_LIMITS = Object.freeze({
   maxDirectories: 128,
   maxCandidates: 8,
@@ -5001,24 +5344,24 @@ function compareVersions(left, right) {
 }
 async function candidatesOnPath(options) {
   const platform = options.platform ?? process.platform;
-  const pathApi = platform === "win32" ? path4.win32 : path4.posix;
+  const pathApi = platform === "win32" ? path5.win32 : path5.posix;
   const env = options.env ?? process.env;
-  const appDirectories = options.applicationDirectories ?? (platform === "darwin" && options.path === void 0 ? ["/Applications", ...env.HOME && path4.posix.isAbsolute(env.HOME) ? [path4.posix.join(env.HOME, "Applications")] : []].map((directory) => path4.posix.join(directory, "ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS")) : []);
+  const appDirectories = options.applicationDirectories ?? (platform === "darwin" && options.path === void 0 ? ["/Applications", ...env.HOME && path5.posix.isAbsolute(env.HOME) ? [path5.posix.join(env.HOME, "Applications")] : []].map((directory) => path5.posix.join(directory, "ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS")) : []);
   const directories = [...(options.path ?? env.PATH ?? "").split(platform === "win32" ? ";" : ":"), ...appDirectories].filter((directory) => pathApi.isAbsolute(directory) && !directory.includes("\0")).slice(0, CODEX_SELECTION_LIMITS.maxDirectories);
-  const extensions = platform === "win32" ? ["", ...(options.pathExt ?? env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").map((part) => part.trim().toLowerCase())] : [""];
   const workspace = await currentWorkspaceRoot();
   const seen = /* @__PURE__ */ new Set();
   for (const directory of directories) {
-    for (const extension of extensions) {
-      if (!/^(?:|\.[a-z0-9]+)$/.test(extension)) continue;
-      const candidate = pathApi.join(directory, `codex${extension}`);
+    if (inside(workspace, directory)) continue;
+    const candidates = platform === "win32" ? await windowsCodexCandidates(directory) : [pathApi.join(directory, "codex")];
+    for (const candidate of candidates) {
       if (inside(workspace, candidate)) continue;
       try {
-        const info = await lstat4(candidate);
+        const info = await lstat6(candidate);
         if (!info.isFile() && !info.isSymbolicLink()) continue;
         const resolved = await realpath4(candidate);
-        if (!path4.isAbsolute(resolved) || inside(workspace, resolved) || !(await lstat4(resolved)).isFile()) continue;
-        await access(resolved, constants2.X_OK);
+        if (platform === "win32" && (!localWindowsPath(resolved) || !/\.exe$/i.test(resolved))) continue;
+        if (!path5.isAbsolute(resolved) || inside(workspace, resolved) || !(await lstat6(resolved)).isFile()) continue;
+        await access(resolved, constants3.X_OK);
         if (options.executableCheck && !await options.executableCheck(candidate)) continue;
         seen.add(resolved);
         if (seen.size >= CODEX_SELECTION_LIMITS.maxCandidates) return [...seen];
@@ -5041,7 +5384,7 @@ async function probeOwnedCliVersion(executable, cwd, env, options, versionArgs =
 async function probeOwnedCliOutput(executable, cwd, env, options, args, timeoutMs, conversation) {
   options.signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const child = spawn3(executable, [...args], {
+    const child = spawn4(executable, [...args], {
       cwd,
       env,
       shell: false,
@@ -5052,7 +5395,7 @@ async function probeOwnedCliOutput(executable, cwd, env, options, args, timeoutM
     let stdout = "";
     let stderr = "";
     let bytes2 = 0;
-    let failure2;
+    let failure3;
     let responseReceived = false;
     let settled = false;
     let terminating = false;
@@ -5060,7 +5403,7 @@ async function probeOwnedCliOutput(executable, cwd, env, options, args, timeoutM
     let terminationDeadline;
     const stdoutDecoder = new StringDecoder2("utf8"), stderrDecoder = new StringDecoder2("utf8");
     const abort = () => {
-      failure2 ??= Object.assign(new Error("CLI metadata probe cancelled."), { code: "CANCELLED", name: "AbortError" });
+      failure3 ??= Object.assign(new Error("CLI metadata probe cancelled."), { code: "CANCELLED", name: "AbortError" });
       terminate();
     };
     const finish = (error63) => {
@@ -5080,11 +5423,11 @@ async function probeOwnedCliOutput(executable, cwd, env, options, args, timeoutM
       if (terminating) return;
       terminating = true;
       terminationDeadline = setTimeout(() => {
-        finish(options.requireConfirmedCleanup ? Object.assign(new Error("CLI metadata probe cleanup could not be confirmed."), { code: "CLEANUP_UNCONFIRMED", retainedDirectory: cwd }) : failure2 ?? new Error("CLI metadata probe cleanup timed out."));
+        finish(options.requireConfirmedCleanup ? Object.assign(new Error("CLI metadata probe cleanup could not be confirmed."), { code: "CLEANUP_UNCONFIRMED", retainedDirectory: cwd }) : failure3 ?? new Error("CLI metadata probe cleanup timed out."));
       }, CODEX_SELECTION_LIMITS.terminationGraceMs);
       if (!child.pid) return;
       if (process.platform === "win32") {
-        const taskkill = path4.win32.join(process.env.SystemRoot ?? process.env.WINDIR ?? "C:\\Windows", "System32", "taskkill.exe");
+        const taskkill = path5.win32.join(process.env.SystemRoot ?? process.env.WINDIR ?? "C:\\Windows", "System32", "taskkill.exe");
         termination = new Promise((done) => {
           let completed = false;
           let killer;
@@ -5121,14 +5464,15 @@ async function probeOwnedCliOutput(executable, cwd, env, options, args, timeoutM
       }
     };
     const timeout = setTimeout(() => {
-      failure2 ??= Object.assign(new Error("CLI metadata probe timed out."), { code: "METADATA_TIMEOUT" });
+      failure3 ??= Object.assign(new Error("CLI metadata probe timed out."), { code: "METADATA_TIMEOUT" });
       terminate();
     }, timeoutMs);
+    const maxBytes = args.length === 2 && args[0] === "debug" && args[1] === "models" ? CODEX_MODEL_CATALOG_MAX_BYTES : CODEX_SELECTION_LIMITS.maxVersionBytes;
     const collect = (chunk, stream) => {
-      if (failure2 || settled || responseReceived) return;
+      if (failure3 || settled || responseReceived) return;
       bytes2 += chunk.length;
-      if (bytes2 > CODEX_SELECTION_LIMITS.maxVersionBytes) {
-        failure2 = new Error("CLI metadata output exceeded the limit.");
+      if (bytes2 > maxBytes) {
+        failure3 = new Error("CLI metadata output exceeded the limit.");
         terminate();
         return;
       }
@@ -5146,20 +5490,20 @@ async function probeOwnedCliOutput(executable, cwd, env, options, args, timeoutM
     child.stdout?.on("data", (chunk) => collect(chunk, "stdout"));
     child.stderr?.on("data", (chunk) => collect(chunk, "stderr"));
     child.once("error", () => {
-      failure2 ??= new Error("CLI metadata probe failed.");
+      failure3 ??= new Error("CLI metadata probe failed.");
       terminate();
     });
     child.once("close", (code) => {
       clearTimeout(timeout);
       if (process.platform !== "win32") terminate();
-      void termination.then(() => finish(failure2 ?? (!responseReceived && (code !== 0 || conversation) ? new Error("CLI metadata probe failed.") : void 0)));
+      void termination.then(() => finish(failure3 ?? (!responseReceived && (code !== 0 || conversation) ? new Error("CLI metadata probe failed.") : void 0)));
     });
     options.signal?.addEventListener("abort", abort, { once: true });
     if (options.signal?.aborted) abort();
-    if (conversation && child.stdin && !failure2) {
+    if (conversation && child.stdin && !failure3) {
       child.stdin.on("error", () => {
         if (responseReceived) return;
-        failure2 ??= new Error("CLI metadata probe input failed.");
+        failure3 ??= new Error("CLI metadata probe input failed.");
         terminate();
       });
       child.stdin.write(conversation.input, "utf8");
@@ -5170,7 +5514,7 @@ async function selectCodexExecutable(options = {}) {
   options.signal?.throwIfAborted();
   const candidates = await candidatesOnPath(options);
   if (!candidates.length) return null;
-  const cwd = await mkdtemp3(path4.join(os3.tmpdir(), "vdt-codex-selection-"));
+  const cwd = await mkdtemp3(path5.join(os3.tmpdir(), "vdt-codex-selection-"));
   let retained = false;
   try {
     const env = versionEnvironment(options.env ?? process.env);
@@ -5224,7 +5568,7 @@ ${result.stderr}`.trim().split(/\r?\n/, 1)[0]?.trim().slice(0, 160) || null;
 // ../model-bridge/src/subscription-cli/claude/models.ts
 import { mkdtemp as mkdtemp4, rm as rm4 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import path5 from "node:path";
+import path6 from "node:path";
 
 // ../model-bridge/src/subscription-cli/reasoning.ts
 var REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
@@ -5315,12 +5659,12 @@ function modelOptions(reply) {
   return [...unique.values()];
 }
 async function listClaudeModelOptions(executable, options = {}) {
-  if (!path5.isAbsolute(executable)) return [];
+  if (!path6.isAbsolute(executable)) return [];
   options.signal?.throwIfAborted();
-  const workspace = await mkdtemp4(path5.join(tmpdir(), "vdt-claude-models-"));
+  const workspace = await mkdtemp4(path6.join(tmpdir(), "vdt-claude-models-"));
   let cleanupConfirmed = true;
   try {
-    const env = { ...process.env, CLAUDE_CODE_ENTRYPOINT: "sdk-ts" };
+    const env = { ...options.claudeProbeEnvironment ?? process.env, CLAUDE_CODE_ENTRYPOINT: "sdk-ts" };
     const args = [
       "-p",
       "--input-format",
@@ -5467,11 +5811,6 @@ ${result.stderr}`.trim())?.raw ?? null;
 // ../model-bridge/src/subscription-cli/codex/auth.ts
 import { execFile as execFile3 } from "node:child_process";
 import { promisify as promisify2 } from "node:util";
-
-// ../model-bridge/src/subscription-cli/codex/constants.ts
-var CODEX_BACKEND_ID = "codex_subscription";
-var CODEX_FAST_SERVICE_TIER_ARGS = Object.freeze(["-c", 'service_tier="fast"']);
-var CODEX_MODEL_CATALOG_MAX_BYTES = 2 * 1024 * 1024;
 
 // ../model-bridge/src/subscription-cli/codex/parser.ts
 var DEFAULT_CODEX_EXEC_PARSE_LIMITS = Object.freeze({
@@ -6028,8 +6367,8 @@ ${result.stderr}`.trim())?.raw ?? null;
 
 // ../model-bridge/src/subscription-cli/cursor/windows-launch.ts
 import { lstatSync, realpathSync } from "node:fs";
-import { lstat as lstat5, readdir, realpath as realpath5 } from "node:fs/promises";
-import path6 from "node:path";
+import { lstat as lstat7, readdir, realpath as realpath5 } from "node:fs/promises";
+import path7 from "node:path";
 var versionName = /^(\d{4})\.(\d{1,2})\.(\d{1,2})(?:-\d{2}-\d{2}-\d{2})?-[a-f0-9]+$/i;
 var WINDOWS_CURSOR_VERSION_TIMEOUT_MS = 25e3;
 var WINDOWS_CURSOR_MODELS_TIMEOUT_MS = 25e3;
@@ -6047,7 +6386,7 @@ function windowsCursorLaunchIssueMessage(issue3) {
   return "The Windows Cursor CLI payload could not be verified. Repair the official installation, then rescan.";
 }
 async function regular(candidate) {
-  if (!(await lstat5(candidate)).isFile() || path6.relative(candidate, await realpath5(candidate)) !== "") {
+  if (!(await lstat7(candidate)).isFile() || path7.relative(candidate, await realpath5(candidate)) !== "") {
     throw new Error("Cursor's installed Windows payload is incomplete or redirected. Repair the official Cursor CLI installation.");
   }
 }
@@ -6059,21 +6398,21 @@ async function resolveWindowsCursorShim(shim, localAppData = process.env.LOCALAP
     throw new WindowsCursorLaunchError("unsupported");
   }
 }
-function isOfficialWindowsCursorShim(shim, localAppData = process.env.LOCALAPPDATA, pathApi = path6) {
+function isOfficialWindowsCursorShim(shim, localAppData = process.env.LOCALAPPDATA, pathApi = path7) {
   return Boolean(localAppData && pathApi.isAbsolute(localAppData) && pathApi.relative(pathApi.join(localAppData, "cursor-agent"), pathApi.dirname(shim)) === "" && /^(?:agent|cursor-agent)\.cmd$/i.test(pathApi.basename(shim)));
 }
 async function readWindowsCursorPayload(shim, localAppData) {
-  if (!localAppData || !path6.isAbsolute(localAppData)) throw new Error("The official Cursor CLI installation directory could not be verified.");
-  const root = path6.join(localAppData, "cursor-agent");
+  if (!localAppData || !path7.isAbsolute(localAppData)) throw new Error("The official Cursor CLI installation directory could not be verified.");
+  const root = path7.join(localAppData, "cursor-agent");
   if (!isOfficialWindowsCursorShim(shim, localAppData)) {
     throw new Error("This Cursor command launcher is unsupported. Install the official Windows Cursor CLI.");
   }
   await regular(shim);
-  const versions = path6.join(root, "versions");
-  if (path6.relative(versions, await realpath5(versions))) throw new Error("Cursor's installed Windows versions directory is redirected.");
+  const versions = path7.join(root, "versions");
+  if (path7.relative(versions, await realpath5(versions))) throw new Error("Cursor's installed Windows versions directory is redirected.");
   const entries = await readdir(versions, { withFileTypes: true });
   const pending = entries.find((entry) => entry.name.toLowerCase() === "pending-launchers");
-  if (entries.some((entry) => /(?:\.new$|^\.promote-lock$)/i.test(entry.name)) || pending && (!pending.isDirectory() || (await readdir(path6.join(versions, pending.name))).some((name) => /\.pending$/i.test(name)))) {
+  if (entries.some((entry) => /(?:\.new$|^\.promote-lock$)/i.test(entry.name)) || pending && (!pending.isDirectory() || (await readdir(path7.join(versions, pending.name))).some((name) => /\.pending$/i.test(name)))) {
     throw new WindowsCursorLaunchError("pending");
   }
   const releases = entries.flatMap((entry) => {
@@ -6084,28 +6423,28 @@ async function readWindowsCursorPayload(shim, localAppData) {
   if (!release?.entry.isDirectory() || releases[1]?.date === release.date) {
     throw new WindowsCursorLaunchError(releases[1]?.date === release?.date && release ? "ambiguous" : "unsupported");
   }
-  const folder = path6.join(versions, release.entry.name);
-  const entrypoint = path6.join(folder, "index.js");
+  const folder = path7.join(versions, release.entry.name);
+  const entrypoint = path7.join(folder, "index.js");
   await regular(entrypoint);
-  await regular(path6.join(folder, "node.exe"));
+  await regular(path7.join(folder, "node.exe"));
   return entrypoint;
 }
 function cursorHost() {
   return { platform: process.platform, localAppData: process.env.LOCALAPPDATA };
 }
 function isWindowsCursorPayload(executable, host = cursorHost()) {
-  if (host.platform !== "win32" || !host.localAppData || !path6.isAbsolute(host.localAppData)) return false;
-  const version2 = path6.dirname(executable);
-  return path6.relative(path6.join(host.localAppData, "cursor-agent", "versions"), path6.dirname(version2)) === "" && versionName.test(path6.basename(version2)) && path6.basename(executable).toLowerCase() === "index.js";
+  if (host.platform !== "win32" || !host.localAppData || !path7.isAbsolute(host.localAppData)) return false;
+  const version2 = path7.dirname(executable);
+  return path7.relative(path7.join(host.localAppData, "cursor-agent", "versions"), path7.dirname(version2)) === "" && versionName.test(path7.basename(version2)) && path7.basename(executable).toLowerCase() === "index.js";
 }
 function cursorLaunchTarget(executable, args, environment, host = cursorHost()) {
   if (!isWindowsCursorPayload(executable, host)) {
     return { executable, args: [...args], env: environment, bundled: false };
   }
-  const node3 = path6.join(path6.dirname(executable), "node.exe");
+  const node3 = path7.join(path7.dirname(executable), "node.exe");
   try {
     for (const candidate of [executable, node3]) {
-      if (!lstatSync(candidate).isFile() || path6.relative(candidate, realpathSync(candidate)) !== "") {
+      if (!lstatSync(candidate).isFile() || path7.relative(candidate, realpathSync(candidate)) !== "") {
         throw new WindowsCursorLaunchError("unsupported");
       }
     }
@@ -6118,13 +6457,13 @@ function cursorLaunchTarget(executable, args, environment, host = cursorHost()) 
   }
   env.CURSOR_INVOKED_AS = "agent.cmd";
   if (environment === void 0 && !Object.keys(env).some((key2) => /^NODE_COMPILE_CACHE$/i.test(key2))) {
-    env.NODE_COMPILE_CACHE = path6.join(host.localAppData, "cursor-compile-cache");
+    env.NODE_COMPILE_CACHE = path7.join(host.localAppData, "cursor-compile-cache");
   }
   return { executable: node3, args: [executable, ...args], env, bundled: true };
 }
 
 // ../model-bridge/src/subscription-cli/cursor/adapter.ts
-import path9 from "node:path";
+import path10 from "node:path";
 
 // ../model-bridge/src/subscription-cli/cursor/auth.ts
 import { execFile as execFile5 } from "node:child_process";
@@ -6223,7 +6562,7 @@ function parseCursorStreamJson(stdout, limits = DEFAULT_CURSOR_STREAM_PARSE_LIMI
 import { execFile as execFile4 } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import { access as access2, realpath as realpath6, stat } from "node:fs/promises";
-import path8 from "node:path";
+import path9 from "node:path";
 import { promisify as promisify3 } from "node:util";
 
 // ../model-bridge/src/harness/catalog.ts
@@ -6266,9 +6605,9 @@ function isHarnessBackendId(value) {
 }
 
 // ../model-bridge/src/harness/profiles.ts
-import { createHash as createHash3, randomUUID as randomUUID3 } from "node:crypto";
+import { createHash as createHash4, randomUUID as randomUUID3 } from "node:crypto";
 import { homedir } from "node:os";
-import path7 from "node:path";
+import path8 from "node:path";
 import { existsSync, lstatSync as lstatSync2, readFileSync } from "node:fs";
 import { chmod as chmod2, mkdir as mkdir2, rename as rename2, rm as rm5, writeFile as writeFile2 } from "node:fs/promises";
 var fail = (message) => Object.assign(new Error(message), { code: "INVALID_HARNESS_PROFILE" });
@@ -6280,7 +6619,7 @@ function validateHarnessProfile(value) {
   if (!isHarnessId(id3) || !id3.startsWith("custom-")) throw fail("Custom harness IDs must start with custom-.");
   if (typeof v.name !== "string" || !v.name.trim() || v.name.length > 100 || /[\x00-\x1f]/.test(v.name)) throw fail("Enter a name of at most 100 characters.");
   if (v.transport !== "acp" && v.transport !== "vdt-jsonl") throw fail("Choose ACP or the VDT JSONL adapter protocol.");
-  if (typeof v.command !== "string" || !v.command.trim() || v.command.length > 4096 || /[\x00\r\n]/.test(v.command) || /^(?:sh|bash|zsh|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh)$/i.test(path7.basename(v.command))) throw fail("Choose an executable, not a shell command.");
+  if (typeof v.command !== "string" || !v.command.trim() || v.command.length > 4096 || /[\x00\r\n]/.test(v.command) || /^(?:sh|bash|zsh|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh)$/i.test(path8.basename(v.command))) throw fail("Choose an executable, not a shell command.");
   if (!Array.isArray(v.args) || v.args.length > 64 || v.args.some((a) => typeof a !== "string" || a.length > 4096)) throw fail("Arguments must be an array of at most 64 strings.");
   assertArgsSafe(v.args);
   const refs = v.environmentRefs ?? {};
@@ -6305,7 +6644,7 @@ function validateHarnessProfile(value) {
   };
 }
 function harnessProfilesPath(env = process.env) {
-  return env.VDT_HARNESS_CONFIG ? path7.resolve(env.VDT_HARNESS_CONFIG) : path7.join(homedir(), ".vdt-studio", "harnesses.json");
+  return env.VDT_HARNESS_CONFIG ? path8.resolve(env.VDT_HARNESS_CONFIG) : path8.join(homedir(), ".vdt-studio", "harnesses.json");
 }
 function readHarnessProfiles(env = process.env) {
   const file2 = harnessProfilesPath(env);
@@ -6351,10 +6690,10 @@ function updateHarnessProfiles(operation, env = process.env) {
     if (next.length > 64) throw fail("At most 64 custom systems can be saved.");
     const serialized = JSON.stringify({ version: 1, profiles: next }, null, 2) + "\n";
     if (Buffer.byteLength(serialized) > 256 * 1024) throw fail("Harness configuration exceeds 256 KiB.");
-    const file2 = harnessProfilesPath(env), dir = path7.dirname(file2);
+    const file2 = harnessProfilesPath(env), dir = path8.dirname(file2);
     await mkdir2(dir, { recursive: true, mode: 448 });
     if (lstatSync2(dir).isSymbolicLink()) throw fail("Harness configuration directory cannot be a symbolic link.");
-    const temp = path7.join(dir, `.harnesses-${randomUUID3()}.tmp`);
+    const temp = path8.join(dir, `.harnesses-${randomUUID3()}.tmp`);
     try {
       await writeFile2(temp, serialized, { mode: 384, flag: "wx" });
       await rename2(temp, file2);
@@ -6405,7 +6744,7 @@ async function findExecutableOnPath(aliases2, options = {}) {
   const pathValue = options.path ?? process.env.PATH ?? "";
   const pathExt = options.pathExt ?? process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD";
   const check2 = options.executableCheck ?? defaultExecutableCheck;
-  const pathApi = platform === "win32" ? path8.win32 : path8.posix;
+  const pathApi = platform === "win32" ? path9.win32 : path9.posix;
   const directories = pathValue.split(platform === "win32" ? ";" : ":").filter(Boolean);
   for (const alias of aliases2) {
     if (pathApi.basename(alias) !== alias || alias === "." || alias === "..") continue;
@@ -6419,6 +6758,31 @@ async function findExecutableOnPath(aliases2, options = {}) {
   }
   return null;
 }
+async function selectWindowsClaudeExecutable(options = {}) {
+  const localPath = (value) => /^[a-z]:[\\/]/i.test(value) && !/[\0";]/.test(value);
+  const directories = (options.path ?? process.env.PATH ?? "").split(";").filter(localPath);
+  const profile = process.env.USERPROFILE;
+  if (options.path === void 0 && profile && localPath(profile)) {
+    directories.push(path9.win32.join(profile, ".local", "bin"));
+  }
+  const workspace = options.executableCheck ? void 0 : await currentWorkspaceRoot();
+  for (const directory of new Set(directories)) {
+    const candidate = path9.win32.resolve(directory, "claude.exe");
+    if (options.executableCheck) {
+      if (await options.executableCheck(candidate)) return { executable: candidate, alias: "claude" };
+      continue;
+    }
+    try {
+      const resolved = await realpath6(candidate);
+      if (!localPath(resolved) || !/\.exe$/i.test(resolved) || workspace && (inside(workspace, candidate) || inside(workspace, resolved))) continue;
+      if ((await stat(resolved)).isFile() && await defaultExecutableCheck(resolved)) {
+        return { executable: resolved, alias: "claude" };
+      }
+    } catch {
+    }
+  }
+  return null;
+}
 async function detectSubscriptionCli(id3, options = {}) {
   const harness = getHarnessDefinition(id3);
   const definition = definitions.get(id3) ?? (harness ? { id: harness.id, backendId: harness.backendId, aliases: [harness.command], versionArgs: [...harness.custom ? harness.args : [], "--version"] } : void 0);
@@ -6427,7 +6791,7 @@ async function detectSubscriptionCli(id3, options = {}) {
     const selected = await selectCodexExecutable(options);
     return selected ? { id: id3, backendId: definition.backendId, installed: true, ...selected } : { id: id3, backendId: definition.backendId, installed: false, executable: null, alias: null, version: null };
   }
-  const explicit = harness?.custom && path8.isAbsolute(harness.command) ? harness.command : void 0;
+  const explicit = harness?.custom && path9.isAbsolute(harness.command) ? harness.command : void 0;
   const windowsCursor = id3 === "cursor-agent" && (options.platform ?? process.platform) === "win32";
   const cursorPath = (options.path ?? process.env.PATH ?? "").split(";").filter((directory) => /^(?:[a-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/i.test(directory)).join(";");
   const workspace = windowsCursor && !options.executableCheck ? await currentWorkspaceRoot() : void 0;
@@ -6444,11 +6808,11 @@ async function detectSubscriptionCli(id3, options = {}) {
       }
     })
   } : options;
-  let match = explicit && await (options.executableCheck ?? defaultExecutableCheck)(explicit) ? { executable: explicit, alias: explicit } : await findExecutableOnPath(definition.aliases, search);
-  if (windowsCursor && match?.executable.toLowerCase().endsWith(".cmd") && !isOfficialWindowsCursorShim(match.executable, process.env.LOCALAPPDATA, path8.win32)) {
+  let match = id3 === "claude" && (options.platform ?? process.platform) === "win32" ? await selectWindowsClaudeExecutable(options) : explicit && await (options.executableCheck ?? defaultExecutableCheck)(explicit) ? { executable: explicit, alias: explicit } : await findExecutableOnPath(definition.aliases, search);
+  if (windowsCursor && match?.executable.toLowerCase().endsWith(".cmd") && !isOfficialWindowsCursorShim(match.executable, process.env.LOCALAPPDATA, path9.win32)) {
     const verified = await findExecutableOnPath(definition.aliases, {
       ...search,
-      executableCheck: async (candidate) => isOfficialWindowsCursorShim(candidate, process.env.LOCALAPPDATA, path8.win32) && Boolean(await search.executableCheck?.(candidate))
+      executableCheck: async (candidate) => isOfficialWindowsCursorShim(candidate, process.env.LOCALAPPDATA, path9.win32) && Boolean(await search.executableCheck?.(candidate))
     });
     match = verified ?? match;
   }
@@ -6470,7 +6834,7 @@ ${result.stderr}`.trim().split(/\r?\n/, 1)[0]?.trim() || null;
       alias: match.alias,
       version: null,
       ...error63 instanceof WindowsCursorLaunchError ? { cursorLaunchIssue: error63.issue } : {},
-      error: id3 === "cursor-agent" && (options.platform ?? process.platform) === "win32" ? "Cursor CLI version could not be verified. Run the official CLI, then rescan." : error63 instanceof Error ? error63.message : String(error63)
+      error: id3 === "claude" ? "Claude Code version probe failed." : id3 === "cursor-agent" && (options.platform ?? process.platform) === "win32" ? "Cursor CLI version could not be verified. Run the official CLI, then rescan." : error63 instanceof Error ? error63.message : String(error63)
     };
   }
 }
@@ -6698,7 +7062,7 @@ function buildCursorDynamicArgs(input2) {
   const args = [];
   if (input2.enableWorkspaceTrust) args.push("--trust");
   if (input2.model) args.push("--model", input2.model);
-  const workspace = input2.cwd ?? (input2.promptPath ? path9.dirname(input2.promptPath) : void 0);
+  const workspace = input2.cwd ?? (input2.promptPath ? path10.dirname(input2.promptPath) : void 0);
   if (workspace) args.push("--workspace", workspace);
   assertArgsSafe(args, { allowScopedTrust: input2.enableWorkspaceTrust === true });
   return Object.freeze(args);
@@ -7051,16 +7415,16 @@ function resolveLocalHttpFetch(target, selection, resolve) {
 import { randomUUID as randomUUID6 } from "node:crypto";
 
 // ../model-bridge/src/harness/rpc-session.ts
-import { spawn as spawn4 } from "node:child_process";
+import { spawn as spawn5 } from "node:child_process";
 import { chmod as chmod3, mkdtemp as mkdtemp5, realpath as realpath7, rm as rm6, writeFile as writeFile3 } from "node:fs/promises";
 import { tmpdir as tmpdir2 } from "node:os";
-import path11 from "node:path";
-import { createHash as createHash4, randomUUID as randomUUID4 } from "node:crypto";
+import path12 from "node:path";
+import { createHash as createHash5, randomUUID as randomUUID4 } from "node:crypto";
 
 // ../model-bridge/src/harness/credential-metadata.ts
 import { execFileSync } from "node:child_process";
 import { realpathSync as realpathSync2, statSync } from "node:fs";
-import path10 from "node:path";
+import path11 from "node:path";
 var unavailable = () => Object.assign(new Error("Vibe credential-store changes cannot be verified on this host. Use an explicitly verified environment/.env credential source, or an inspectable macOS keychain, then rescan."), { code: "CREDENTIAL_IDENTITY_UNVERIFIED" });
 function credentialFileMetadata(file2) {
   try {
@@ -7086,7 +7450,7 @@ function vibeKeyringMetadata(env, options = {}) {
   } catch {
     throw unavailable();
   }
-  if (search.length === 0 || search.length > 32 || search.some((file2) => typeof file2 !== "string" || !path10.isAbsolute(file2) || file2.length > 4096 || /[\x00-\x1f]/.test(file2))) throw unavailable();
+  if (search.length === 0 || search.length > 32 || search.some((file2) => typeof file2 !== "string" || !path11.isAbsolute(file2) || file2.length > 4096 || /[\x00-\x1f]/.test(file2))) throw unavailable();
   const encryptedFileMetadata = (filename, required2) => {
     try {
       const canonical = realpathSync2(filename), s = statSync(canonical);
@@ -7111,8 +7475,8 @@ var credentialRootVariables = Object.freeze({
   kilo: ["KILO_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"]
 });
 function resolveCredentialRoot(value, env) {
-  const expanded = value === "~" ? env.HOME ?? value : value.startsWith("~/") ? path10.join(env.HOME ?? "", value.slice(2)) : value;
-  return path10.resolve(expanded);
+  const expanded = value === "~" ? env.HOME ?? value : value.startsWith("~/") ? path11.join(env.HOME ?? "", value.slice(2)) : value;
+  return path11.resolve(expanded);
 }
 
 // ../model-bridge/src/harness/rpc-session.ts
@@ -7153,7 +7517,7 @@ var HarnessRpcSession = class {
   async open(signal, existingSessionId) {
     signal.throwIfAborted();
     const js = /\.[cm]?js$/.test(this.options.executable);
-    this.child = spawn4(js ? process.execPath : this.options.executable, js ? [this.options.executable, ...this.definition.args] : [...this.definition.args], {
+    this.child = spawn5(js ? process.execPath : this.options.executable, js ? [this.options.executable, ...this.definition.args] : [...this.definition.args], {
       cwd: this.options.cwd,
       env: this.options.environment,
       shell: false,
@@ -7540,10 +7904,10 @@ function createHarnessSession(h, options) {
   return new HarnessRpcSession(h, options);
 }
 async function resolveHarnessExecutable(h, env = process.env) {
-  const selected = path11.isAbsolute(h.command) ? h.command : (await findExecutableOnPath([h.command], env.PATH ? { path: env.PATH } : {}))?.executable;
+  const selected = path12.isAbsolute(h.command) ? h.command : (await findExecutableOnPath([h.command], env.PATH ? { path: env.PATH } : {}))?.executable;
   if (!selected) throw fail2("BACKEND_NOT_INSTALLED", "The selected harness executable was not found.");
   const executable = await realpath7(selected);
-  if (!path11.isAbsolute(executable) || executable === path11.parse(executable).root) throw fail2("UNSAFE_EXECUTABLE", "The harness executable must resolve to an absolute file.");
+  if (!path12.isAbsolute(executable) || executable === path12.parse(executable).root) throw fail2("UNSAFE_EXECUTABLE", "The harness executable must resolve to an absolute file.");
   return executable;
 }
 function harnessEnvironment(h, env = process.env) {
@@ -7570,7 +7934,7 @@ async function withHarnessSession(h, signal, use, options = {}) {
   signal.throwIfAborted();
   const executable = options.executable ?? await resolveHarnessExecutable(h, options.env);
   const environment = harnessEnvironment(h, options.env);
-  const cwd = await mkdtemp5(path11.join(tmpdir2(), "vdt-harness-"));
+  const cwd = await mkdtemp5(path12.join(tmpdir2(), "vdt-harness-"));
   await chmod3(cwd, 448);
   const session = createHarnessSession(h, { executable, cwd, environment, ...options.maxBytes ? { maxBytes: options.maxBytes } : {} });
   let retained = false;
@@ -7586,7 +7950,7 @@ async function withHarnessSession(h, signal, use, options = {}) {
       await session.close();
     } catch (e) {
       retained = true;
-      await writeFile3(path11.join(cwd, "cleanup-status.json"), JSON.stringify({ harnessId: h.id, status: "cleanup_unconfirmed", observedAt: (/* @__PURE__ */ new Date()).toISOString() }), { mode: 384 }).catch(() => {
+      await writeFile3(path12.join(cwd, "cleanup-status.json"), JSON.stringify({ harnessId: h.id, status: "cleanup_unconfirmed", observedAt: (/* @__PURE__ */ new Date()).toISOString() }), { mode: 384 }).catch(() => {
       });
       throw Object.assign(e, { retainedDirectory: cwd });
     } finally {
@@ -7598,14 +7962,14 @@ async function probeHarnessModels(h, signal, env = process.env) {
   return withHarnessSession(h, signal, async (session) => session.models(), { env });
 }
 function harnessOpaqueIdentity(h, executable, version2, env = process.env, metadata = {}) {
-  const hash3 = (v) => createHash4("sha256").update(JSON.stringify(v)).digest("hex");
+  const hash3 = (v) => createHash5("sha256").update(JSON.stringify(v)).digest("hex");
   const childEnv = harnessEnvironment(h, env), base = h.baseHarness ?? h.id;
   const authFiles = harnessCredentialFiles[base] ?? [];
   const roots = Object.fromEntries((credentialRootVariables[base] ?? []).map((name) => [name, childEnv[name] ?? null]));
   const prefix = { kimi: [".kimi-code/", childEnv.KIMI_CODE_HOME], vibe: [".vibe/", childEnv.VIBE_HOME], qwen: [".qwen/", childEnv.QWEN_HOME], "grok-build": [".grok/", childEnv.GROK_HOME], pi: [".pi/agent/", childEnv.PI_CODING_AGENT_DIR] }[base];
-  const resolveFile = (name) => prefix?.[1] && name.startsWith(prefix[0]) ? path11.join(prefix[1], name.slice(prefix[0].length)) : base === "kilo" && name.startsWith(".local/share/kilo/") ? path11.join(childEnv.XDG_DATA_HOME ?? path11.join(childEnv.HOME ?? "", ".local/share"), "kilo", name.slice(".local/share/kilo/".length)) : base === "kilo" && name.startsWith(".config/kilo/") ? path11.join(childEnv.XDG_CONFIG_HOME ?? path11.join(childEnv.HOME ?? "", ".config"), "kilo", name.slice(".config/kilo/".length)) : path11.join(childEnv.HOME ?? "", name);
+  const resolveFile = (name) => prefix?.[1] && name.startsWith(prefix[0]) ? path12.join(prefix[1], name.slice(prefix[0].length)) : base === "kilo" && name.startsWith(".local/share/kilo/") ? path12.join(childEnv.XDG_DATA_HOME ?? path12.join(childEnv.HOME ?? "", ".local/share"), "kilo", name.slice(".local/share/kilo/".length)) : base === "kilo" && name.startsWith(".config/kilo/") ? path12.join(childEnv.XDG_CONFIG_HOME ?? path12.join(childEnv.HOME ?? "", ".config"), "kilo", name.slice(".config/kilo/".length)) : path12.join(childEnv.HOME ?? "", name);
   const files = authFiles.map(resolveFile);
-  if (base === "kilo" && childEnv.KILO_CONFIG_DIR) files.push(...["kilo.json", "kilo.jsonc"].map((name) => path11.join(childEnv.KILO_CONFIG_DIR, name)));
+  if (base === "kilo" && childEnv.KILO_CONFIG_DIR) files.push(...["kilo.json", "kilo.jsonc"].map((name) => path12.join(childEnv.KILO_CONFIG_DIR, name)));
   const authMetadata = files.map(credentialFileMetadata);
   let storeMetadata = null;
   if (base === "vibe" && !["env", "file", "none"].includes(metadata.vibeCredentialSource ?? "unknown")) {
@@ -7639,24 +8003,24 @@ var harnessCredentialFiles = {
 };
 
 // ../model-bridge/src/subscription-cli/codex/smart-policy.ts
-import { createHash as createHash5 } from "node:crypto";
-import { open as open3, stat as stat2 } from "node:fs/promises";
+import { createHash as createHash6 } from "node:crypto";
+import { open as open4, stat as stat2 } from "node:fs/promises";
 import os4 from "node:os";
-import path12 from "node:path";
+import path13 from "node:path";
 var SMART_CODEX_POLICY_VERSION = "smart-codex-readonly.v2";
 var SMART_CODEX_DISABLED_FEATURES = Object.freeze(["shell_tool", "unified_exec", "apply_patch_freeform", "multi_agent", "multi_agent_v2", "apps", "plugins", "remote_plugin", "hooks", "browser_use", "browser_use_external", "in_app_browser", "computer_use", "image_generation", "view_image", "memories", "skill_search", "skill_mcp_dependency_install", "tool_suggest", "workspace_dependencies", "goals", "request_permissions_tool"]);
 var SMART_CODEX_CODE_MODE_CONFIG = Object.freeze([
   'features.code_mode={enabled=false,excluded_tool_namespaces=["functions"]}',
   "features.code_mode_host={enabled=true,disable_in_process_fallback=true}"
 ]);
-var codexSmartHome = (env) => env.CODEX_HOME ?? path12.join(env.HOME ?? os4.homedir(), ".codex");
+var codexSmartHome = (env) => env.CODEX_HOME ?? path13.join(env.HOME ?? os4.homedir(), ".codex");
 var model = (value) => {
   if (!value || value.length > 160 || value.startsWith("-") || /[\x00-\x20]/.test(value)) throw new Error("Codex selected model is invalid.");
   return value;
 };
 var runtime3 = globalThis;
 var admissions = () => runtime3.__vdtSmartCodexAdmissions ??= /* @__PURE__ */ new Map();
-var admissionKey = (env) => createHash5("sha256").update(JSON.stringify([SMART_CODEX_POLICY_VERSION, env.PATH ?? "", codexSmartHome(env)])).digest("hex");
+var admissionKey = (env) => createHash6("sha256").update(JSON.stringify([SMART_CODEX_POLICY_VERSION, env.PATH ?? "", codexSmartHome(env)])).digest("hex");
 var unconfirmed = () => Object.assign(new Error("Owned Codex metadata probe cleanup remains unconfirmed."), { code: "CLEANUP_UNCONFIRMED" });
 async function selectSmartCodexExecutable(env, signal) {
   signal.throwIfAborted();
@@ -7693,7 +8057,7 @@ async function readCodexSmartDefaultModel(env) {
   if (env.VDT_CODEX_SESSION_MODEL?.trim() && env.VDT_CODEX_SESSION_MODEL.trim() !== "auto") return model(env.VDT_CODEX_SESSION_MODEL.trim());
   let file2;
   try {
-    file2 = await open3(path12.join(codexSmartHome(env), "config.toml"), "r");
+    file2 = await open4(path13.join(codexSmartHome(env), "config.toml"), "r");
   } catch (error63) {
     if (error63.code === "ENOENT") return void 0;
     throw new Error("Codex selected-default metadata is unreadable.");
@@ -7719,7 +8083,7 @@ async function readCodexSmartReasoningValues(env, selectedModel) {
   if (!selectedModel) return [];
   let file2;
   try {
-    file2 = await open3(path12.join(codexSmartHome(env), "models_cache.json"), "r");
+    file2 = await open4(path13.join(codexSmartHome(env), "models_cache.json"), "r");
   } catch (error63) {
     if (error63.code === "ENOENT") return [];
     throw error63;
@@ -7740,14 +8104,14 @@ async function readCodexSmartReasoningValues(env, selectedModel) {
 async function codexSmartMetadataIdentity(env, executable, version2) {
   const metadata = async (name) => {
     try {
-      const s = await stat2(path12.join(codexSmartHome(env), name));
+      const s = await stat2(path13.join(codexSmartHome(env), name));
       return [s.dev, s.ino, s.size, s.mtimeMs];
     } catch (error63) {
       if (error63.code === "ENOENT") return null;
       throw new Error("Codex binding metadata is unreadable.");
     }
   };
-  const hash3 = (value) => `sha256:${createHash5("sha256").update(JSON.stringify(value)).digest("hex")}`;
+  const hash3 = (value) => `sha256:${createHash6("sha256").update(JSON.stringify(value)).digest("hex")}`;
   return {
     bindingVersion: hash3(["smart-codex-binding.v2", SMART_CODEX_POLICY_VERSION, executable, version2, await metadata("config.toml")]),
     credentialEpoch: hash3(["codex-host-credential-metadata.v1", await metadata("auth.json")])
@@ -7755,11 +8119,11 @@ async function codexSmartMetadataIdentity(env, executable, version2) {
 }
 
 // ../model-bridge/src/harness/smart-identity.ts
-import { createHash as createHash6 } from "node:crypto";
+import { createHash as createHash7 } from "node:crypto";
 import { mkdtemp as mkdtemp6, rm as rm7, writeFile as writeFile4 } from "node:fs/promises";
 import { tmpdir as tmpdir3 } from "node:os";
-import path13 from "node:path";
-var pinReasoning = (bindingVersion, value) => `sha256:${createHash6("sha256").update(JSON.stringify([bindingVersion, "smart-reasoning.v1", value ?? null])).digest("hex")}`;
+import path14 from "node:path";
+var pinReasoning = (bindingVersion, value) => `sha256:${createHash7("sha256").update(JSON.stringify([bindingVersion, "smart-reasoning.v1", value ?? null])).digest("hex")}`;
 async function resolveSmartHarnessIdentity(backendId, model2, signal, env = process.env, modelReasoning) {
   const h = getHarnessDefinition(backendId, env);
   if (!h?.capabilities.structuredCompletion) throw Object.assign(new Error("Selected harness cannot prepare structured suggestions."), { code: "SUGGESTIONS_UNAVAILABLE" });
@@ -7789,7 +8153,7 @@ async function resolveSmartHarnessIdentity(backendId, model2, signal, env = proc
   const js = /\.[cm]?js$/.test(executable);
   const versionArgs = [...h.custom ? h.args : [], "--version"];
   const environment = harnessEnvironment(h, env);
-  const cwd = await mkdtemp6(path13.join(tmpdir3(), "vdt-harness-metadata-"));
+  const cwd = await mkdtemp6(path14.join(tmpdir3(), "vdt-harness-metadata-"));
   let retained = false, version2, directClaudeSubscriptionVerified = false;
   try {
     const result = await probeOwnedCliVersion(js ? process.execPath : executable, cwd, environment, { signal, requireConfirmedCleanup: true }, js ? [executable, ...versionArgs] : versionArgs, h.transport === "native" ? 8e3 : 4e3);
@@ -7800,7 +8164,7 @@ ${result.stderr}`.trim().split(/\r?\n/)[0];
     const code = e?.code;
     if (code === "CLEANUP_UNCONFIRMED") {
       retained = true;
-      await writeFile4(path13.join(cwd, "cleanup-status.json"), JSON.stringify({ harnessId: h.id, status: "cleanup_unconfirmed" }), { mode: 384 });
+      await writeFile4(path14.join(cwd, "cleanup-status.json"), JSON.stringify({ harnessId: h.id, status: "cleanup_unconfirmed" }), { mode: 384 });
     }
     if (code === "METADATA_TIMEOUT" && !signal.aborted) throw e;
     throw Object.assign(new Error(code === "CLEANUP_UNCONFIRMED" ? "Harness metadata process cleanup is unconfirmed." : signal.aborted ? "Harness metadata probe cancelled." : "Harness version could not be verified."), { code: code === "CLEANUP_UNCONFIRMED" ? code : signal.aborted ? "CANCELLED" : "SUGGESTIONS_UNAVAILABLE", ...retained ? { retainedDirectory: cwd } : {} });
@@ -7926,7 +8290,7 @@ async function enrichSubscriptionCliDetections(agents, options = {}) {
 }
 
 // ../local-runner/src/server/runtime.ts
-import { createHash as createHash7, randomUUID as randomUUID5 } from "node:crypto";
+import { createHash as createHash8, randomUUID as randomUUID5 } from "node:crypto";
 
 // ../local-runner/src/server/local-http-admission.ts
 function localHttpFetch(manifest, task, model2, options, selection) {
@@ -7945,16 +8309,16 @@ function localHttpFetch(manifest, task, model2, options, selection) {
 }
 
 // ../local-runner/src/server/smart-suggestions.ts
-import { spawn as spawn5 } from "node:child_process";
+import { spawn as spawn6 } from "node:child_process";
 import { chmod as chmod5, copyFile as copyFile2, mkdir as mkdir4, mkdtemp as mkdtemp8, realpath as realpath9, rm as rm9, writeFile as writeFile6 } from "node:fs/promises";
 import os6 from "node:os";
-import path15 from "node:path";
+import path16 from "node:path";
 
 // ../local-runner/src/server/executor.ts
 import { execFile as execFile6, spawn as nodeSpawn } from "node:child_process";
-import { chmod as chmod4, copyFile, lstat as lstat6, mkdir as mkdir3, mkdtemp as mkdtemp7, readFile as readFile2, realpath as realpath8, rm as rm8, writeFile as writeFile5 } from "node:fs/promises";
+import { chmod as chmod4, copyFile, lstat as lstat8, mkdir as mkdir3, mkdtemp as mkdtemp7, readFile as readFile2, realpath as realpath8, rm as rm8, writeFile as writeFile5 } from "node:fs/promises";
 import os5 from "node:os";
-import path14 from "node:path";
+import path15 from "node:path";
 import { promisify as promisify5 } from "node:util";
 
 // ../local-runner/src/server/harness-completion.ts
@@ -8434,23 +8798,45 @@ function isClosedStdinError(error63) {
   const code = typeof error63 === "object" && error63 !== null && "code" in error63 ? String(error63.code) : "";
   return code === "EPIPE" || code === "ERR_STREAM_DESTROYED";
 }
-function safeEnvironment(source) {
+function safeEnvironment(source, windowsSubscription = false) {
   const result = {};
   for (const key2 of ALLOWED_ENV_KEYS) {
     const value = source[key2];
     if (value !== void 0) result[key2] = value;
   }
+  if (windowsSubscription) {
+    for (const key2 of ["USERPROFILE", "SystemRoot", "WINDIR"]) {
+      if (source[key2]) result[key2] = source[key2];
+    }
+  }
   result.NO_COLOR = "1";
   return result;
 }
-async function defaultResolveExecutable(manifest, env) {
+function subscriptionSource(backendId, options) {
+  if (process.platform !== "win32" || options.env !== void 0 || options.resolveExecutable || backendId !== "codex_subscription" && backendId !== "claude_subscription") {
+    return options.env ?? process.env;
+  }
+  const home = os5.homedir();
+  if (!/^[a-z]:[\\/]/i.test(home)) {
+    throw Object.assign(new Error("A local Windows login profile is required."), { code: "AUTHENTICATION_REQUIRED" });
+  }
+  return { ...safeEnvironment(process.env, true), HOME: home, USERPROFILE: home };
+}
+async function resolveExecutorExecutable(manifest, options) {
+  const env = options.env ?? process.env;
+  if (options.resolveExecutable) return options.resolveExecutable(manifest, env);
   const cli = manifest.cli;
   if (!cli) throw Object.assign(new Error("Backend has no executable manifest."), { code: "INVALID_MANIFEST" });
   const pathValue = env.PATH ?? "";
   if (manifest.id === "codex_subscription") {
-    const selected = await selectCodexExecutable({ path: pathValue, env });
+    const selected = await selectCodexExecutable(options.env === void 0 ? { env } : { path: pathValue, env });
     if (selected) return selected.executable;
     throw Object.assign(new Error("Codex CLI executable was not found on a safe absolute PATH entry."), { code: "BACKEND_NOT_INSTALLED" });
+  }
+  if (process.platform === "win32" && manifest.id === "claude_subscription") {
+    const selected = await selectWindowsClaudeExecutable(options.env === void 0 ? {} : { path: pathValue });
+    if (selected) return selected.executable;
+    throw Object.assign(new Error("The native Claude Code executable was not found."), { code: "BACKEND_NOT_INSTALLED" });
   }
   if (process.platform === "win32" && manifest.id === "cursor_subscription") {
     const selection = await detectSubscriptionCli("cursor-agent", { path: pathValue, versionProbe: async () => ({ stdout: "", stderr: "" }) });
@@ -8458,18 +8844,18 @@ async function defaultResolveExecutable(manifest, env) {
     throw Object.assign(new Error(selection.cursorLaunchIssue ? windowsCursorLaunchIssueMessage(selection.cursorLaunchIssue) : selection.error ?? "Cursor CLI was not found on PATH."), { code: "BACKEND_NOT_INSTALLED" });
   }
   for (const alias of cli.executableAliases) {
-    if (alias.includes("\0") || path14.basename(alias) !== alias || alias === "." || alias === "..") continue;
-    for (const directory of pathValue.split(path14.delimiter).filter((entry) => path14.isAbsolute(entry))) {
-      const candidate = path14.resolve(directory, alias);
+    if (alias.includes("\0") || path15.basename(alias) !== alias || alias === "." || alias === "..") continue;
+    for (const directory of pathValue.split(path15.delimiter).filter((entry) => path15.isAbsolute(entry))) {
+      const candidate = path15.resolve(directory, alias);
       try {
-        const info = await lstat6(candidate);
+        const info = await lstat8(candidate);
         if (!info.isSymbolicLink() && !info.isFile()) continue;
         const resolved = await realpath8(candidate);
-        if (!path14.isAbsolute(resolved)) continue;
-        const resolvedInfo = await lstat6(resolved);
+        if (!path15.isAbsolute(resolved)) continue;
+        const resolvedInfo = await lstat8(resolved);
         if (!resolvedInfo.isFile()) continue;
-        const projectRoot = path14.resolve(process.cwd());
-        if (resolved === projectRoot || resolved.startsWith(`${projectRoot}${path14.sep}`)) continue;
+        const projectRoot = path15.resolve(process.cwd());
+        if (resolved === projectRoot || resolved.startsWith(`${projectRoot}${path15.sep}`)) continue;
         return resolved;
       } catch {
       }
@@ -8480,7 +8866,7 @@ async function defaultResolveExecutable(manifest, env) {
   });
 }
 async function normalizeResolvedExecutable(executable) {
-  if (!path14.isAbsolute(executable) || executable.includes("\0")) {
+  if (!path15.isAbsolute(executable) || executable.includes("\0")) {
     throw Object.assign(new Error("Resolved executable must be an absolute path without NUL bytes."), { code: "UNSAFE_EXECUTABLE" });
   }
   try {
@@ -8493,8 +8879,8 @@ function isJavaScriptExecutable(executable) {
   return /\.(?:mjs|cjs|js)$/i.test(executable);
 }
 function isPathInside(root, candidate) {
-  const relative = path14.relative(path14.resolve(root), path14.resolve(candidate));
-  return relative === "" || !!relative && !relative.startsWith("..") && !path14.isAbsolute(relative);
+  const relative = path15.relative(path15.resolve(root), path15.resolve(candidate));
+  return relative === "" || !!relative && !relative.startsWith("..") && !path15.isAbsolute(relative);
 }
 function shouldLocalizeJavaScriptExecutable(executable, options) {
   return options.resolveExecutable !== void 0 && isPathInside(process.cwd(), executable);
@@ -8504,8 +8890,8 @@ function errorCode(error63) {
 }
 async function copyCodexHomeFile(sourceDir, targetDir, fileName) {
   try {
-    const targetPath = path14.join(targetDir, fileName);
-    await copyFile(path14.join(sourceDir, fileName), targetPath);
+    const targetPath = path15.join(targetDir, fileName);
+    await copyFile(path15.join(sourceDir, fileName), targetPath);
     await chmod4(targetPath, 384);
   } catch (error63) {
     if (errorCode(error63) === "ENOENT") return;
@@ -8513,9 +8899,9 @@ async function copyCodexHomeFile(sourceDir, targetDir, fileName) {
   }
 }
 async function prepareEphemeralCodexHome(cwd, envSource) {
-  const sourceCodexHome = envSource.CODEX_HOME ?? (envSource.HOME ? path14.join(envSource.HOME, ".codex") : void 0);
+  const sourceCodexHome = envSource.CODEX_HOME ?? (envSource.HOME ? path15.join(envSource.HOME, ".codex") : void 0);
   if (!sourceCodexHome) return void 0;
-  const codexHome = path14.join(cwd, "codex-home");
+  const codexHome = path15.join(cwd, "codex-home");
   await mkdir3(codexHome, { recursive: true, mode: 448 });
   await chmod4(codexHome, 448);
   for (const fileName of CODEX_HOME_COPY_FILES) {
@@ -8687,7 +9073,7 @@ var executableProbeCache = /* @__PURE__ */ new Map();
 var executableHelpCache = /* @__PURE__ */ new Map();
 async function executableProbeCacheKey(executable, operation) {
   try {
-    const metadata = await lstat6(executable);
+    const metadata = await lstat8(executable);
     return `${executable}\0${metadata.size}\0${metadata.mtimeMs}\0${operation}`;
   } catch {
     return `${executable}\0unknown\0${operation}`;
@@ -8766,8 +9152,8 @@ async function executeCli(manifest, request, signal, options) {
   const claudeChatStarters = request.taskType === "suggest_chat_starters" && manifest.id === "claude_subscription";
   const ownsProcessGroup = readOnlyCompletion && process.platform !== "win32";
   const adapter = manifest.kind === "subscription_cli" ? getSubscriptionCliAdapter(manifest.id) : void 0;
-  const envSource = options.env ?? process.env;
-  const selected = await (options.resolveExecutable ?? defaultResolveExecutable)(manifest, envSource);
+  const envSource = subscriptionSource(manifest.id, options);
+  const selected = await resolveExecutorExecutable(manifest, options);
   const bundledCursor = manifest.id === "cursor_subscription" && isWindowsCursorPayload(selected);
   const executable = bundledCursor ? selected : await normalizeResolvedExecutable(selected);
   const payload = JSON.stringify({
@@ -8787,26 +9173,28 @@ async function executeCli(manifest, request, signal, options) {
     }
     const tempRoot = options.tempRoot ?? os5.tmpdir();
     await mkdir3(tempRoot, { recursive: true });
-    const cwd = await mkdtemp7(path14.join(tempRoot, "vdt-run-"));
+    const cwd = await mkdtemp7(path15.join(tempRoot, "vdt-run-"));
     let processStarted = false;
     try {
       await chmod4(cwd, 448);
-      const requestPath = path14.join(cwd, "request.json");
+      const requestPath = path15.join(cwd, "request.json");
       await writeFile5(requestPath, requestJson, { encoding: "utf8", mode: 384, flag: "wx" });
-      const promptPath = path14.join(cwd, "prompt.txt");
+      const promptPath = path15.join(cwd, "prompt.txt");
       await writeFile5(promptPath, prompt2, { encoding: "utf8", mode: 384, flag: "wx" });
       const schema = cliResponseSchema(request);
-      const schemaPath = path14.join(cwd, "schema.json");
+      const schemaPath = path15.join(cwd, "schema.json");
       await writeFile5(schemaPath, `${JSON.stringify(schema, null, 2)}
 `, {
         encoding: "utf8",
         mode: 384,
         flag: "wx"
       });
-      const outputPath = path14.join(cwd, "last-message.json");
+      const outputPath = path15.join(cwd, "last-message.json");
       const promptText = await readFile2(promptPath, "utf8");
       const staticArgs = manifest.cli?.args ?? [];
-      const directClaudeSubscriptionVerified = manifest.id === "claude_subscription" && request.modelReasoning === false ? await verifyDirectClaudeSubscription(executable, cwd, safeEnvironment(envSource), signal) : false;
+      const windowsSubscription = process.platform === "win32" && (manifest.id === "claude_subscription" || manifest.id === "codex_subscription");
+      const childEnv = safeEnvironment(envSource, windowsSubscription);
+      const directClaudeSubscriptionVerified = manifest.id === "claude_subscription" && request.modelReasoning === false ? await verifyDirectClaudeSubscription(executable, cwd, childEnv, signal) : false;
       const dynamicArgs = adapter ? adapter.buildArgs({
         ...request.model ? { model: request.model } : {},
         ...request.modelReasoning === void 0 ? {} : { modelReasoning: request.modelReasoning },
@@ -8826,8 +9214,7 @@ async function executeCli(manifest, request, signal, options) {
       assertArgsSafe(spawnArgs, {
         allowScopedTrust: manifest.safety.trustEphemeralWorkspace === true
       });
-      const childEnv = safeEnvironment(envSource);
-      if (manifest.id === "cursor_subscription") childEnv.NODE_COMPILE_CACHE = path14.join(cwd, "node-compile-cache");
+      if (manifest.id === "cursor_subscription") childEnv.NODE_COMPILE_CACHE = path15.join(cwd, "node-compile-cache");
       if (bundledCursor) {
         for (const key2 of ["LOCALAPPDATA", "APPDATA", "USERPROFILE", "SystemRoot"]) {
           if (envSource[key2]) childEnv[key2] = envSource[key2];
@@ -8840,28 +9227,27 @@ async function executeCli(manifest, request, signal, options) {
       } else if (isJavaScriptExecutable(executable)) {
         let scriptPath = executable;
         if (shouldLocalizeJavaScriptExecutable(executable, options)) {
-          scriptPath = path14.join(cwd, path14.basename(executable));
+          scriptPath = path15.join(cwd, path15.basename(executable));
           await copyFile(executable, scriptPath);
           await chmod4(scriptPath, 448);
         }
         command = process.execPath;
         spawnArgs = [scriptPath, ...spawnArgs];
       }
-      let finalArgs = spawnArgs;
       if (manifest.id === "codex_subscription") {
         const codexHome = await prepareEphemeralCodexHome(cwd, envSource);
         if (codexHome) childEnv.CODEX_HOME = codexHome;
+        if (windowsSubscription) childEnv.HOME = childEnv.USERPROFILE = cwd;
       }
       if (signal.aborted) throw abortError();
       const child = (options.spawn ?? ((spawnCommand, args, spawnOptions) => nodeSpawn(spawnCommand, [...args], spawnOptions)))(
         command,
-        finalArgs,
+        spawnArgs,
         { cwd, env: cursorTarget?.env ?? childEnv, shell: false, windowsHide: true, ...readOnlyCompletion ? { detached: ownsProcessGroup } : {}, stdio: ["pipe", "pipe", "pipe"] }
       );
       processStarted = true;
       let stdout = "";
       let stderr = "";
-      let timeout;
       let forceKill;
       let cancelled = false;
       let outputLimitExceeded = false;
@@ -8895,7 +9281,7 @@ async function executeCli(manifest, request, signal, options) {
       };
       signal.addEventListener("abort", terminate, { once: true });
       const effectiveTimeout = Math.min(timeoutMs, EXECUTION_LIMITS.timeoutMs);
-      timeout = setTimeout(terminate, effectiveTimeout);
+      const timeout = setTimeout(terminate, effectiveTimeout);
       timeout.unref?.();
       let completionSettled = false;
       let streamingResult;
@@ -9094,7 +9480,7 @@ async function executeCli(manifest, request, signal, options) {
         if (forceKill) clearTimeout(forceKill);
         if (cleanupDeadline) clearTimeout(cleanupDeadline);
         if (cleanupUnconfirmed) {
-          await writeFile5(path14.join(cwd, "cleanup-status.json"), JSON.stringify({ backendId: manifest.id, status: "cleanup_unconfirmed" }), { mode: 384 });
+          await writeFile5(path15.join(cwd, "cleanup-status.json"), JSON.stringify({ backendId: manifest.id, status: "cleanup_unconfirmed" }), { mode: 384 });
           child.stdout.destroy();
           child.stderr.destroy();
           child.stdin.destroy();
@@ -9106,7 +9492,7 @@ async function executeCli(manifest, request, signal, options) {
     } catch (error63) {
       if (!processStarted) {
         if (error63?.code === "CLEANUP_UNCONFIRMED") {
-          await writeFile5(path14.join(cwd, "cleanup-status.json"), JSON.stringify({ backendId: manifest.id, status: "cleanup_unconfirmed" }), { mode: 384 }).catch(() => {
+          await writeFile5(path15.join(cwd, "cleanup-status.json"), JSON.stringify({ backendId: manifest.id, status: "cleanup_unconfirmed" }), { mode: 384 }).catch(() => {
           });
           throw Object.assign(error63, { retainedDirectory: cwd });
         }
@@ -9529,8 +9915,7 @@ async function listBackendModels(manifest, signal, options = {}) {
   if (manifest.kind !== "subscription_cli") return [];
   const adapter = getSubscriptionCliAdapter(manifest.id);
   if (!adapter?.listModels) return [];
-  const envSource = options.env ?? process.env;
-  const selected = await (options.resolveExecutable ?? defaultResolveExecutable)(manifest, envSource);
+  const selected = await resolveExecutorExecutable(manifest, options);
   const bundledCursor = manifest.id === "cursor_subscription" && isWindowsCursorPayload(selected);
   const executable = bundledCursor ? selected : await normalizeResolvedExecutable(selected);
   const fixtureExecFile = isJavaScriptExecutable(executable) && !bundledCursor ? (async (_executable, args, execOptions) => {
@@ -9739,7 +10124,7 @@ async function localCompletion(manifest, model2, prompt, signal, options, modelR
   return contract.validate(JSON.parse(message.content));
 }
 async function cliCompletion(manifest, model2, prompt, signal, options, modelReasoning, contract = kpiCompletionContract) {
-  const source = options.env ?? process.env;
+  const source = subscriptionSource(manifest.id, options);
   const starter = contract === starterCompletionContract;
   const selectedModel = model2 === "auto" ? await readCodexSmartDefaultModel(source) : model2;
   const advertised = modelReasoning !== void 0 || starter ? await readCodexSmartReasoningValues(source, selectedModel) : [];
@@ -9748,33 +10133,38 @@ async function cliCompletion(manifest, model2, prompt, signal, options, modelRea
   if (effort !== void 0 && !isCheckpointReasoningEffort(effort)) throw fail3("REASONING_UNSUPPORTED", "Unsupported Codex reasoning setting.");
   if (modelReasoning !== void 0 && !advertised.includes(modelReasoning === "none" ? false : modelReasoning)) throw fail3("REASONING_UNSUPPORTED", "The selected Codex model does not advertise this reasoning setting. Refresh its model catalog or choose Provider default.");
   const probeEnv = { NODE_ENV: source.NODE_ENV ?? "production", ...Object.fromEntries(["PATH", "HOME", "USER", "TMPDIR", "LANG"].flatMap((k) => source[k] ? [[k, source[k]]] : [])) };
+  if (process.platform === "win32") {
+    for (const key2 of ["SystemRoot", "WINDIR", "TEMP", "TMP"]) {
+      if (source[key2]) probeEnv[key2] = source[key2];
+    }
+  }
   const selected = options.resolveExecutable ? await options.resolveExecutable(manifest, source) : (await selectSmartCodexExecutable(source, signal))?.executable;
   signal.throwIfAborted();
   if (!selected) throw fail3("BACKEND_NOT_INSTALLED", "Selected Codex CLI is unavailable.");
   const executable = await realpath9(selected);
-  if (!path15.isAbsolute(executable) || executable.startsWith(`${path15.resolve(process.cwd())}${path15.sep}`)) throw fail3("UNSAFE_EXECUTABLE", "Smart CLI executable must be host-owned outside the workspace.");
+  if (!path16.isAbsolute(executable) || executable.startsWith(`${path16.resolve(process.cwd())}${path16.sep}`)) throw fail3("UNSAFE_EXECUTABLE", "Smart CLI executable must be host-owned outside the workspace.");
   const tempRoot = options.tempRoot ?? os6.tmpdir();
   await mkdir4(tempRoot, { recursive: true });
-  const cwd = await mkdtemp8(path15.join(tempRoot, "vdt-smart-"));
+  const cwd = await mkdtemp8(path16.join(tempRoot, "vdt-smart-"));
   await chmod5(cwd, 448);
   let child, retained = false;
   try {
-    const home = path15.join(cwd, "codex-home");
+    const home = path16.join(cwd, "codex-home");
     await mkdir4(home, { mode: 448 });
-    const authRoot = source.CODEX_HOME ?? (source.HOME ? path15.join(source.HOME, ".codex") : void 0);
+    const authRoot = source.CODEX_HOME ?? (source.HOME ? path16.join(source.HOME, ".codex") : void 0);
     if (authRoot) for (const name of ["auth.json", "installation_id", "models_cache.json"]) {
       try {
-        await copyFile2(path15.join(authRoot, name), path15.join(home, name));
-        await chmod5(path15.join(home, name), 384);
+        await copyFile2(path16.join(authRoot, name), path16.join(home, name));
+        await chmod5(path16.join(home, name), 384);
       } catch (e) {
         if (e.code !== "ENOENT") throw e;
       }
     }
-    const schemaPath = path15.join(cwd, "schema.json");
+    const schemaPath = path16.join(cwd, "schema.json");
     await writeFile6(schemaPath, JSON.stringify(contract.schema), { mode: 384, flag: "wx" });
     const starterArgs = [];
     if (starter) {
-      const instructionsPath = path15.join(cwd, "instructions.txt");
+      const instructionsPath = path16.join(cwd, "instructions.txt");
       await writeFile6(instructionsPath, contract.instruction, { mode: 384, flag: "wx" });
       starterArgs.push("-c", `model_instructions_file=${JSON.stringify(instructionsPath)}`);
     }
@@ -9811,13 +10201,13 @@ async function cliCompletion(manifest, model2, prompt, signal, options, modelRea
     ];
     signal.throwIfAborted();
     const js = /\.(?:cjs|mjs|js)$/.test(executable);
-    child = (options.spawn ?? ((file2, argv, config2) => spawn5(file2, [...argv], config2)))(
+    child = (options.spawn ?? ((file2, argv, config2) => spawn6(file2, [...argv], config2)))(
       js ? process.execPath : executable,
       js ? [executable, ...args] : args,
-      { cwd, env: { ...probeEnv, HOME: cwd, CODEX_HOME: home }, shell: false, detached: process.platform !== "win32", windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }
+      { cwd, env: { ...probeEnv, HOME: cwd, CODEX_HOME: home, ...process.platform === "win32" ? { USERPROFILE: cwd } : {} }, shell: false, detached: process.platform !== "win32", windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }
     );
     const running = child;
-    let stdout = "", stdoutBytes = 0, stderr = 0, failure2, killTimer, cleanupTimer;
+    let stdout = "", stdoutBytes = 0, stderr = 0, failure3, killTimer, cleanupTimer;
     let stoppedAfterStarter = false;
     const decoder = new TextDecoder("utf-8", { fatal: true });
     const kill = (sig) => {
@@ -9843,7 +10233,7 @@ async function cliCompletion(manifest, model2, prompt, signal, options, modelRea
       }, 1250);
     };
     const abort = () => {
-      failure2 ??= abortError2();
+      failure3 ??= abortError2();
       stop();
     };
     signal.addEventListener("abort", abort, { once: true });
@@ -9851,26 +10241,26 @@ async function cliCompletion(manifest, model2, prompt, signal, options, modelRea
       await new Promise((resolve, reject) => {
         rejectCleanup = reject;
         running.on("error", (error63) => {
-          failure2 = error63;
+          failure3 = error63;
           stop();
         });
         running.stdin.on("error", (error63) => {
           if (!["EPIPE", "ERR_STREAM_DESTROYED"].includes(error63.code ?? "")) {
-            failure2 = error63;
+            failure3 = error63;
             stop();
           }
         });
         running.stdout.on("data", (chunk) => {
           stdoutBytes += chunk.byteLength;
           if (stdoutBytes > 64 * 1024) {
-            failure2 = fail3("OUTPUT_TOO_LARGE", "Smart CLI output exceeded its bound.");
+            failure3 = fail3("OUTPUT_TOO_LARGE", "Smart CLI output exceeded its bound.");
             stop();
             return;
           }
           try {
             stdout += decoder.decode(chunk, { stream: true });
           } catch {
-            failure2 = fail3("INVALID_RESPONSE", "Smart CLI returned malformed UTF-8.");
+            failure3 = fail3("INVALID_RESPONSE", "Smart CLI returned malformed UTF-8.");
             stop();
             return;
           }
@@ -9879,7 +10269,7 @@ async function cliCompletion(manifest, model2, prompt, signal, options, modelRea
             try {
               const event = JSON.parse(line);
               if (String(event.type).startsWith("item.") && event.item && !["agent_message", "assistant_message", "reasoning"].includes(event.item.type)) {
-                failure2 = event.item.type === "error" ? codexItemError(event.item) : fail3("TOOL_ACTIVITY_REJECTED", "Smart CLI reported tool activity.");
+                failure3 = event.item.type === "error" ? codexItemError(event.item) : fail3("TOOL_ACTIVITY_REJECTED", "Smart CLI reported tool activity.");
                 stop();
                 return;
               }
@@ -9887,12 +10277,12 @@ async function cliCompletion(manifest, model2, prompt, signal, options, modelRea
             } catch {
             }
           }
-          if (starter && terminal && !failure2 && !stoppedAfterStarter && process.platform !== "win32" && running.pid) {
+          if (starter && terminal && !failure3 && !stoppedAfterStarter && process.platform !== "win32" && running.pid) {
             try {
               parseSmartCodexOutput(stdout.slice(0, stdout.lastIndexOf("\n") + 1), effort === "none", contract.validate);
               stoppedAfterStarter = true;
             } catch (error63) {
-              failure2 = error63 instanceof Error ? error63 : fail3("INVALID_RESPONSE", "Invalid chat starter response.");
+              failure3 = error63 instanceof Error ? error63 : fail3("INVALID_RESPONSE", "Invalid chat starter response.");
             }
             stop();
           }
@@ -9900,22 +10290,22 @@ async function cliCompletion(manifest, model2, prompt, signal, options, modelRea
         running.stderr.on("data", (chunk) => {
           stderr += chunk.byteLength;
           if (stderr > 8192) {
-            failure2 = fail3("OUTPUT_TOO_LARGE", "Smart CLI stderr exceeded its bound.");
+            failure3 = fail3("OUTPUT_TOO_LARGE", "Smart CLI stderr exceeded its bound.");
             stop();
           }
         });
         running.once("close", (code, exitSignal) => {
           if (cleanupTimer) clearTimeout(cleanupTimer);
           kill("SIGKILL");
-          if (!failure2) {
+          if (!failure3) {
             try {
               stdout += decoder.decode();
             } catch {
-              failure2 = fail3("INVALID_RESPONSE", "Smart CLI returned malformed UTF-8.");
+              failure3 = fail3("INVALID_RESPONSE", "Smart CLI returned malformed UTF-8.");
             }
           }
           const plannedStop = stoppedAfterStarter && (exitSignal === "SIGTERM" || exitSignal === "SIGKILL");
-          if (failure2) reject(failure2);
+          if (failure3) reject(failure3);
           else if (code !== 0 && !plannedStop) reject(fail3("BACKEND_FAILED", "Smart CLI completion failed."));
           else resolve();
         });
@@ -9936,7 +10326,9 @@ async function executeSmartSuggestion(manifest, request, caller, options) {
   const controller = new AbortController(), abort = () => controller.abort();
   caller.addEventListener("abort", abort, { once: true });
   if (caller.aborted) abort();
-  const duration3 = Math.min(request.timeoutMs ?? Infinity, manifest.kind === "local_http" ? KPI_SUGGESTION_LIMITS.apiTimeoutMs : KPI_SUGGESTION_LIMITS.cliTimeoutMs);
+  const defaultDuration = manifest.kind === "local_http" ? KPI_SUGGESTION_LIMITS.apiTimeoutMs : KPI_SUGGESTION_LIMITS.cliTimeoutMs;
+  const ollama = manifest.kind === "local_http" && manifest.id === "ollama" && request.backendId === manifest.id;
+  const duration3 = Math.min(request.timeoutMs ?? defaultDuration, ollama ? KPI_SUGGESTION_LIMITS.ollamaForegroundTimeoutMs : defaultDuration);
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
@@ -10838,10 +11230,10 @@ function mergeDefs(...defs) {
 function cloneDef(schema) {
   return mergeDefs(schema._zod.def);
 }
-function getElementAtPath(obj, path16) {
-  if (!path16)
+function getElementAtPath(obj, path17) {
+  if (!path17)
     return obj;
-  return path16.reduce((acc, key2) => acc?.[key2], obj);
+  return path17.reduce((acc, key2) => acc?.[key2], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -11181,11 +11573,11 @@ function explicitlyAborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path16, issues) {
+function prefixIssues(path17, issues) {
   return issues.map((iss) => {
     var _a3;
     (_a3 = iss).path ?? (_a3.path = []);
-    iss.path.unshift(path16);
+    iss.path.unshift(path17);
     return iss;
   });
 }
@@ -11647,16 +12039,16 @@ function flattenError(error63, mapper = (issue3) => issue3.message) {
 }
 function formatError(error63, mapper = (issue3) => issue3.message) {
   const fieldErrors = { _errors: [] };
-  const processError = (error64, path16 = []) => {
+  const processError = (error64, path17 = []) => {
     for (const issue3 of error64.issues) {
       if (issue3.code === "invalid_union" && issue3.errors.length) {
-        issue3.errors.map((issues) => processError({ issues }, [...path16, ...issue3.path]));
+        issue3.errors.map((issues) => processError({ issues }, [...path17, ...issue3.path]));
       } else if (issue3.code === "invalid_key") {
-        processError({ issues: issue3.issues }, [...path16, ...issue3.path]);
+        processError({ issues: issue3.issues }, [...path17, ...issue3.path]);
       } else if (issue3.code === "invalid_element") {
-        processError({ issues: issue3.issues }, [...path16, ...issue3.path]);
+        processError({ issues: issue3.issues }, [...path17, ...issue3.path]);
       } else {
-        const fullpath = [...path16, ...issue3.path];
+        const fullpath = [...path17, ...issue3.path];
         if (fullpath.length === 0) {
           fieldErrors._errors.push(mapper(issue3));
         } else {
@@ -11695,17 +12087,17 @@ function formatError(error63, mapper = (issue3) => issue3.message) {
 }
 function treeifyError(error63, mapper = (issue3) => issue3.message) {
   const result = { errors: [] };
-  const processError = (error64, path16 = []) => {
+  const processError = (error64, path17 = []) => {
     var _a3;
     for (const issue3 of error64.issues) {
       if (issue3.code === "invalid_union" && issue3.errors.length) {
-        issue3.errors.map((issues) => processError({ issues }, [...path16, ...issue3.path]));
+        issue3.errors.map((issues) => processError({ issues }, [...path17, ...issue3.path]));
       } else if (issue3.code === "invalid_key") {
-        processError({ issues: issue3.issues }, [...path16, ...issue3.path]);
+        processError({ issues: issue3.issues }, [...path17, ...issue3.path]);
       } else if (issue3.code === "invalid_element") {
-        processError({ issues: issue3.issues }, [...path16, ...issue3.path]);
+        processError({ issues: issue3.issues }, [...path17, ...issue3.path]);
       } else {
-        const fullpath = [...path16, ...issue3.path];
+        const fullpath = [...path17, ...issue3.path];
         if (fullpath.length === 0) {
           result.errors.push(mapper(issue3));
           continue;
@@ -11744,8 +12136,8 @@ function treeifyError(error63, mapper = (issue3) => issue3.message) {
 }
 function toDotPath(_path) {
   const segs = [];
-  const path16 = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
-  for (const seg of path16) {
+  const path17 = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
+  for (const seg of path17) {
     if (typeof seg === "number")
       segs.push(`[${seg}]`);
     else if (typeof seg === "symbol")
@@ -11814,10 +12206,10 @@ var _safeParse = (_Err) => (schema, value, _ctx) => {
   if (result instanceof Promise) {
     throw new $ZodAsyncError();
   }
-  return result.issues.length ? failure(_Err, result.issues, ctx) : { success: true, data: result.value };
+  return result.issues.length ? failure2(_Err, result.issues, ctx) : { success: true, data: result.value };
 };
 var safeParse = /* @__PURE__ */ _safeParse($ZodRealError);
-function failure(Err, issues, ctx) {
+function failure2(Err, issues, ctx) {
   let error63;
   return {
     success: false,
@@ -11841,7 +12233,7 @@ var _safeParseAsync = (_Err) => async (schema, value, _ctx) => {
   let result = schema._zod.run({ value, issues: [] }, ctx);
   if (result instanceof Promise)
     result = await result;
-  return result.issues.length ? failure(_Err, result.issues, ctx) : { success: true, data: result.value };
+  return result.issues.length ? failure2(_Err, result.issues, ctx) : { success: true, data: result.value };
 };
 var safeParseAsync = /* @__PURE__ */ _safeParseAsync($ZodRealError);
 var COMPILE_INVALID = /* @__PURE__ */ Symbol.for("zod.compile.invalid");
@@ -15237,7 +15629,7 @@ function bucketFor(state, inst) {
   return bucket;
 }
 var handoff;
-var open4 = [];
+var open5 = [];
 var memo = {
   alloc(_inst, payload, empty) {
     const bucket = handoff;
@@ -15246,7 +15638,7 @@ var memo = {
     handoff = void 0;
     const entry = { value: empty, issues: null };
     bucket.set(payload.value, entry);
-    open4.push(entry);
+    open5.push(entry);
     return empty;
   },
   guard(inst) {
@@ -15317,10 +15709,10 @@ var memo = {
           return payload;
         }
         handoff = bucket;
-        const depth = open4.length;
+        const depth = open5.length;
         const result = base(payload, ctx);
         handoff = void 0;
-        const entry = open4.length > depth ? open4.pop() : void 0;
+        const entry = open5.length > depth ? open5.pop() : void 0;
         if (result instanceof Promise) {
           return result.then((r) => {
             if (entry)
@@ -28883,13 +29275,13 @@ function resolveRef(ref, ctx) {
   if (!ref.startsWith("#")) {
     throw new Error("External $ref is not supported, only local refs (#/...) are allowed");
   }
-  const path16 = ref.slice(1).split("/").filter(Boolean);
-  if (path16.length === 0) {
+  const path17 = ref.slice(1).split("/").filter(Boolean);
+  if (path17.length === 0) {
     return ctx.rootSchema;
   }
   const defsKey = ctx.version === "draft-2020-12" ? "$defs" : "definitions";
-  if (path16[0] === defsKey) {
-    const key2 = path16[1] === void 0 ? void 0 : decodeJSONPointerSegment(path16[1]);
+  if (path17[0] === defsKey) {
+    const key2 = path17[1] === void 0 ? void 0 : decodeJSONPointerSegment(path17[1]);
     if (!key2 || !ctx.defs[key2]) {
       throw new Error(`Reference not found: ${ref}`);
     }
@@ -29908,12 +30300,12 @@ function parseFrontmatter(markdown) {
     body: lines.slice(closeIndex + 1).join("\n").trim()
   };
 }
-function parseSkillMarkdown(path16, markdown) {
+function parseSkillMarkdown(path17, markdown) {
   const parsed = parseFrontmatter(markdown);
-  const frontmatter = normalizeSkillFrontmatter(parsed.attributes, path16);
+  const frontmatter = normalizeSkillFrontmatter(parsed.attributes, path17);
   return {
     id: frontmatter.id,
-    path: path16,
+    path: path17,
     title: frontmatter.title,
     domain: frontmatter.domain,
     frontmatter,
@@ -29950,8 +30342,8 @@ function loadSkillLibraryFromMemory(sources) {
     throw new Error("Skill library source map must include registry.md.");
   }
   const registry3 = parseRegistryMarkdown(registrySource);
-  const skillPaths = Object.keys(sources).filter((path16) => path16 !== "registry.md" && path16 !== "skills/registry.md");
-  const skills = skillPaths.sort().map((path16) => parseSkillMarkdown(path16, sources[path16]));
+  const skillPaths = Object.keys(sources).filter((path17) => path17 !== "registry.md" && path17 !== "skills/registry.md");
+  const skills = skillPaths.sort().map((path17) => parseSkillMarkdown(path17, sources[path17]));
   assertRegistryCoversSkills(registry3, skills);
   return {
     registry: registry3,
@@ -29966,8 +30358,8 @@ async function loadSkillLibraryFromFs(rootDir) {
   const markdownPaths = await collectMarkdownFiles(rootDir, readdir2, join2);
   const sources = { "registry.md": registrySource };
   await Promise.all(
-    markdownPaths.filter((path16) => !path16.endsWith("registry.md")).map(async (path16) => {
-      sources[relative(rootDir, path16).replaceAll("\\", "/")] = await readFile3(path16, "utf8");
+    markdownPaths.filter((path17) => !path17.endsWith("registry.md")).map(async (path17) => {
+      sources[relative(rootDir, path17).replaceAll("\\", "/")] = await readFile3(path17, "utf8");
     })
   );
   return loadSkillLibraryFromMemory(sources);
@@ -30322,11 +30714,11 @@ function parseStringValue(value) {
   }
   return value.replace(/^["']|["']$/g, "").trim();
 }
-function normalizeSkillFrontmatter(attributes, path16) {
+function normalizeSkillFrontmatter(attributes, path17) {
   const getString = (key2) => {
     const value = attributes[key2];
     if (typeof value !== "string" || !value.trim()) {
-      throw new Error(`Skill ${path16} is missing required string frontmatter: ${key2}.`);
+      throw new Error(`Skill ${path17} is missing required string frontmatter: ${key2}.`);
     }
     return value.trim();
   };
@@ -30337,11 +30729,11 @@ function normalizeSkillFrontmatter(attributes, path16) {
   const getStringArray = (key2) => {
     const value = attributes[key2];
     if (!Array.isArray(value)) {
-      throw new Error(`Skill ${path16} is missing required list frontmatter: ${key2}.`);
+      throw new Error(`Skill ${path17} is missing required list frontmatter: ${key2}.`);
     }
     const values = value.map((item) => item.trim()).filter(Boolean);
     if (values.length === 0) {
-      throw new Error(`Skill ${path16} must define at least one value for frontmatter list: ${key2}.`);
+      throw new Error(`Skill ${path17} must define at least one value for frontmatter list: ${key2}.`);
     }
     return values;
   };
@@ -30349,7 +30741,7 @@ function normalizeSkillFrontmatter(attributes, path16) {
     const value = attributes[key2];
     if (value === void 0) return [];
     if (!Array.isArray(value)) {
-      throw new Error(`Skill ${path16} frontmatter must be a list: ${key2}.`);
+      throw new Error(`Skill ${path17} frontmatter must be a list: ${key2}.`);
     }
     return value.map((item) => item.trim()).filter(Boolean);
   };
@@ -30434,11 +30826,11 @@ async function collectMarkdownFiles(rootDir, readdir2, join2) {
   const entries = await readdir2(rootDir, { withFileTypes: true });
   const nested = await Promise.all(
     entries.map(async (entry) => {
-      const path16 = join2(rootDir, entry.name);
+      const path17 = join2(rootDir, entry.name);
       if (entry.isDirectory()) {
-        return collectMarkdownFiles(path16, readdir2, join2);
+        return collectMarkdownFiles(path17, readdir2, join2);
       }
-      return entry.isFile() && entry.name.endsWith(".md") ? [path16] : [];
+      return entry.isFile() && entry.name.endsWith(".md") ? [path17] : [];
     })
   );
   return nested.flat().sort();
@@ -31355,7 +31747,7 @@ async function resolveSmartRuntimeExecution(model2, context, caller, timeoutMs =
       const reasoningValues = capabilities3?.values ?? [];
       const effective = resolveLocalReasoning(capabilities3, modelReasoning);
       if (!effective.supported) throw new LocalRuntimeError(422, "REASONING_UNSUPPORTED", "The selected local model does not advertise this reasoning setting.");
-      const bindingVersion = `sha256:${createHash7("sha256").update(JSON.stringify([
+      const bindingVersion = `sha256:${createHash8("sha256").update(JSON.stringify([
         "smart-local-metadata.v1",
         backendId,
         manifest.localHttp.baseUrl,
@@ -31459,7 +31851,7 @@ async function openRuntimeProviderAuth(backendId, context) {
 function subscriptionAgentIdForBackend(backendId) {
   return getHarnessDefinition(backendId)?.id;
 }
-function parseCompletionPayload(value) {
+function parseCompletionPayload(value, transport = "http") {
   if (!isRecord9(value)) throw new LocalRuntimeError(400, "INVALID_BODY", "Completion body must be an object.");
   for (const forbidden of ["command", "args", "providerConfig", "schema", "systemPrompt", "userPrompt", "cwd", "env", "extraArgs"]) {
     if (forbidden in value) throw new LocalRuntimeError(400, "FORBIDDEN_FIELD", `Completion body must not include ${forbidden}.`);
@@ -31480,9 +31872,12 @@ function parseCompletionPayload(value) {
   if (!schemaId || !schemaSupportsTask(schemaId, taskType)) {
     throw new LocalRuntimeError(400, "INVALID_SCHEMA_ID", "schemaId is not approved for this task.");
   }
-  const timeoutMs = value.timeoutMs;
+  let timeoutMs = value.timeoutMs;
   if (timeoutMs !== void 0 && (typeof timeoutMs !== "number" || !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > EXECUTION_LIMITS.timeoutMs)) {
     throw new LocalRuntimeError(400, "INVALID_TIMEOUT", `timeoutMs must be at most ${EXECUTION_LIMITS.timeoutMs}.`);
+  }
+  if (transport !== "sidecar" && taskType === "suggest_incoming_kpis" && backendId === "ollama" && timeoutMs !== void 0) {
+    timeoutMs = Math.min(timeoutMs, KPI_SUGGESTION_LIMITS.apiTimeoutMs);
   }
   if (value.model !== void 0 && (typeof value.model !== "string" || value.model.length > 160 || value.model.includes("\0"))) {
     throw new LocalRuntimeError(400, "INVALID_MODEL", "model must be a bounded string.");
@@ -31654,18 +32049,24 @@ var SidecarRequestTracker = class {
 var SidecarFrameDecoder = class {
   #options;
   #buffer = "";
+  #utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   constructor(options = {}) {
     this.#options = options;
   }
   push(chunk) {
-    this.#buffer += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
-    const maxFrameBytes = this.#options.maxFrameBytes ?? DEFAULT_SIDECAR_MAX_FRAME_BYTES;
-    if (Buffer.byteLength(this.#buffer, "utf8") > maxFrameBytes) {
-      throw new SidecarProtocolError("FRAME_TOO_LARGE", "Sidecar frame exceeds the configured byte limit.");
+    try {
+      this.#buffer += this.#utf8.decode(typeof chunk === "string" ? Buffer.from(chunk) : chunk, { stream: true });
+    } catch {
+      throw new SidecarProtocolError("INVALID_JSON", "Sidecar frame must contain valid UTF-8.");
     }
+    const maxFrameBytes = this.#options.maxFrameBytes ?? DEFAULT_SIDECAR_MAX_FRAME_BYTES;
     const messages = [];
     for (; ; ) {
       const newlineIndex = this.#buffer.indexOf("\n");
+      const current = newlineIndex < 0 ? this.#buffer : this.#buffer.slice(0, newlineIndex + 1);
+      if (Buffer.byteLength(current, "utf8") > maxFrameBytes) {
+        throw new SidecarProtocolError("FRAME_TOO_LARGE", "Sidecar frame exceeds the configured byte limit.");
+      }
       if (newlineIndex === -1) break;
       const frame = this.#buffer.slice(0, newlineIndex).replace(/\r$/, "");
       this.#buffer = this.#buffer.slice(newlineIndex + 1);
@@ -31926,6 +32327,13 @@ function runLocalRuntimeSidecar(options = {}) {
     process.exitCode = 1;
   }
   write({ protocolVersion: SIDECAR_PROTOCOL_VERSION, type: "hello", nonce });
+  if (stdin === process.stdin) {
+    const disconnect = () => {
+      void getSpeechRuntime().shutdownCapture();
+    };
+    stdin.once("end", disconnect);
+    stdin.once("close", disconnect);
+  }
   stdin.on("data", (chunk) => {
     let messages;
     try {
@@ -31989,7 +32397,7 @@ async function routeSidecarRequest(message, context) {
     return checkRuntimeBackendReadiness(requireBackendId(message.payload), context, model2, localHttpSelection, modelReasoning);
   }
   if (message.method === "complete") {
-    return completeRuntime(parseCompletionPayload({ ...message.payload, requestId: message.requestId }), context);
+    return completeRuntime(parseCompletionPayload({ ...message.payload, requestId: message.requestId }, "sidecar"), context);
   }
   if (message.method === "smart_execution") {
     const { backendId, model: model2, modelReasoning, timeoutMs = 5e3 } = message.payload;

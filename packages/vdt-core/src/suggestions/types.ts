@@ -12,7 +12,7 @@ export const KPI_SUGGESTION_TASK_SCHEMA = "suggest-incoming-kpis-v1" as const;
 export const KPI_SUGGESTION_LIMITS = {
   inputBytes: 192 * 1024, contextBytes: 24 * 1024, skillBytes: 128 * 1024,
   outputBytes: 16 * 1024, groups: 3, children: 64,
-  outputTokens: 2048, apiTimeoutMs: 15_000, cliTimeoutMs: 30_000,
+  outputTokens: 2048, apiTimeoutMs: 15_000, cliTimeoutMs: 30_000, ollamaForegroundTimeoutMs: 60_000,
   contextNodes: 32, businessContextChars: 8000, ttlMs: 7 * 24 * 60 * 60 * 1000
 } as const;
 

@@ -34,6 +34,8 @@ export interface SubscriptionCliSpawnHints {
 export interface SubscriptionCliModelProbeOptions {
   readonly signal?: AbortSignal;
   readonly execFile?: ExecFileProbe;
+  /** Host-only replacement for the environment of the Claude initialization probe. */
+  readonly claudeProbeEnvironment?: NodeJS.ProcessEnv;
 }
 
 export interface SubscriptionCliModelOption {

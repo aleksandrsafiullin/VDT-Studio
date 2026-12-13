@@ -2,7 +2,7 @@ import { applyPendingMutationProposal } from "./mutation-pipeline";
 import type { MutationProposal, VdtAgentRunState } from "./types";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { VdtBuilderSession } from "@vdt-studio/vdt-core";
+import { VdtBuilderSession, type VdtNode } from "@vdt-studio/vdt-core";
 import { AgentRunStore } from "./run-store";
 import { ToolRegistry, type AgentToolContext } from "./tool-registry";
 import { SCHEMA_ISSUE_SUMMARY_MAX_CHARS } from "./schema-issue-summary";
@@ -503,10 +503,18 @@ describe("ToolRegistry", () => {
   });
 
   it.each([
+    [undefined, {}, "user_input"],
+    [null, {}, "user_input"],
+    [" User-Provided Value ", {}, "user_input"],
+    ["USER INPUT", {}, "user_input"],
     ["user_provided", {}, "user_input"],
+    ["user_message", { catalogRef: "external" }, "user_message"],
     ["user_input", {}, "user_input"],
     ["user_provided", { catalogRef: "external" }, "user_provided"],
     ["user_provided", { acceptedByUserInDialog: false }, "user_provided"],
+    [undefined, { range: [300, 15000] }, undefined],
+    ["native_web_search", {}, "native_web_search"],
+    ["user", {}, "user"],
     ["retained_file", {}, "retained_file"]
   ] as const)("validates quoted inputs before canonicalizing a source tier (%s, %j)", async (sourceTier, details, expected) => {
     const builder = new VdtBuilderSession();
@@ -524,10 +532,159 @@ describe("ToolRegistry", () => {
     expect(await set(14401)).toMatchObject({ ok: false, error: { code: "USER_PROVIDED_VALUE_UNGROUNDED" } });
     expect(builder.getRevision()).toBe(before);
     expect(await set(14400)).toMatchObject({ ok: true });
-    expect(builder.getProject().graph.nodes.find(node => node.id === "sales")).toMatchObject({
-      valueStatus: "user_provided_value", baselineValue: 14400, valueSource: { ...valueSource, sourceTier: expected }
+    const sales = builder.getProject().graph.nodes.find(node => node.id === "sales");
+    expect(sales).toMatchObject({
+      valueStatus: "user_provided_value", baselineValue: 14400, valueSource: { note, ...details }
     });
+    expect(sales?.valueSource?.sourceTier).toBe(expected);
     expect(valueSource.sourceTier).toBe(sourceTier);
+  });
+
+  it("preserves the four distinct retail quotes returned by Claude under user_message", async () => {
+    const builder = new VdtBuilderSession();
+    builder.createDraft({ projectTitle: "Revenue", rootKpi: "Revenue", unit: "USD" });
+    const inputs = [
+      ["market", 14400, "USD", "По отдельному каналу маркетплейса отчёт показывает 14 400 USD выручки за июль уже за вычетом возвратов на"],
+      ["shipped", 320, "items", "На сайте отгрузили 320 штук"],
+      ["returned", 18, "items", "в июле вернули 18 штук с полным возмещением цены"],
+      ["price", 75, "USD/item", "по 75 USD за штуку"]
+    ] as const;
+    const prompt = "Построй дерево выручки от товаров за июль 2026 после возвратов. Покажи вклад каждого канала и общий итог без налогов. "
+      + "На сайте отгрузили 320 штук по 75 USD за штуку. Из этих отгрузок в июле вернули 18 штук с полным возмещением цены. "
+      + "По отдельному каналу маркетплейса отчёт показывает 14 400 USD выручки за июль уже за вычетом возвратов на 900 USD. "
+      + "Отдельно перевозчик получил от покупателей 560 USD за доставку. Других операций нет.";
+    const { registry, context } = sourceUnitContext(builder, prompt, "generate_vdt");
+    for (const [nodeId, baselineValue, unit, note] of inputs) {
+      expect(await registry.run("vdt.add_driver", {
+        parentNodeId: builder.getProject().rootNodeId, nodeId, name: nodeId, unit, type: "input"
+      }, context)).toMatchObject({ ok: true });
+      expect(await registry.run("vdt.update_node", {
+        nodeId, patch: { baselineValue, valueStatus: "user_provided_value", valueSource: { note, sourceTier: "user_message" } }
+      }, { ...context, requireDecompositionPlan: true })).toMatchObject({ ok: true });
+      expect(builder.getProject().graph.nodes.find(item => item.id === nodeId)).toMatchObject({
+        baselineValue, valueStatus: "user_provided_value", valueSource: { note, sourceTier: "user_input" }
+      });
+    }
+  });
+
+  it("marks a quoted contextual amount without inventing confirmation or changing the note", async () => {
+    const builder = new VdtBuilderSession();
+    builder.createDraft({ projectTitle: "Revenue", rootKpi: "Revenue", unit: "USD" });
+    const note = "В тарифы уже включён завтрак стоимостью 12 USD за ночь";
+    const { registry, context } = sourceUnitContext(builder, note + ".");
+    expect(await registry.run("vdt.add_driver", {
+      parentNodeId: builder.getProject().rootNodeId, nodeId: "included", name: "Included amount",
+      unit: "USD/ночь", type: "external_factor", relation: "contextual_influence"
+    }, context)).toMatchObject({ ok: true });
+    const valueSource = { note, editableInDialog: true };
+    expect(await registry.run("vdt.update_node", {
+      nodeId: "included", patch: { value: 12, valueStatus: "user_provided_value", valueSource }
+    }, { ...context, requireDecompositionPlan: true })).toMatchObject({ ok: true });
+    const node = builder.getProject().graph.nodes.find(n => n.id === "included")!;
+    expect(node.valueSource).toEqual({ note, editableInDialog: true, sourceTier: "user_input" });
+    expect(valueSource).toEqual({ note, editableInDialog: true });
+  });
+
+  it.each([
+    { note: "12 USD", prompt: "First rate 12 USD. Second rate 12 USD.", tier: undefined },
+    { note: "12 USD and 12 USD", prompt: "Rates 12 USD and 12 USD.", tier: undefined },
+    { note: "First rate 12 USD", prompt: "First rate 12 USD. Second rate 12 USD.", tier: "user_input" },
+    { note: "Source «12 USD».", prompt: "Fee 12 USD.", tier: "user_input" },
+    { note: "Earlier 18 USD, now «12 USD».", prompt: "Fee 12 USD.", tier: undefined },
+    { note: "12 hours", prompt: "Fee 12 USD, shift 12 hours.", tier: undefined }
+  ])("checks the exact occurrence and unit before attributing $note", async ({ note, prompt, tier }) => {
+    const { write, read } = quotedAmountContext(prompt);
+    expect(await write({ note })).toMatchObject({ ok: true });
+    expect(read().valueSource?.sourceTier).toBe(tier);
+  });
+
+  it.each([
+    { type: "data_mapped" },
+    { dataMapping: { sourceId: "sales", field: "amount" } },
+    { valueSource: { catalogRef: "external" } },
+    { valueSource: { sourceTier: "uploaded_data" } },
+    { valueSource: { acceptedByUserInDialog: false } },
+    { valueStatus: "default_assumption" }
+  ] satisfies Partial<VdtNode>[])("does not promote existing mapped or conflicting evidence %j", async initial => {
+    const { write, read } = quotedAmountContext("Fee 12 USD.", initial);
+    expect(await write({ note: "Fee 12 USD" })).toMatchObject({ ok: true });
+    expect(read().valueSource?.sourceTier).toBeUndefined();
+  });
+
+  it.each([
+    { role: "user", current: true, tier: "user_input" },
+    { role: "user", current: false, tier: undefined },
+    { role: "assistant", current: true, tier: undefined }
+  ] as const)("does not infer a tier from an answer alone or another message ($role, current=$current)", async ({ role, current, tier }) => {
+    const note = "Fee 12 USD";
+    const { write, read, context } = quotedAmountContext("The other service fee was 112 USD.");
+    context.updateRun({ answers: { amount: 12 }, chatMessages: [{
+      id: "m", runId: current ? context.runId : "other", role, kind: role === "user" ? "instruction" : "assistant_message",
+      text: note, createdAt: "2026-06-26T00:00:00.000Z"
+    }] });
+    expect(await write({ note })).toMatchObject({ ok: true });
+    expect(read().valueSource?.sourceTier).toBe(tier);
+  });
+
+  it("does not classify a partial number or a quote contradicted by the submitted answer", async () => {
+    const { write, read, context } = quotedAmountContext("Fee 112 USD. Tax 12 USD.");
+    expect(await write({ note: "12 USD" })).toMatchObject({ ok: true });
+    expect(read().valueSource?.sourceTier).toBeUndefined();
+    context.updateRun({ answers: { amount: 17 } });
+    expect(await write({ note: "Tax 12 USD" })).toMatchObject({ ok: true });
+    expect(read().valueSource?.sourceTier).toBeUndefined();
+  });
+
+  it("does not classify text copied from a rendered question as the selected answer", async () => {
+    const { write, read, context } = quotedAmountContext("What is the amount?");
+    context.updateRun({ answers: { amount: 12 }, chatMessages: [{
+      id: "m", runId: context.runId, role: "user", kind: "answer", text: "Use Fee 12 USD or the second amount?",
+      answers: [{ questionId: "amount", selectedOptionIds: ["second"] }], createdAt: "2026-06-26T00:00:00.000Z"
+    }] });
+    expect(await write({ note: "Fee 12 USD" })).toMatchObject({ ok: true });
+    expect(read().valueSource?.sourceTier).toBeUndefined();
+  });
+
+  it("rejects contradictory measurements before mutating a quoted input", async () => {
+    const { write, read } = quotedAmountContext("Fee 12 USD.");
+    const before = read();
+    expect(await write({ note: "Fee 12 USD" }, { baselineValue: 17 })).toMatchObject({
+      ok: false, error: { code: "CONFLICTING_INPUT_VALUE_EDIT" }
+    });
+    expect(read()).toEqual(before);
+  });
+
+  it.each([undefined, "unknown", "default_assumption"])("does not infer user provenance from a matching note alone (%s)", async valueStatus => {
+    const { write, read } = quotedAmountContext("Fee 12 USD.");
+    expect(await write({ note: "Fee 12 USD" }, { valueStatus })).toMatchObject({ ok: true });
+    expect(read().valueSource?.sourceTier).toBeUndefined();
+    expect(read().valueStatus).not.toBe("user_provided_value");
+  });
+
+  it("recognizes a single zero in the mirrored instruction without counting the brief twice", async () => {
+    const note = "Rebates 0 USD";
+    const { write, read, context } = quotedAmountContext(note);
+    context.updateRun({ chatMessages: [{
+      id: "m", runId: context.runId, role: "user", kind: "instruction", text: note, createdAt: "2026-06-26T00:00:00.000Z"
+    }] });
+    expect(await write({ note }, { value: 0, baselineValue: 0 })).toMatchObject({ ok: true });
+    expect(read()).toMatchObject({ baselineValue: 0, valueSource: { note, sourceTier: "user_input" } });
+  });
+
+  it("does not assign one retained measurement to a second input", async () => {
+    const builder = new VdtBuilderSession();
+    builder.createDraft({ projectTitle: "Revenue", rootKpi: "Revenue", unit: "USD" });
+    const parentNodeId = builder.getProject().rootNodeId;
+    for (const nodeId of ["sales", "other"]) builder.addDriver({ parentNodeId, nodeId, name: nodeId, unit: "USD" });
+    const note = "Sales 12 USD";
+    builder.updateNode({ nodeId: "sales", patch: {
+      valueStatus: "user_provided_value", baselineValue: 12, valueSource: { note, sourceTier: "user_input" }
+    } });
+    const { registry, context } = sourceUnitContext(builder, note);
+    expect(await registry.run("vdt.update_node", {
+      nodeId: "other", patch: { value: 12, valueStatus: "user_provided_value", valueSource: { note: "12 USD" } }
+    }, context)).toMatchObject({ ok: true });
+    expect(builder.getProject().graph.nodes.find(n => n.id === "other")?.valueSource?.sourceTier).toBeUndefined();
   });
 
   it.each(["agent", "retained", "manually edited"] as const)("keeps unit validation strict for a %s input", async (ownership) => {
@@ -1198,6 +1355,21 @@ function sourceUnitContext(builder: VdtBuilderSession, prompt: string, mode: "co
     updateRun: (patch) => { store.updateRun(run.runId, patch); }
   };
   return { registry: createDefaultToolRegistry(), context };
+}
+
+function quotedAmountContext(prompt: string, initial: Partial<VdtNode> = {}) {
+  const seed = new VdtBuilderSession();
+  seed.createDraft({ projectTitle: "Cost", rootKpi: "Cost", unit: "USD" });
+  seed.addDriver({ parentNodeId: seed.getProject().rootNodeId, nodeId: "amount", name: "Amount", unit: "USD", type: "input" });
+  const project = seed.getProject();
+  Object.assign(project.graph.nodes.find(n => n.id === "amount")!, initial);
+  const builder = new VdtBuilderSession({ project });
+  const { registry, context } = sourceUnitContext(builder, prompt);
+  const write = (valueSource: VdtNode["valueSource"], other = {}) => registry.run("vdt.update_node", {
+    nodeId: "amount", patch: { value: 12, valueStatus: "user_provided_value", valueSource, ...other }
+  }, context);
+  const read = () => builder.getProject().graph.nodes.find(n => n.id === "amount")!;
+  return { write, read, context };
 }
 
 function inputBatchContext() {

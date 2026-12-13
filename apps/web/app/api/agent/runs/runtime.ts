@@ -1,3 +1,4 @@
+import { PackagedCliSessions, packagedCliHostEnabled, cliShutdownKey, type DesktopCli, type DesktopCliProfile } from "./packaged-cli-sessions";
 import { isAdaptiveReasoningOffer } from "./adaptive-reasoning";
 import { assertAnalyticalAdmission, hostExecutionAdmission } from "./execution-binding-admission";
 import type { ChatStarterInput, ChatStarterOutput } from "@vdt-studio/vdt-core";
@@ -7,7 +8,7 @@ import { registerHarnessSessionBindings, isCurrentHarnessSession } from "./harne
 import { mkdir, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
-import { getSubscriptionCliAdapter, isCheckpointReasoningEffort, isClaudeReasoningEffort, type ClaudeReasoningEffort, type ReasoningEffort, type SubscriptionCliModelOption } from "@vdt-studio/model-bridge";
+import { getSubscriptionCliAdapter, isCheckpointReasoningEffort, isClaudeReasoningEffort, type ReasoningEffort, type SubscriptionCliModelOption } from "@vdt-studio/model-bridge";
 import {
   AgentRunStore,
   AgentRunStateSupervisorPersistence,
@@ -50,11 +51,12 @@ import {
   isLegacyModelExecutionBinding,
   isStructuredModelExecutionBinding,
   type AgentExecutionBindingDefinition,
+  type ExternalCliExecutionBindingDefinition,
   type LegacyModelAgentExecutionBindingDefinition
 } from "./execution-bindings";
 import { TARGET_MODEL_AGENT_TOOLS, modelAgentToolCatalogHash, registerModelAgentSchemaTool } from "./model-agent-tool-catalog";
 import { createCliQuickEdit } from "./cli-quick-edit";
-import { WarmCliPool, isolatedCliReview, type CliWorkerProfile } from "./warm-cli-pool";
+import { WarmCliPool, isolatedCliReview, oneShotWorkspace, type CliWorkerProfile } from "./warm-cli-pool";
 import { cliSessionModelBindingId, matchesCliSessionBinding } from "./cli-session-model-binding";
 import { LocalModelAgentBindingRegistrar, localModelAgentBindingsEnabled } from "./local-model-bindings";
 import { registerOutcomeAdmission } from "./outcome-admission";
@@ -75,6 +77,8 @@ const runtimeGlobal = globalThis as typeof globalThis & {
   __vdtAgentSupervisorReadAuthorities?: WeakMap<AgentRunStore, AgentSupervisorPersistence>;
   __vdtExternalAgentEngines?: Map<string, AgentExecutionEngine>;
   __vdtWarmCliPool?: WarmCliPool;
+  __vdtPackagedCliSessions?: PackagedCliSessions;
+  [cliShutdownKey]?: () => Promise<void>;
   __vdtActiveCliPlans?: Set<string>;
   __vdtWarmCliProfiles?: WeakMap<AgentExecutionEngine, CliWorkerProfile>;
   __vdtCursorSessionBindingProbe?: Promise<void>;
@@ -149,6 +153,8 @@ registerEditorHandoffTools(agentRuntime.tools);
 registerModelAgentSchemaTool(agentRuntime.tools);
 
 const cliSessionCanaryEnabled = isCliSessionCanaryEnabled();
+const packagedCli = packagedCliHostEnabled()
+  ? (runtimeGlobal.__vdtPackagedCliSessions ??= new PackagedCliSessions()) : undefined;
 const standardCursorProfile = standardPackagedCursorProfile();
 const cursorDesktopActivations = standardCursorProfile ? [] : packagedCursorActivations();
 interface PackagedCursorModel {
@@ -176,15 +182,22 @@ let cursorDesktopBindingProbe: Promise<(PackagedCursorModel | undefined)[]> | un
 
 export const agentExecutionBindingRegistry =
   runtimeGlobal.__vdtAgentExecutionBindingRegistry ?? new AgentExecutionBindingRegistry([], {
-    externalProfilesEnabled: cliSessionCanaryEnabled || Boolean(standardCursorProfile) || cursorDesktopActivations.length > 0,
-    externalEngineWired: cliSessionCanaryEnabled || Boolean(standardCursorProfile) || cursorDesktopActivations.length > 0,
-    allowUnverifiedExternalCanary: cliSessionCanaryEnabled
+    externalProfilesEnabled: cliSessionCanaryEnabled || Boolean(packagedCli) || Boolean(standardCursorProfile) || cursorDesktopActivations.length > 0,
+    externalEngineWired: cliSessionCanaryEnabled || Boolean(packagedCli) || Boolean(standardCursorProfile) || cursorDesktopActivations.length > 0,
+    allowUnverifiedExternalCanary: cliSessionCanaryEnabled,
+    admitPackagedSession: packagedCli && (binding => packagedCli.admits(binding))
   });
 
 const externalAgentEngines = runtimeGlobal.__vdtExternalAgentEngines ?? new Map<string, AgentExecutionEngine>();
 // Next loads separate route modules. Use the same host lifetime as the engine
 // registry so a selection in /bindings/warm reaches the actual /runs worker.
 const warmPool = runtimeGlobal.__vdtWarmCliPool ??= new WarmCliPool();
+if (packagedCli) {
+  runtimeGlobal[cliShutdownKey] ??= async () => {
+    packagedCli.close();
+    await warmPool.shutdown();
+  };
+}
 const activeCliPlans = runtimeGlobal.__vdtActiveCliPlans ??= new Set<string>();
 export const hasCliEditPlan = (runId: string) => activeCliPlans.has(runId);
 const warmProfiles = runtimeGlobal.__vdtWarmCliProfiles ??= new WeakMap<AgentExecutionEngine, CliWorkerProfile>();
@@ -199,7 +212,7 @@ const localModelBindingRegistrar = new LocalModelAgentBindingRegistrar(
 
 ensureDefaultModelAgentBinding(agentExecutionBindingRegistry);
 
-if (process.env.NODE_ENV !== "production" || standardCursorProfile) {
+if (process.env.NODE_ENV !== "production" || standardCursorProfile || packagedCli) {
   runtimeGlobal.__vdtAgentRuntime = agentRuntime;
   runtimeGlobal.__vdtAgentExecutionBindingRegistry = agentExecutionBindingRegistry;
   runtimeGlobal.__vdtSqliteBackedAgentRunStores = sqliteBackedAgentRunStores;
@@ -216,9 +229,24 @@ export const CURSOR_SESSION_EXECUTION_BINDING_ID = "cursor_session_canary";
 export const CODEX_SESSION_EXECUTION_BINDING_ID = "codex_session_canary";
 export const CLAUDE_SESSION_EXECUTION_BINDING_ID = "claude_session_canary";
 
+export function cliWarmEnabled() {
+  return isCliSessionCanaryEnabled() || Boolean(packagedCli && packagedCliHostEnabled());
+}
+
+export async function confirmAgentSubscription(binding: ExternalCliExecutionBindingDefinition) {
+  if (!packagedCli || !["codex_subscription", "claude_subscription"].includes(binding.capability.backendId)) return true;
+  if (await packagedCli.confirm(binding)) return true;
+  await warmPool.select();
+  return false;
+}
+
+export function admitsCliSession(binding: ExternalCliExecutionBindingDefinition) {
+  return isCliSessionCanaryEnabled() || Boolean(packagedCli?.admits(binding));
+}
+
 export async function selectWarmCliBinding(bindingId: string | null): Promise<boolean> {
   if (bindingId === null) return warmPool.select();
-  if (!isCliSessionCanaryEnabled() || !resolveTrustedStorageWriteMode() || process.env.VDT_CLI_WARM_ENABLED === "false") return false;
+  if (!cliWarmEnabled() || !resolveTrustedStorageWriteMode() || process.env.VDT_CLI_WARM_ENABLED === "false") return false;
   // The client already resolved the exact binding via GET /runs. Never run
   // provider discovery or trust caller-provided model, executable or auth.
   const engine = externalAgentEngines.get(bindingId);
@@ -229,11 +257,18 @@ export async function selectWarmCliBinding(bindingId: string | null): Promise<bo
   if (!isExternalCliExecutionBinding(definition)
     || definition.capability.backendId !== `${profile.slug}_subscription`
     || !matchesCliSessionBinding(bindingId, base, definition.modelId, definition.reasoningEffort)) return false;
+  if (!await confirmAgentSubscription(definition)) return false;
   return warmPool.select(profile, definition.modelId);
 }
 
-export async function ensureServerManagedExecutionBindings(): Promise<void> {
-  if (localModelAgentBindingsEnabled()) await localModelBindingRegistrar.refresh();
+export async function ensureServerManagedExecutionBindings(bindingId?: string): Promise<void> {
+  // Subscription starts already have a host-selected target. Do not delay
+  // them on discovery of local HTTP models or an unrelated CLI.
+  const subscriptionStart = bindingId && /^(?:codex|claude)_session_canary/u.test(bindingId);
+  await Promise.all([
+    packagedCli?.refresh(registerPackagedSubscription, bindingId),
+    !subscriptionStart && localModelAgentBindingsEnabled() ? localModelBindingRegistrar.refresh() : undefined
+  ]);
   if (cursorDesktopActivations.length > 0) {
     cursorDesktopBindingProbe ??= Promise.all(cursorDesktopActivations.map(registerPackagedCursorExecution));
     await cursorDesktopBindingProbe;
@@ -390,6 +425,10 @@ export function resolveAgentStartRequest(
 ): ResolvedAgentStartRequest {
   if (!("executionBindingId" in request)) {
     const backendId = request.providerConfig?.backendId;
+    if (packagedCli && request.providerId === "local_runner" && typeof backendId === "string"
+      && ["codex_subscription", "claude_subscription"].includes(backendId.trim())) {
+      throw new AgentExecutionBindingError("BINDING_DISABLED", "Desktop subscription chat requires an authenticated session.");
+    }
     if (standardCursorProfile && request.providerId === "local_runner"
       && typeof backendId === "string" && backendId.trim() === "cursor_subscription") {
       throw new AgentExecutionBindingError(
@@ -621,11 +660,7 @@ async function registerCliSessionCanaries(): Promise<void> {
         outcomes.set(key, await registerCursorSessionCanary(bridge, evaluateCursorVersion));
         return;
       }
-      if (key === "codex") {
-        outcomes.set(key, await registerCodexSessionCanary(bridge));
-        return;
-      }
-      outcomes.set(key, await registerClaudeSessionCanary(bridge));
+      outcomes.set(key, await registerDevelopmentSubscription(bridge, key));
     } catch {
       outcomes.set(key, "failed");
     } finally {
@@ -694,150 +729,85 @@ async function registerCursorSessionCanary(
   return "registered";
 }
 
-async function registerCodexSessionCanary(bridge: ModelBridgeNode): Promise<CliSessionRegistrationResult> {
-  const {
-    CodexResumeCheckpointEngine,
-    CodexResumeCheckpointTransport,
-    detectSubscriptionCli
-  } = bridge;
-  const detection = await detectSubscriptionCli("codex");
-  if (!detection.installed || !detection.executable || !detection.version) return "absent";
-
-  const executable = detection.executable;
-  const cliVersion = detection.version;
-  const toolCatalogHash = modelAgentToolCatalogHash(agentRuntime.tools);
-  function createEngine(reasoningEffort?: ReasoningEffort) {
-    const transport = new CodexResumeCheckpointTransport({
-      executable, validatedCliVersion: cliVersion, reasoningEffort,
-      timeoutMs: readPositiveIntegerEnv("VDT_CODEX_SESSION_SEGMENT_TIMEOUT_MS", 180_000)
-    });
-    const profile: CliWorkerProfile = {
-      slug: "codex", transport, credentials: codexCredentialEnvironment, forbiddenRoots: resolveCliSessionForbiddenRoots
-    };
-    const engine = new CodexResumeCheckpointEngine({
-      transport, cliVersion, toolCatalogHash,
-      allowedToolNames: TARGET_MODEL_AGENT_TOOLS,
-      enableUnverifiedCanary: true,
-      sessionEnvironmentFactory: (input) => cliWorkerEnvironment(profile, input),
-      resolveBinding: resolveDurableSessionBinding
-    });
-    warmProfiles.set(engine, profile);
-    return engine;
-  }
-  const engine = createEngine();
-  const reasoningEngines = new Map<ReasoningEffort, AgentExecutionEngine>();
-  registerCliSessionBinding({
-    bindingId: CODEX_SESSION_EXECUTION_BINDING_ID,
-    engine,
-    modelId: process.env.VDT_CODEX_SESSION_MODEL?.trim() || "auto"
-  });
-  // A browser selects an existing immutable binding; only the host CLI can
-  // supply additional models. Discovery failure retains the host default.
-  try {
-    const adapter = getSubscriptionCliAdapter("codex_subscription");
-    const signal = AbortSignal.timeout(10_000);
-    const auth = await adapter?.probeAuth?.(detection.executable, signal);
-    if (auth?.status === "ready") {
-      const models: readonly SubscriptionCliModelOption[] = adapter?.listModelOptions
-        ? await adapter.listModelOptions(detection.executable, { signal })
-        : (await adapter?.listModels?.(detection.executable, { signal }) ?? []).map((id) => ({ id }));
-      const seen = new Set<string>();
-      for (const model of models.slice(0, 100)) {
-        const modelId = model.id;
-        if (seen.has(modelId)) continue;
-        seen.add(modelId);
-        if (!isSafeCliModelId(modelId)) continue;
-        registerCliSessionBinding({
-          bindingId: cliSessionModelBindingId(CODEX_SESSION_EXECUTION_BINDING_ID, modelId),
-          engine,
-          modelId
-        });
-        for (const effort of new Set(model.reasoningEfforts ?? [])) {
-          if (!isCheckpointReasoningEffort(effort)) continue;
-          let reasoningEngine = reasoningEngines.get(effort);
-          if (!reasoningEngine) { reasoningEngine = createEngine(effort); reasoningEngines.set(effort, reasoningEngine); }
-          registerCliSessionBinding({
-            bindingId: cliSessionModelBindingId(CODEX_SESSION_EXECUTION_BINDING_ID, modelId, effort),
-            engine: reasoningEngine, modelId, reasoningEffort: effort
-          });
-        }
-      }
-    }
-  } catch {
-    // No unrecognized model is admitted and no provider fallback is enabled.
-  }
-  return "registered";
+async function registerPackagedSubscription(slug: DesktopCli, profile: DesktopCliProfile) {
+  return registerSubscriptionModels(await import("@vdt-studio/model-bridge/node"), slug, profile, "auto");
 }
 
-async function registerClaudeSessionCanary(bridge: ModelBridgeNode): Promise<CliSessionRegistrationResult> {
-  const {
-    ClaudeResumeCheckpointEngine,
-    ClaudeResumeCheckpointTransport,
-    detectSubscriptionCli
-  } = bridge;
-  const detection = await detectSubscriptionCli("claude");
-  if (!detection.installed || !detection.executable || !detection.version) return "absent";
-
-  const { executable, version: cliVersion } = detection;
-  function createEngine(reasoningEffort?: ClaudeReasoningEffort) {
-    const transport = new ClaudeResumeCheckpointTransport({
-      executable,
-      ...(reasoningEffort ? { reasoningEffort } : {}),
-      validatedCliVersion: cliVersion,
-      timeoutMs: readPositiveIntegerEnv("VDT_CLAUDE_SESSION_SEGMENT_TIMEOUT_MS", 180_000)
-    });
-    const profile: CliWorkerProfile = {
-      slug: "claude", transport, credentials: claudeCredentialEnvironment, forbiddenRoots: resolveCliSessionForbiddenRoots
-    };
-    const engine = new ClaudeResumeCheckpointEngine({
-      transport, cliVersion,
-      toolCatalogHash: modelAgentToolCatalogHash(agentRuntime.tools),
-      allowedToolNames: TARGET_MODEL_AGENT_TOOLS,
-      enableUnverifiedCanary: true,
-      sessionEnvironmentFactory: (input) => cliWorkerEnvironment(profile, input),
-      resolveBinding: resolveDurableSessionBinding
-    });
-    warmProfiles.set(engine, profile);
-    return engine;
+function registerSubscriptionModels(bridge: ModelBridgeNode, slug: DesktopCli, profile: DesktopCliProfile, defaultModel: string) {
+  const base = slug === "codex" ? CODEX_SESSION_EXECUTION_BINDING_ID : CLAUDE_SESSION_EXECUTION_BINDING_ID;
+  const engines = new Map<ReasoningEffort | undefined, AgentExecutionEngine>();
+  const ids = new Set<string>();
+  const { executable, version: cliVersion } = profile;
+  const register = (bindingId: string, modelId: string, reasoningEffort?: ReasoningEffort) => {
+    ids.add(bindingId);
+    if (agentExecutionBindingRegistry.has(bindingId)) return;
+    let engine = engines.get(reasoningEffort);
+    if (!engine) {
+      const timeoutMs = packagedCli ? 180_000 : readPositiveIntegerEnv(
+        slug === "codex" ? "VDT_CODEX_SESSION_SEGMENT_TIMEOUT_MS" : "VDT_CLAUDE_SESSION_SEGMENT_TIMEOUT_MS", 180_000
+      );
+      const transport = slug === "codex"
+        ? new bridge.CodexResumeCheckpointTransport({ executable, validatedCliVersion: cliVersion, reasoningEffort, timeoutMs })
+        : new bridge.ClaudeResumeCheckpointTransport({
+          executable, validatedCliVersion: cliVersion, timeoutMs,
+          ...(isClaudeReasoningEffort(reasoningEffort) ? { reasoningEffort } : {})
+        });
+      const worker: CliWorkerProfile = {
+        slug, transport, forbiddenRoots: resolveCliSessionForbiddenRoots,
+        credentials: packagedCli ? desktopSubscriptionEnvironment
+          : slug === "claude" ? claudeCredentialEnvironment : codexCredentialEnvironment
+      };
+      const options = {
+        cliVersion, toolCatalogHash: modelAgentToolCatalogHash(agentRuntime.tools), allowedToolNames: TARGET_MODEL_AGENT_TOOLS,
+        enableUnverifiedCanary: true,
+        sessionEnvironmentFactory: (input: import("@vdt-studio/model-bridge/node").ResumeCheckpointEnvironmentFactoryInput) =>
+          cliWorkerEnvironment(worker, input),
+        resolveBinding: resolveDurableSessionBinding
+      };
+      engine = transport instanceof bridge.CodexResumeCheckpointTransport
+        ? new bridge.CodexResumeCheckpointEngine({ ...options, transport })
+        : new bridge.ClaudeResumeCheckpointEngine({ ...options, transport });
+      warmProfiles.set(engine, worker);
+      engines.set(reasoningEffort, engine);
+    }
+    registerCliSessionBinding({ bindingId, engine, modelId, reasoningEffort });
+  };
+  register(base, defaultModel);
+  const seen = new Set<string>();
+  for (const { id, reasoningEfforts } of profile.models.slice(0, 100)) {
+    if (seen.has(id) || !isSafeCliModelId(id)) continue;
+    seen.add(id);
+    register(cliSessionModelBindingId(base, id), id);
+    for (const effort of new Set(reasoningEfforts ?? [])) {
+      if (slug === "claude" ? !isClaudeReasoningEffort(effort) : !isCheckpointReasoningEffort(effort)) continue;
+      register(cliSessionModelBindingId(base, id, effort), id, effort);
+    }
   }
-  const engine = createEngine();
-  registerCliSessionBinding({
-    bindingId: CLAUDE_SESSION_EXECUTION_BINDING_ID,
-    engine,
-    modelId: process.env.VDT_CLAUDE_SESSION_MODEL?.trim() || "auto"
-  });
+  return ids;
+}
+
+// Development keeps the optional host default even if login or enumeration
+// fails. A packaged session is admitted separately and always requires login.
+async function registerDevelopmentSubscription(bridge: ModelBridgeNode, slug: DesktopCli): Promise<CliSessionRegistrationResult> {
+  const detection = await bridge.detectSubscriptionCli(slug);
+  if (!detection.installed || !detection.executable || !detection.version) return "absent";
+  const { executable, version } = detection;
+  const defaultModel = slug === "codex" ? process.env.VDT_CODEX_SESSION_MODEL : process.env.VDT_CLAUDE_SESSION_MODEL;
+  let models: readonly SubscriptionCliModelOption[] = [];
   try {
-    const adapter = getSubscriptionCliAdapter("claude_subscription");
-    const auth = await adapter?.probeAuth?.(detection.executable, AbortSignal.timeout(5_000));
+    const adapter = getSubscriptionCliAdapter(slug + "_subscription");
+    const auth = await adapter?.probeAuth?.(executable, AbortSignal.timeout(slug === "claude" ? 5_000 : 10_000));
     if (auth?.status === "ready") {
-      const recent = recentClaudeCliCatalog();
-      const options = { signal: AbortSignal.timeout(12_000) };
-      const models: readonly SubscriptionCliModelOption[] = recent?.executable === executable && recent.version === cliVersion
+      const recent = slug === "claude" ? recentClaudeCliCatalog() : undefined;
+      const options = { signal: AbortSignal.timeout(slug === "claude" ? 12_000 : 10_000) };
+      models = recent?.executable === executable && recent.version === version
         ? recent.models
         : adapter?.listModelOptions
           ? await adapter.listModelOptions(executable, options)
           : (await adapter?.listModels?.(executable, options) ?? []).map((id) => ({ id }));
-      const effortEngines = new Map<ClaudeReasoningEffort, AgentExecutionEngine>();
-      for (const { id: modelId, reasoningEfforts } of models.slice(0, 100)) {
-        if (!isSafeCliModelId(modelId)) continue;
-        registerCliSessionBinding({ bindingId: cliSessionModelBindingId(CLAUDE_SESSION_EXECUTION_BINDING_ID, modelId), engine, modelId });
-        for (const effort of new Set(reasoningEfforts ?? [])) {
-          if (!isClaudeReasoningEffort(effort)) continue;
-          let effortEngine = effortEngines.get(effort);
-          if (!effortEngine) {
-            effortEngine = createEngine(effort);
-            effortEngines.set(effort, effortEngine);
-          }
-          registerCliSessionBinding({
-            bindingId: cliSessionModelBindingId(CLAUDE_SESSION_EXECUTION_BINDING_ID, modelId, effort),
-            engine: effortEngine, modelId, reasoningEffort: effort
-          });
-        }
-      }
     }
-  } catch {
-    // The provider default remains available when catalog discovery fails.
-  }
+  } catch { /* Development-only provider default remains available. */ }
+  registerSubscriptionModels(bridge, slug, { executable, version, models }, defaultModel?.trim() || "auto");
   return "registered";
 }
 
@@ -878,7 +848,10 @@ async function cliWorkerEnvironment(
   profile: CliWorkerProfile,
   input: import("@vdt-studio/model-bridge/node").ResumeCheckpointEnvironmentFactoryInput
 ) {
-  const environment = await warmPool.acquire(profile, input);
+  // A non-elevated Windows account can lack symlink privileges for the
+  // Codex private home. Keep the compact edit protocol on cold checkout.
+  const environment = await warmPool.acquire(profile, input)
+    ?? (packagedCli ? await oneShotWorkspace(profile, input) : undefined);
   if (environment) {
     if (!input.recovery && process.env.VDT_CLI_QUICK_EDITS !== "false") {
       const { runId } = input.binding;
@@ -958,6 +931,16 @@ function credentialEnvironmentFromAllowlist(allowed: readonly string[]): Array<{
 function cursorCredentialEnvironment(): Array<{ name: string; value: string }> {
   return credentialEnvironmentFromAllowlist([
     "CURSOR_API_KEY", "HTTP_PROXY", "HTTPS_PROXY", "LANG", "LC_ALL", "NODE_EXTRA_CA_CERTS",
+    "NO_PROXY", "SSL_CERT_DIR", "SSL_CERT_FILE", "PATH", "USER", "LOGNAME"
+  ]);
+}
+
+// CLI subscription sessions use only the provider's normal signed-in home.
+// An inherited API key, provider override or alternate profile must not
+// silently change the account or billing method after admission.
+function desktopSubscriptionEnvironment() {
+  return credentialEnvironmentFromAllowlist([
+    "HTTP_PROXY", "HTTPS_PROXY", "LANG", "LC_ALL", "NODE_EXTRA_CA_CERTS",
     "NO_PROXY", "SSL_CERT_DIR", "SSL_CERT_FILE", "PATH", "USER", "LOGNAME"
   ]);
 }

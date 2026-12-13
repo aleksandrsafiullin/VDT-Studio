@@ -17,7 +17,7 @@ import { formatExecutionModeSummary } from "@/lib/format-execution-summary";
 import { resolveExecutionSettings } from "@/lib/execution-mode-resolver";
 import { desktopLayoutMatches, subscribeDesktopLayout, useDesktopLayout } from "@/lib/use-desktop-layout";
 import { filterAgentChatHistoryForVdt, hasActiveWorkspaceVdt, selectedCliScanStatus, selectedNodeForAgentChat, shouldContinueOpenVdt, useVdtStudioStore } from "./vdt-store";
-import { GenerateActivityPanel } from "./generate-activity-panel";
+import { formatActiveElapsed, GenerateActivityPanel } from "./generate-activity-panel";
 import { SettingsModal } from "./settings-modal";
 import { SkillContextControl } from "./skill-context-control";
 import type { SettingsSectionId } from "./settings-nav";
@@ -78,6 +78,23 @@ function chatStatusLabel(status: AgentChatHistoryEntry["status"]) {
     case "running":
       return "Running";
   }
+}
+
+// Only this small indicator ticks while model admission and the first POST
+// are in flight. Once the server replies, its run clock owns the activity.
+function PendingStartElapsed() {
+  const startedAt = useVdtStudioStore(state => state.agentStartPending?.startedAt);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!startedAt) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [startedAt]);
+  return startedAt ? (
+    <span className="tabular-nums" data-testid="agent-start-elapsed" aria-hidden="true">
+      {formatActiveElapsed(startedAt, undefined, 0, null, now)}
+    </span>
+  ) : null;
 }
 
 function StoredCommandRecovery({ projectId, vdtId, onOpen }: { projectId: string; vdtId: string; onOpen: () => void }) {
@@ -1081,7 +1098,8 @@ ${text}` : text),
             clearAgentKpiContext();
             instructionInputRef.current?.focus();
           }} />
-          <VoiceInputStatus state={voice.state} error={voice.error} audio={voice.audio} recognizing={voice.recognizing} openAi={voice.openAi} onStop={() => { void voice.stop(); }} onCancel={voice.cancel} onDismiss={voice.clearError} />
+          <VoiceInputStatus state={voice.state} error={voice.error} audio={voice.audio} recognizing={voice.recognizing} openAi={voice.openAi}
+            reviewDraft={voice.reviewDraft && Boolean(instructionText.trim())} onStop={() => { void voice.stop(); }} onCancel={voice.cancel} onDismiss={voice.clearError} />
           {!dialogue.enabled && (localSynthesis || cloudSynthesis) ? <div className={clsx(styles.dialogueUtilities, "px-2")} role="group" aria-label="Spoken updates">
             <SpokenUpdateControls dialogue={dialogue} showError={!cloudSynthesis} />
           </div> : null}
@@ -1313,6 +1331,7 @@ ${text}` : text),
           <p className="mt-2 flex items-center justify-center gap-2 text-xs text-muted" role="status" data-testid="agent-start-status">
             <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />
             {stopping ? "Stopping response…" : startPhase === "starting" ? "Starting response…" : "Checking model access…"}
+            <PendingStartElapsed />
           </p>
         ) : reply ? (
           <p role="status" id="agent-composer-notice" className="mt-2 text-center text-xs text-muted">{reply.hint}</p>

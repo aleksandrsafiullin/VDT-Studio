@@ -212,9 +212,33 @@ function selectedScenario(project: VdtProject, options: ExcelExportOptions) {
   return project.scenarios.find((scenario) => scenario.id === options.scenarioId) ?? project.scenarios[0];
 }
 
+// Source and Scenario Mode use different row orders. Distinguish repeated
+// names by their branch, without attributing shared drivers to only one parent.
+function duplicateKpiBranches(project: VdtProject) {
+  const nodes = new Map(project.graph.nodes.map(node => [node.id, node]));
+  const counts = new Map<string, number>();
+  for (const node of nodes.values()) {
+    const name = node.name.trim().toLowerCase();
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  const parentIds = new Map<string, string | null>();
+  for (const { sourceNodeId, targetNodeId } of project.graph.edges) {
+    const previous = parentIds.get(targetNodeId);
+    parentIds.set(targetNodeId, previous === undefined || previous === sourceNodeId ? sourceNodeId : null);
+  }
+  const branches = new Map<string, string | undefined>();
+  for (const node of nodes.values()) {
+    if (counts.get(node.name.trim().toLowerCase())! < 2) continue;
+    const parentId = parentIds.get(node.id);
+    branches.set(node.id, parentId ? nodes.get(parentId)?.name : undefined);
+  }
+  return branches;
+}
+
 /** Coordinates on Source, Scenario Mode and _Scenario Calc; Source labels remain stable during table sorting. */
 export function getExcelWorkbookCells(project: VdtProject, options: ExcelExportOptions = {}): ExcelWorkbookCells {
   const tree = excelLayout(project);
+  const branches = duplicateKpiBranches(project);
   const balancingNodes = project.graph.nodes.filter(node => node.goalSeek);
   const balancing = balancingNodes.length === 1 ? balancingNodes[0] : undefined;
   const backCalculation = balancing ? { nodeId: balancing.id, targetNodeId: balancing.goalSeek!.targetNodeId, targetValueCell: "B3" } : undefined;
@@ -222,7 +246,8 @@ export function getExcelWorkbookCells(project: VdtProject, options: ExcelExportO
   const labels = new Set<string>();
   for (const [index, node] of project.graph.nodes.entries()) {
     if (node.formula?.trim() || source[node.id]) continue;
-    const base = `${node.name}${node.unit ? ` [${node.unit}]` : ""}`;
+    const branch = branches.get(node.id);
+    const base = `${node.name}${node.unit ? ` [${node.unit}]` : ""}${branch ? ` (${branch})` : ""}`;
     let label = base;
     let suffix = 2;
     while (labels.has(label.toLocaleLowerCase("en-US"))) label = `${base} (${suffix++})`;
@@ -564,12 +589,16 @@ function analysisSheets(project: VdtProject, mapping: ExcelWorkbookCells, option
   const isolatedResults = new Map<string, GraphCalculationResult>();
   const isolatedEffects: (number | undefined)[] = [];
   const allControls = { ...mapping.scenario.drivers, ...mapping.scenario.additionalOverrides };
+  const branches = duplicateKpiBranches(project);
   for (const [id, entry] of Object.entries(allControls)) {
     const node = nodeById.get(id)!;
     const base = mapping.tree[id]!;
     const baseReference = `'VDT'!${base.baselineCell}`;
     const zebra = entry.row % 2 === 1;
-    text(scenario, entry.row, 1, node.name, zebra ? 20 : 21);
+    const branch = branches.get(id);
+    const name = branches.has(id)
+      ? `${node.name}\n${branch ? `${branch} ` : ""}(VDT!${base.nameCell})` : node.name;
+    text(scenario, entry.row, 1, name, zebra ? 20 : 21);
     text(scenario, entry.row, 2, node.unit ?? "", zebra ? 20 : 21);
     text(scenario, entry.row, 6, selected?.comments?.find((comment) => comment.nodeId === id)?.text ?? "", zebra ? 20 : 21);
     add(scenario, { row: entry.row, column: 3, formula: numericLink(baseReference), ...cachedResult(baseline, id), label: node.name, style: zebra ? 22 : 11 });
@@ -716,7 +745,17 @@ export function exportProjectExcel(project: VdtProject, options: ExcelExportOpti
     rowHeights.set(coordinates.headerRow, Math.max(rowHeights.get(coordinates.headerRow) ?? 44, textHeight(title, 32)));
     const issues = [...baseline.errors, ...potential.errors].filter((item) => item.nodeId === node.id).map((item) => item.message);
     if (baselineCycles.has(node.id) || potentialCycles.has(node.id)) issues.push("Circular formula dependency: unavailable; repair the model formula before exporting.");
-    notes.push([node.id, node.name, coordinates.baselineCell, coordinates.potentialCell, node.formula ?? "", node.goalSeek ? `Back-calculated Baseline: edit target on Source${workbookMapping.backCalculation ? `!${workbookMapping.backCalculation.targetValueCell}` : " after repairing back-calculation settings"}; Source Value is retained reference evidence` : node.fixedInScenario ? "Fixed: own scenario override ignored; edit Source" : overrides.has(node.id) ? "Scenario Mode: editable scenario override" : node.formula?.trim() ? "Calculated: edit upstream inputs" : `Source Value: ${workbookMapping.source[node.id]!.valueCell}; Scenario Mode controls Potential`, [...new Set(issues)].join("\n")]);
+    // Sorting Source changes row addresses. Guide identifies the input by the
+    // same unique key used in the lookup, even when a scenario overrides it.
+    const source = workbookMapping.source[node.id];
+    const control = workbookMapping.scenario.drivers[node.id] ?? workbookMapping.scenario.additionalOverrides[node.id];
+    const baselineEdit = node.goalSeek
+      ? `Edit the target on Source${workbookMapping.backCalculation ? `!${workbookMapping.backCalculation.targetValueCell}` : " after repairing back-calculation settings"}. The original value is retained for reference.`
+      : source ? "Find this KPI on Source and edit Value." : "Edit upstream inputs.";
+    const scenarioEdit = control ? ` Edit the ${overrides.has(node.id) ? "override" : "scenario"} in 'Scenario Mode'!${control.scenarioCell}.`
+      : node.fixedInScenario ? " This KPI has no scenario override." : "";
+    notes.push([node.id, source?.kpiLabel ?? node.name, coordinates.baselineCell, coordinates.potentialCell, node.formula ?? "",
+      baselineEdit + scenarioEdit, [...new Set(issues)].join("\n")]);
   }
   const border = (column: number, row: number, bits: number) => {
     const key = address(column, row);

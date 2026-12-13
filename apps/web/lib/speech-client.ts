@@ -175,7 +175,7 @@ export async function transcribeSpeechWithProof(
     const deadline = Date.now() + 60_000;
     while (result.state === "processing") {
       signal.throwIfAborted();
-      if (Date.now() > deadline) { cancel(); throw new Error("Recognition took too long. Try the Tiny model."); }
+      if (Date.now() > deadline) { cancel(); throw new Error("Recognition took too long. Choose a smaller model in Voice input."); }
       await new Promise<void>((resolve) => setTimeout(resolve, 150));
       signal.throwIfAborted();
       result = await speechRequest<SpeechJobResult & { recognitionProof?: string }>({ operation: "result", sessionId: input.sessionId, jobId });

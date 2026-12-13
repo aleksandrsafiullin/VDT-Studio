@@ -1,6 +1,7 @@
 param(
   [Parameter(Mandatory)] [string] $Candidate,
-  [Parameter(Mandatory)] [string] $Evidence
+  [Parameter(Mandatory)] [string] $Evidence,
+  [switch] $CheckProviders
 )
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows -or $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
@@ -9,7 +10,9 @@ if (!$IsWindows -or $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ENVIRONMENT -ne
   throw 'The installer smoke requires an isolated native Windows x64 GitHub runner.'
 }
 $Evidence = (New-Item -ItemType Directory -Path $Evidence).FullName
-$receipt = & node ./scripts/verify-windows-installer-download.mjs $Candidate
+$verification = @($Candidate)
+if ($CheckProviders) { $verification += '--provider-candidate' }
+$receipt = & node ./scripts/verify-windows-installer-download.mjs @verification
 if ($LASTEXITCODE -or !$receipt) { throw 'Could not verify the downloaded installer.' }
 $identity = $receipt | ConvertFrom-Json
 $receipt | Set-Content -LiteralPath (Join-Path $Evidence 'identity.json')
@@ -39,10 +42,21 @@ try {
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'windows-installer-identity.ps1') -Destination $stage
   $receipt | Set-Content -LiteralPath (Join-Path $stage 'identity.json')
   $arguments = @('-NoProfile', '-NonInteractive', '-File', (Join-Path $stage 'windows-installer-probe.ps1'), $user.SID.Value)
+  $deadline = 420000
+  if ($CheckProviders) {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'windows-installed-providers.ps1') -Destination $stage
+    Copy-Item -LiteralPath ./scripts/verify-windows-installed-providers.mjs -Destination $stage
+    $arguments += '-CheckProviders'
+    $deadline = 1500000
+  } else {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'windows-provider-fixture.cs') -Destination $stage
+    Copy-Item -LiteralPath ./scripts/windows-provider-fixture.mjs -Destination $stage
+    Copy-Item -LiteralPath ./scripts/verify-windows-installed-chat.mjs -Destination $stage
+  }
   $worker = Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -ArgumentList $arguments -WorkingDirectory $private `
     -Credential ([pscredential]::new($account, $password)) -LoadUserProfile -PassThru `
     -RedirectStandardOutput (Join-Path $Evidence 'installation.json') -RedirectStandardError (Join-Path $stage 'worker.stderr')
-  if (!$worker.WaitForExit(420000)) {
+  if (!$worker.WaitForExit($deadline)) {
     $worker.Kill($true)
     $worker.WaitForExit()
     throw 'Windows installer smoke exceeded its deadline.'
@@ -56,6 +70,20 @@ try {
     throw 'Windows installer smoke failed without a complete probe report.'
   }
   if ($report.phase -ne 'completed' -or $report.launches -ne 2) { throw 'Incomplete Windows installer evidence.' }
+  if ($CheckProviders -and ($report.providers.phase -cne 'completed' -or $report.providers.inference -isnot [bool] -or
+      !$report.providers.inference -or !$report.ollamaStopped)) { throw 'Incomplete Windows connection evidence.' }
+  if (!$CheckProviders) {
+    $fixture = $report.cliFixture
+    if ($fixture.phase -cne 'completed' -or $fixture.synthetic -isnot [bool] -or !$fixture.synthetic -or
+        $fixture.liveInference -isnot [bool] -or $fixture.liveInference -or $fixture.uiCovered -isnot [bool] -or
+        $fixture.uiCovered) { throw 'Missing offline chat evidence.' }
+    foreach ($entry in @($fixture.claude, $fixture.codex)) {
+      if ($entry.phase -cne 'completed' -or !$entry.reopened -or !$entry.replayIdempotent -or
+          $entry.rootValue -ne 646 -or $entry.reserve -ne 40 -or $entry.revisions -ne 2) {
+        throw 'Incomplete offline CLI scenario.'
+      }
+    }
+  }
 } finally {
   try {
     if ($worker -and !$worker.HasExited) { $worker.Kill($true); $worker.WaitForExit() }

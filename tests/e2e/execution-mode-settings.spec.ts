@@ -308,7 +308,7 @@ test("desktop Pro setup copies public addresses and keeps the address usable wit
   await page.goto("/");
   await page.getByTestId("settings-button").click();
   await page.getByRole("button", { name: "Voice input", exact: true }).click();
-  await page.getByText("Using ChatGPT Pro with voice", { exact: true }).click();
+  await page.getByText("Voice API credits with ChatGPT Pro or Business", { exact: true }).click();
   await page.getByRole("button", { name: "Copy link to OpenAI API keys" }).click();
   await expect(page.getByText("OpenAI API keys link copied. Paste it into your browser.")).toBeVisible();
   expect(await page.evaluate(() => Reflect.get(window, "__voiceSetupClipboard").text)).toBe("https://platform.openai.com/api-keys");

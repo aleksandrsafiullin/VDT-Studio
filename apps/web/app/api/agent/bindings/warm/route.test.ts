@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cliSessionModelBindingId } from "../../runs/cli-session-model-binding";
-import { isCliSessionCanaryEnabled, selectWarmCliBinding } from "../../runs/runtime";
+import { cliWarmEnabled, selectWarmCliBinding } from "../../runs/runtime";
 import { POST } from "./route";
 
 vi.mock("../../runs/runtime", () => ({
-  isCliSessionCanaryEnabled: vi.fn(),
+  cliWarmEnabled: vi.fn(),
   selectWarmCliBinding: vi.fn()
 }));
 
@@ -22,7 +22,7 @@ function request(body = validBody, headers: Record<string, string> = {}) {
 
 beforeEach(() => {
   vi.stubEnv("VDT_APP_MODE", "development_web");
-  vi.mocked(isCliSessionCanaryEnabled).mockReturnValue(true);
+  vi.mocked(cliWarmEnabled).mockReturnValue(true);
   vi.mocked(selectWarmCliBinding).mockResolvedValue(true);
 });
 
@@ -44,11 +44,11 @@ describe("CLI warm binding admission", () => {
     expect(vi.mocked(selectWarmCliBinding).mock.calls).toEqual([[bindingId]]);
   });
 
-  it("requires both a trusted local application and the CLI session canary", async () => {
+  it("requires both a trusted local application and session admission", async () => {
     vi.stubEnv("VDT_APP_MODE", "hosted_web");
     expect((await POST(request())).status).toBe(403);
     vi.stubEnv("VDT_APP_MODE", "desktop");
-    vi.mocked(isCliSessionCanaryEnabled).mockReturnValue(false);
+    vi.mocked(cliWarmEnabled).mockReturnValue(false);
     expect((await POST(request())).status).toBe(403);
     expect(selectWarmCliBinding).not.toHaveBeenCalled();
   });

@@ -84,6 +84,7 @@ pub fn runtime_command(node: &Path, resources: &Path, mode: &'static str) -> Com
     assert!(matches!(mode, "web" | "sidecar"));
     let mut command = Command::new(node);
     command.arg(resources.join("windows-runtime.cjs")).arg(mode)
+        .env_remove("VDT_WHISPER_WORKER_PATH").env_remove("VDT_WHISPER_WORKER_SHA256")
         .env_remove("NODE_OPTIONS").env_remove("NODE_PATH")
         .creation_flags(CREATE_NO_WINDOW);
     command

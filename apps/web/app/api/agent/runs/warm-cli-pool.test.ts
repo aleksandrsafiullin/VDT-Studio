@@ -1,7 +1,8 @@
 import { stat } from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
 import type { ResumeCheckpointEnvironment, ResumeCheckpointEnvironmentFactoryInput } from "@vdt-studio/model-bridge/node";
-import { WarmCliPool, type CliWorkerProfile } from "./warm-cli-pool";
+import { isolatedCliReview, WarmCliPool, type CliWorkerProfile } from "./warm-cli-pool";
+import { ReviewLinkUnavailable } from "./semantic-review";
 
 function fake(slug: CliWorkerProfile["slug"] = "claude") {
   const live = new Set<ResumeCheckpointEnvironment>();
@@ -22,6 +23,18 @@ function run(bindingId: string, modelId = "auto"): ResumeCheckpointEnvironmentFa
 }
 
 describe("selected CLI worker", () => {
+  it("discards the review workspace and reports a denied Codex link without a retry", async () => {
+    const { profile, release } = fake("codex");
+    const executeSegment = vi.fn(async () => {
+      throw Object.assign(new Error("private-path"), { code: "EPERM", syscall: "symlink" });
+    });
+    const review = isolatedCliReview({ ...profile, transport: { ...profile.transport, executeSegment } }, "auto");
+    await expect(review("{}", "vdt.review_result", new AbortController().signal)).rejects.toBeInstanceOf(ReviewLinkUnavailable);
+    expect(executeSegment).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(1);
+    await expect(stat(release.mock.calls[0]![0].privateWorkspacePath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("coalesces picks, checks out a private Claude process and prepares a clean next run", async () => {
     const pool = new WarmCliPool();
     const { profile, warm, live } = fake();
@@ -157,5 +170,50 @@ describe("selected CLI worker", () => {
     await expect(pool.acquire(profile, { ...run("a"), signal: AbortSignal.abort() })).rejects.toMatchObject({ name: "AbortError" });
     await pool.select();
     expect(live.size).toBe(0);
+  });
+});
+
+describe("packaged CLI shutdown", () => {
+  it("closes both an in-flight stream and the prestarted next worker and rejects a later checkout", async () => {
+    const pool = new WarmCliPool();
+    const { profile, live } = fake("claude");
+    await pool.select(profile, "auto");
+    const active = (await pool.acquire(profile, run("first")))!;
+    await vi.waitFor(() => expect(live.size).toBe(2));
+    await pool.shutdown();
+    expect(live.size).toBe(0);
+    await active.close?.();
+    expect(await pool.select(profile, "auto")).toBe(false);
+    await expect(pool.acquire(profile, run("second"))).rejects.toThrow("shutting down");
+    await expect(stat(active.privateWorkspacePath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("interrupts a pending speculative initialization before exiting", async () => {
+    const pool = new WarmCliPool();
+    const { profile, warm, release } = fake();
+    let unblock!: () => void;
+    warm.mockImplementationOnce(() => new Promise<void>(resolve => { unblock = resolve; }));
+    release.mockImplementationOnce(async () => { unblock(); });
+    const startup = pool.select(profile, "auto");
+    await vi.waitFor(() => expect(warm).toHaveBeenCalledOnce());
+    await pool.shutdown();
+    expect(await startup).toBe(false);
+    await expect(stat(warm.mock.calls[0]![0].privateWorkspacePath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("gives a cold run a private, recoverable directory and never replaces another existing directory", async () => {
+    const { oneShotWorkspace } = await import("./warm-cli-pool");
+    const { profile } = fake("codex");
+    const input = run(crypto.randomUUID());
+    const first = await oneShotWorkspace(profile, input);
+    try {
+      expect(first.workspaceNonce).toBeUndefined();
+      await expect(oneShotWorkspace(profile, input)).rejects.toMatchObject({ code: "EEXIST" });
+      const recovery = await oneShotWorkspace(profile, { ...input, recovery: true });
+      expect(recovery.privateWorkspacePath).toBe(first.privateWorkspacePath);
+      await recovery.close?.();
+      expect((await stat(first.privateWorkspacePath)).isDirectory()).toBe(true);
+    } finally { await first.close?.(); }
+    await expect(stat(first.privateWorkspacePath)).rejects.toMatchObject({ code: "ENOENT" });
   });
 });

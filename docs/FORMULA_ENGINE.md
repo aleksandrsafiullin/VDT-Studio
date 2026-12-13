@@ -135,6 +135,14 @@ For each graph node:
 
 ## Excel Calculation Copy
 
+For repeated names, a single parent contributes its label to the Source
+key. Shared factors keep a neutral key. Numeric suffixes resolve remaining
+collisions. Scenario Mode identifies repeated names by the VDT card cell
+and a branch when available. Guide uses the exact Source key and identifies
+the editable scenario cell. Sorting Source moves Value with its key and
+does not invalidate these instructions. This change affects labels and
+navigation only. [Independent checks](implementation/AI_FIRST_P1_2026-12-13.md).
+
 `exportProjectExcel(project, { scenarioId? })` translates the same parsed formula AST into native Excel formulas. It preserves grouping, unary minus, arithmetic, numeric/percentage literals and `MIN`/`MAX`; Baseline node references resolve to the Baseline cell of the referenced stable node ID; scenario references resolve to the matching node row in the combined or isolated calculation column. Each KPI appears once, so shared dependencies use the same editable input cells. Workbook numeric caches come from the deterministic engine, with recalculation enabled for subsequent Excel edits. `getExcelWorkbookCells` returns the tree, Source, scenario-control and hidden-calculation coordinates by stable node ID for verification.
 
 The native `SourceInputs` table on `Source` has exactly four columns: KPI, Value, Source and Comment. Every formula-free KPI, including constants, assumptions, external factors and fixed inputs, appears once. Value contains the materialized `baselineValue ?? value` and is the authoritative editable baseline. Available `valueSource`, `dataMapping` and `dataSources` metadata populate Source and Comment; absent provenance stays empty. Metadata does not create an external refresh connection. Unique human-readable KPI labels disambiguate duplicate names/units and serve as lookup keys; keep those labels unchanged. Baseline cells use guarded boolean equality and INDEX/MATCH lookups against immutable keys on the hidden calculation sheet, so sorting/filtering the table cannot swap inputs. Renamed or ambiguous keys, blank Value cells and text remain unavailable; numeric zero stays valid. No comparison-criteria, wildcard or 255-character MATCH text limit is used for labels.

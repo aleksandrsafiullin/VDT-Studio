@@ -1,5 +1,14 @@
 # Architecture
 
+## Desktop ownership
+
+The native launcher owns the authenticated web process and private sidecar.
+The web process admits the signed-in subscription and leases a CLI for each
+chat run. The sidecar owns a separate session-scoped Whisper decoder.
+Audio, model paths and voice grants are outside the tree revision store.
+See [desktop execution](architecture/desktop-local-execution.md) and
+[CLI reuse](adr/ADR-017-prestarted-cli-sessions.md).
+
 ## Staged workspace changes
 
 The server can recover a missing tab receipt from the existing SQLite run,

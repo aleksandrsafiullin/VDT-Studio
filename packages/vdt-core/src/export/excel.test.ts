@@ -571,6 +571,69 @@ describe("editable Excel VDT export", () => {
     expect(cell(parts["xl/worksheets/sheet3.xml"]!, workbookMapping.source.c!.valueCell).value).toBeUndefined();
   });
 
+  it("identifies same-name drivers by branch and VDT card even when sensitivity order differs from Source", () => {
+    const model = project([
+      node("root", { type: "root_kpi", formula: "north + south" }),
+      node("north", { name: "Север", type: "calculated", formula: "n * 10" }),
+      node("south", { name: "Юг", type: "calculated", formula: "s * 30" }),
+      node("n", { name: "Загрузка", unit: "ratio", value: 0.75 }),
+      node("s", { name: "Загрузка", unit: "ratio", value: 0.75 })
+    ], [["root", "north"], ["root", "south"], ["north", "n"], ["south", "s"]]);
+    model.scenarios = [{ id: "summer", name: "Лето", overrides: [{ nodeId: "s", value: 0.9 }], createdAt: date, updatedAt: date }];
+    const { parts, workbookMapping: map } = workbook(model);
+    const mode = parts["xl/worksheets/sheet4.xml"]!;
+    expect(map.scenario.drivers.s!.row).toBeLessThan(map.scenario.drivers.n!.row);
+    expect(map.source.s!.row).toBeGreaterThan(map.source.n!.row);
+    for (const [id, branch] of [["n", "Север"], ["s", "Юг"]] as const) {
+      const driver = map.scenario.drivers[id]!;
+      const label = cell(mode, `A${driver.row}`).text;
+      expect(label).toContain(branch);
+      expect(map.source[id]!.kpiLabel).toContain(branch);
+      expect(cell(parts["xl/worksheets/sheet3.xml"]!, `A${map.source[id]!.row}`).text).toBe(map.source[id]!.kpiLabel);
+      expect(label).toContain(`VDT!${map.tree[id]!.nameCell}`);
+      expect(cell(mode, driver.baselineCell).formula).toContain(`'VDT'!${map.tree[id]!.baselineCell}`);
+    }
+    expect(cell(mode, "E4").value).toBe("34.5");
+  });
+
+  it("uses the VDT card without claiming a single branch for a shared driver", () => {
+    const model = project([
+      node("root", { type: "root_kpi", formula: "north + south" }),
+      node("north", { name: "North", type: "calculated", formula: "shared + other" }),
+      node("south", { name: "South", type: "calculated", formula: "shared" }),
+      node("shared", { name: "Rate", value: 120 }),
+      node("other", { name: "Rate", value: 100 })
+    ], [["root", "north"], ["root", "south"], ["north", "shared"], ["south", "shared"], ["north", "other"]]);
+    const { parts, workbookMapping: map } = workbook(model);
+    const mode = parts["xl/worksheets/sheet4.xml"]!;
+    const shared = cell(mode, `A${map.scenario.drivers.shared!.row}`).text;
+    expect(shared).toContain(`VDT!${map.tree.shared!.nameCell}`);
+    expect(shared).not.toMatch(/North|South/);
+    expect(map.source.shared!.kpiLabel).not.toMatch(/North|South/);
+    expect(map.source.other!.kpiLabel).toContain("North");
+  });
+
+  it("guides edits by stable Source keys and Scenario Mode controls after sorting, including overrides", () => {
+    const model = project([
+      node("root", { type: "calculated", formula: "a + b" }),
+      node("a", { name: "Rate", unit: "USD", value: 100 }),
+      node("b", { name: "Rate", unit: "USD", value: 120 })
+    ]);
+    model.scenarios = [{ id: "low", name: "Low", overrides: [{ nodeId: "b", value: 0 }], createdAt: date, updatedAt: date }];
+    const { parts, workbookMapping: map } = workbook(model);
+    const guide = parts["xl/worksheets/sheet2.xml"]!;
+    const mode = parts["xl/worksheets/sheet4.xml"]!;
+    for (const [id, row] of [["a", 7], ["b", 8]] as const) {
+      const driver = map.scenario.drivers[id]!;
+      expect(cell(guide, `B${row}`).text).toBe(map.source[id]!.kpiLabel);
+      const note = cell(guide, `F${row}`).text;
+      expect(note).toContain("Source and edit Value");
+      expect(note).not.toContain(map.source[id]!.valueCell);
+      expect(note).toContain(driver.scenarioCell);
+      expect(cell(mode, `A${driver.row}`).text).toContain(`VDT!${map.tree[id]!.nameCell}`);
+    }
+  });
+
   it.each(["product", "ratio", "minmax"])("calculates selected %s totals, every isolated root effect and residual using live independent graph columns", (kind) => {
     const formula = kind === "product" ? "a*b" : kind === "ratio" ? "a/b" : "min(a,b)*max(a,b)";
     const model = project([node("root", { type: "calculated", formula }), node("a", { value: 10 }), node("b", { value: 5 })]);
