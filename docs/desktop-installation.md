@@ -15,7 +15,7 @@ Last reviewed: **2026-07-23**.
 
 VDT Studio Desktop is the target distribution for seamless subscription CLI and local-model execution.
 
-The current GitHub + Mac + Windows feedback candidate is `0.1.0-alpha.2`, still
+The current GitHub + Mac + Windows feedback candidate is `0.1.0-alpha.3`, still
 under qualification. Its [acceptance matrix](implementation/OPEN_ALPHA_ACCEPTANCE_MATRIX_2026-11-13.md)
 and [release procedure](RELEASE.md) distinguish installed-app acceptance from
 source checks. A verified Node runtime embedded in the installer satisfies this

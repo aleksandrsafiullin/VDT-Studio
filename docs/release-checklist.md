@@ -2,6 +2,7 @@
 
 ## Additional AI-first acceptance
 
+- [ ] Verify the desktop runtime and parser in a clean checkout on both operating systems before regenerating. Confirm regeneration leaves no tracked changes.
 - [ ] Check the two [release reports](release/github-delivery.md) against the same source commit and package bytes.
 - [ ] On each installed build, verify recovery from a lost start response, Stop before review and Undo after save.
 - [ ] Verify no project revision before acceptance, including after cancellation and an unavailable reviewer.

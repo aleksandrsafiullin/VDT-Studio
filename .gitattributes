@@ -11,6 +11,12 @@ apps/desktop/windows-cursor-worker/proxy-preload.cjs text eol=lf
 packages/vdt-storage/src/migrations/** text eol=lf
 packages/data-harness/src/parser-worker.cjs text eol=lf
 packages/data-harness/src/parser-worker.manifest.json text eol=lf
+# The parser manifest hashes the source bytes on Windows as well as Unix.
+packages/data-harness/src/parser-worker-entry.ts text eol=lf
+packages/data-harness/src/parser.ts text eol=lf
+packages/data-harness/src/parser-primitives.ts text eol=lf
+packages/data-harness/src/parser-limits.ts text eol=lf
+packages/data-harness/src/workbook-preflight.ts text eol=lf
 packages/vdt-storage/src/migrations/**/*.wasm -text
 packages/vdt-storage/src/migrations/**/*.gz -text
 

@@ -14,7 +14,7 @@ qualify installers or supply missing native icon/signing assets. See
 
 Last reviewed (release process): **2026-11-13**. Candidate qualification is recorded separately.
 
-The next VDT Studio candidate is `0.1.0-alpha.2`, pending integration and native acceptance. It packages the Node 24 product CLI and paired localhost runner as a tarball. The web workspace remains source-deployed. The local Apple Silicon alpha also has a signed [desktop packaging path](desktop-installation.md#local-apple-silicon-alpha) with a bundled Node runtime.
+The next VDT Studio candidate is `0.1.0-alpha.3`, pending integration and native acceptance. It packages the Node 24 product CLI and paired localhost runner as a tarball. The web workspace remains source-deployed. The local Apple Silicon alpha also has a signed [desktop packaging path](desktop-installation.md#local-apple-silicon-alpha) with a bundled Node runtime.
 
 ## Current Release Status
 
@@ -60,10 +60,21 @@ Use Node `>=24 <25` and pnpm `10.33.2`:
 ```bash
 corepack enable
 pnpm install --frozen-lockfile
+pnpm desktop:verify
+pnpm data:parser:verify
+pnpm desktop:sidecar:prepare
+pnpm data:parser:prepare
+git diff --exit-code -- apps/desktop/src-tauri/sidecars packages/data-harness/src
 export VDT_RELEASE_DIR="$PWD/output/release/candidates/<unique-candidate>"
 pnpm release:verify
 pnpm test:e2e
 ```
+
+Run these checks in a fresh checkout. Both native foundation jobs verify
+committed bytes before regenerating anything. If the first check fails,
+update the affected generated files in the source commit and start again.
+The Windows storage static library also needs the Windows SDK synchronization
+import library at final link. The build records Rust, MSVC and SDK versions.
 
 For PowerShell use `$env:VDT_RELEASE_DIR = Join-Path $PWD 'output/release/candidates/<unique-candidate>'`. Replace `<unique-candidate>` with a fresh directory name. Run scripts through pnpm so Windows uses the package manager's JavaScript entrypoint through Node, without a shell or `.cmd` execution. A direct Node invocation on Windows without that entrypoint fails with instructions to use pnpm.
 
@@ -132,7 +143,7 @@ Existing engine/viewport restrictions are applied through collection tags before
 By default successful packaging writes the following files. `VDT_RELEASE_DIR` selects an alternative empty directory consistently for packaging, SBOM generation, bundle verification and clean-install verification:
 
 ```text
-output/release/v0.1.0-alpha.2/
+output/release/v0.1.0-alpha.3/
   SHA256SUMS
   manifest.json
   sbom.spdx.json

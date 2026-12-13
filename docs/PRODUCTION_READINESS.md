@@ -8,6 +8,12 @@ include missing signed packages at a common revision, native Windows x64
 acceptance, provider-specific recovery and latency under pressure. An older
 pair with matching version strings failed commit and trust verification.
 
+At `15bee60`, [Desktop E2E Foundation](https://github.com/aleksandrsafiullin/VDT-Studio/actions/runs/49116208700)
+rejected the checked-in sidecar on both operating systems. [Windows Native Storage](https://github.com/aleksandrsafiullin/VDT-Studio/actions/runs/49116208675)
+stopped at the native linking step. The [follow-up plan](implementation/AI_FIRST_PRE_RELEASE_2026-12-13.md)
+requires verification from a clean checkout and repetition of the native
+storage tests under a standard account.
+
 Additional live retail and support cases exposed a split thousands group,
 an invalid final CLI envelope after a valid save, and seven unavailable cells
 for a reference heading in Excel. The source now keeps number groups intact,

@@ -64,6 +64,11 @@ describe("workflow structure verification", () => {
     const root = await createFixture({ name: "windows-storage-native", transform: text => text.replace("if: always()", "if: success()") });
     expect(() => verifyCiWorkflows(root)).toThrow(/Windows storage must preserve failure evidence/);
   });
+  it("rejects repairing a stale desktop checkout before verifying the committed bundles", async () => {
+    const root = await createFixture({ name: "e2e-desktop", transform: text =>
+      text.replace("- run: pnpm desktop:verify", "- run: pnpm desktop:sidecar:prepare\n      - run: pnpm desktop:verify") });
+    expect(() => verifyCiWorkflows(root)).toThrow(/verify committed bundles/);
+  });
   it("rejects a Windows storage helper that no longer runs the literal migration matrix", async () => {
     const root = await createFixture({ name: "windows-storage-standard-user", transform: text => text.replaceAll("sequence-3-windows-matrix.ts", "storage-probe.ts") });
     expect(() => verifyCiWorkflows(root)).toThrow(/missing required gate: sequence-3-windows-matrix/);

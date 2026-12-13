@@ -269,6 +269,21 @@ describe("Windows process activation barrier", () => {
 });
 
 describe("Windows package inputs", () => {
+  it("links Rust's address waits through the Windows SDK in the shared storage build", async () => {
+    const builder = "packages/vdt-storage/native/build-windows-storage-addon.ps1";
+    const [script, standardUser, packaging] = await Promise.all([
+      readFile(path.resolve(builder), "utf8"),
+      readFile(path.resolve(".github/scripts/windows-storage-standard-user.ps1"), "utf8"),
+      readFile(path.resolve("scripts/package-windows-alpha.mjs"), "utf8")
+    ]);
+    expect(standardUser).toContain(`& ./${builder} -OutputDirectory`);
+    expect(packaging).toContain(`join(source, "${builder}")`);
+    const link = script.split(/\r?\n/).find(line => /^cl\s.*\/OUT:windows-storage\.node$/i.test(line));
+    expect(link?.toLowerCase().split(/\s+/)).toEqual(expect.arrayContaining([
+      "vdt_storage.lib", "node.lib", "synchronization.lib"
+    ]));
+  });
+
   it("pins the exact Node archive and derives archive build identity without shell input", () => {
     expect(WINDOWS_NODE.sha256).toMatch(/^[a-f0-9]{64}$/);
     const result = buildEnvironment({ stage: "C:\\owned stage", version: "0.1.0-alpha.2",

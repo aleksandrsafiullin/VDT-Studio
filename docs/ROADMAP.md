@@ -2,6 +2,12 @@
 
 ## AI-first workspace · 13 December 2026
 
+The [next work plan](implementation/AI_FIRST_PRE_RELEASE_2026-12-13.md) starts
+with reproducible desktop builds and native Windows storage verification.
+Establish crash and replay checks before optimizing progress writes. Measure
+time to the first frame showing the saved result, then qualify the exact
+installers on both platforms.
+
 Windows and macOS have equal priority in development, testing and release.
 Ship both installers together in one [GitHub release](release/github-delivery.md).
 The website may link to that release. Manual update checks are implemented for both platforms.

@@ -21,6 +21,8 @@ var nativeErrors = {
   apple_intelligence_disabled: "Apple Intelligence is disabled.",
   model_not_ready: "The Apple model is not ready.",
   unsupported_locale: "The Apple model does not support the selected locale.",
+  unsupported_variant: "This Apple model variant is not supported in this build.",
+  unsupported_context: "This Apple model context size is not supported in this build.",
   stale_identity: "The Apple model execution identity changed.",
   token_api_unavailable: "The Apple SDK cannot verify this request's context budget.",
   context_exceeded: "The Apple model request exceeds the available context.",
@@ -5591,12 +5593,14 @@ ${stdout}`.toLowerCase();
   if (exitCode === 0) return "error";
   return "error";
 }
-function authSummaryForStatus2(status) {
+function authSummaryForStatus2(status, method) {
   switch (status) {
     case "ready":
-      return "ChatGPT subscription is authenticated and ready.";
+      if (method === "API key") return "Codex CLI is authenticated with an API key. API charges may apply.";
+      if (method === "ChatGPT") return "Codex CLI is authenticated with ChatGPT. Plan and usage limits are unverified.";
+      return "Codex CLI is authenticated. Sign-in method and billing are unknown.";
     case "authentication_required":
-      return "ChatGPT sign-in required. Run `codex login` in a terminal.";
+      return "Codex sign-in required. Run `codex login` in a terminal.";
     case "rate_limited":
       return "Codex usage limit reached. Try again later.";
     case "unsupported_version":
@@ -5609,6 +5613,16 @@ function authSummaryForStatus2(status) {
       return "Codex CLI status is unknown.";
   }
 }
+function statusResult(status, method) {
+  const authSummary = authSummaryForStatus2(status, method);
+  return { backendId: CODEX_BACKEND_ID, status, authSummary, diagnostics: status === "ready" ? [] : [authSummary] };
+}
+function reportedMethod(value) {
+  if (typeof value !== "string") return void 0;
+  if (/^chatgpt$/i.test(value.trim())) return "ChatGPT";
+  if (/^api[_ -]?key$/i.test(value.trim())) return "API key";
+  return void 0;
+}
 function parseStatusJson2(stdout) {
   try {
     const payload = JSON.parse(stdout.trim());
@@ -5616,25 +5630,33 @@ function parseStatusJson2(stdout) {
     const record7 = payload;
     const status = typeof record7.status === "string" ? record7.status.trim().toLowerCase() : "";
     if (/^(?:unauthenticated|not[_ -](?:authenticated|logged[_ -]in)|authentication[_ -]required|login[_ -]required)$/.test(status)) {
-      return "authentication_required";
+      return statusResult("authentication_required");
     }
-    if (/^rate[_ -]limited$/.test(status)) return "rate_limited";
+    if (/^rate[_ -]limited$/.test(status)) return statusResult("rate_limited");
     const loggedIn = record7.loggedIn ?? record7.logged_in ?? record7.authenticated ?? record7.isAuthenticated;
-    if (loggedIn === false) return "authentication_required";
-    if (loggedIn === true) return "ready";
-    if (["ready", "authenticated", "logged_in", "logged in"].includes(status)) return "ready";
+    if (loggedIn === false) return statusResult("authentication_required");
+    if (loggedIn === true || ["ready", "authenticated", "logged_in", "logged in"].includes(status)) {
+      const methods = [record7.authMode, record7.auth_mode, record7.authMethod, record7.auth_method].filter((value) => value !== void 0).map(reportedMethod);
+      return statusResult("ready", methods.every((value) => value === methods[0]) ? methods[0] : void 0);
+    }
     return void 0;
   } catch {
     return void 0;
   }
 }
-function parseStatusText(output2) {
-  if (output2.trim().startsWith("{") || output2.trim().startsWith("[")) return void 0;
-  const text2 = output2.toLowerCase();
-  if (/not logged|not authenticated|unauthenticated|log in|login required|sign.?in/.test(text2)) return "authentication_required";
-  if (/rate.?limit|quota|usage limit/.test(text2)) return "rate_limited";
-  if (/\blogged in\b|\bauthenticated\b|using chatgpt/.test(text2)) return "ready";
-  return void 0;
+function parseStatusOutput({ stdout, stderr }) {
+  const text2 = `${stdout}
+${stderr}`.trim().toLowerCase();
+  if (text2.startsWith("{") || text2.startsWith("[")) {
+    return parseStatusJson2(stdout.trim() || stderr) ?? statusResult("installed");
+  }
+  if (/not logged|not authenticated|unauthenticated|log in|login required|sign.?in/.test(text2)) return statusResult("authentication_required");
+  if (/rate.?limit|quota|usage limit/.test(text2)) return statusResult("rate_limited");
+  if (/\blogged in\b|\bauthenticated\b|using chatgpt/.test(text2)) {
+    const method = text2.match(/^(?:logged in|authenticated) (?:using|with) (?:an? )?(chatgpt|api key)\b/m)?.[1];
+    return statusResult("ready", reportedMethod(method));
+  }
+  return statusResult(stderr ? classifyAuthFailure2(stderr, stdout, 0) : "installed");
 }
 function isUnsupportedJsonFlag(error63) {
   const text2 = `${error63.stderr ?? ""}
@@ -5674,38 +5696,19 @@ async function runExecWithConfigFallback(executable, args, options, input2) {
 async function probeWithStatusCommand2(executable, options) {
   try {
     const result = await runExecWithConfigFallback(executable, ["login", "status", "--json"], options);
-    const mapped = parseStatusJson2(result.stdout) ?? parseStatusText(`${result.stdout}
-${result.stderr}`) ?? (result.stderr ? classifyAuthFailure2(result.stderr, result.stdout, 0) : "installed");
-    return {
-      backendId: CODEX_BACKEND_ID,
-      status: mapped,
-      authSummary: authSummaryForStatus2(mapped),
-      diagnostics: mapped === "ready" ? [] : [result.stderr.trim() || result.stdout.trim()].filter(Boolean)
-    };
+    return parseStatusOutput(result);
   } catch (error63) {
     const execError = error63;
     if (isUnsupportedJsonFlag(execError)) {
       try {
         const result = await runExecWithConfigFallback(executable, ["login", "status"], options);
-        const mapped = parseStatusText(`${result.stdout}
-${result.stderr}`) ?? parseStatusJson2(result.stdout) ?? (result.stderr ? classifyAuthFailure2(result.stderr, result.stdout, 0) : "installed");
-        return {
-          backendId: CODEX_BACKEND_ID,
-          status: mapped,
-          authSummary: authSummaryForStatus2(mapped),
-          diagnostics: mapped === "ready" ? [] : [result.stderr.trim() || result.stdout.trim()].filter(Boolean)
-        };
+        return parseStatusOutput(result);
       } catch (fallbackError) {
         const fallbackExecError = fallbackError;
         const stderr2 = fallbackExecError.stderr ?? "";
         const stdout2 = fallbackExecError.stdout ?? "";
         const status2 = classifyAuthFailure2(stderr2, stdout2, typeof fallbackExecError.code === "number" ? fallbackExecError.code : void 0);
-        return {
-          backendId: CODEX_BACKEND_ID,
-          status: status2,
-          authSummary: authSummaryForStatus2(status2),
-          diagnostics: [stderr2.trim() || fallbackExecError.message || "Codex status probe failed."].filter(Boolean)
-        };
+        return statusResult(status2);
       }
     }
     if (execError.code === "ENOENT" || /unknown command|invalid command|unrecognized|not a codex command/i.test(String(execError.stderr ?? execError.message))) {
@@ -5714,12 +5717,7 @@ ${result.stderr}`) ?? parseStatusJson2(result.stdout) ?? (result.stderr ? classi
     const stderr = execError.stderr ?? "";
     const stdout = execError.stdout ?? "";
     const status = classifyAuthFailure2(stderr, stdout, typeof execError.code === "number" ? execError.code : void 0);
-    return {
-      backendId: CODEX_BACKEND_ID,
-      status,
-      authSummary: authSummaryForStatus2(status),
-      diagnostics: [stderr.trim() || execError.message || "Codex status probe failed."].filter(Boolean)
-    };
+    return statusResult(status);
   }
 }
 async function probeWithConnectionTest2(executable, options) {
@@ -5747,20 +5745,10 @@ async function probeWithConnectionTest2(executable, options) {
     if (parsed.error) {
       const status = classifyAuthFailure2(result.stderr, `${result.stdout}
 ${parsed.error}`);
-      return {
-        backendId: CODEX_BACKEND_ID,
-        status,
-        authSummary: authSummaryForStatus2(status),
-        diagnostics: [parsed.error, result.stderr.trim()].filter(Boolean)
-      };
+      return statusResult(status);
     }
     if (validateRegisteredSchema("connection-test-v1", parsed.output)) {
-      return {
-        backendId: CODEX_BACKEND_ID,
-        status: "ready",
-        authSummary: authSummaryForStatus2("ready"),
-        diagnostics: []
-      };
+      return statusResult("ready");
     }
     return {
       backendId: CODEX_BACKEND_ID,
@@ -5773,12 +5761,7 @@ ${parsed.error}`);
     const stderr = execError.stderr ?? "";
     const stdout = execError.stdout ?? "";
     const status = classifyAuthFailure2(stderr, stdout, typeof execError.code === "number" ? execError.code : void 0);
-    return {
-      backendId: CODEX_BACKEND_ID,
-      status,
-      authSummary: authSummaryForStatus2(status),
-      diagnostics: [stderr.trim() || execError.message || "Codex connection test failed."].filter(Boolean)
-    };
+    return statusResult(status);
   }
 }
 async function probeCodexAuth(executable, options = {}) {

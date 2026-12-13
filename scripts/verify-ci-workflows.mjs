@@ -85,6 +85,16 @@ export function verifyCiWorkflows(root = DEFAULT_ROOT) {
       const platforms = jobs.flatMap((job) => job.strategy?.matrix?.os ?? []);
       if (!platforms.includes("macos-15") || !platforms.includes("windows-latest")) fail(`${requirement.file} must cover active Mac and Windows runners`);
     }
+    if (requirement.file.endsWith("e2e-desktop.yml")) {
+      const gates = ["pnpm install --frozen-lockfile", "pnpm desktop:verify", "pnpm data:parser:verify",
+        "pnpm desktop:sidecar:prepare", "pnpm data:parser:prepare",
+        "git diff --exit-code -- apps/desktop/src-tauri/sidecars packages/data-harness/src"];
+      const foundation = workflow.jobs?.["desktop-foundation"];
+      const commands = (foundation?.steps ?? []).filter(step => step.run);
+      if (gates.some((command, i) => commands[i]?.run.trim() !== command || commands[i].if || commands[i]["continue-on-error"])) {
+        fail("Desktop foundation must verify committed bundles before regeneration and check the resulting diff");
+      }
+    }
     if (requirement.file.endsWith("windows-storage-native.yml")) {
       const triggers = workflow.on ?? {};
       const job = workflow.jobs?.["standard-user-storage"];

@@ -22,6 +22,8 @@ The previously referenced `Technical Specification for Codex.docx` is not presen
 
 ## Current Operational Documentation
 
+[Next steps before the joint desktop release](implementation/AI_FIRST_PRE_RELEASE_2026-12-13.md) covers the CI failures at `15bee60`, crash recovery, end-to-end latency and acceptance of the installed macOS and Windows applications.
+
 [AI-first implementation and remaining gates](implementation/AI_FIRST_DELIVERY_2026-12-13.md) records the current behavior for the staged rollout.
 
 [AI-first beta plan, 13 December 2026](implementation/AI_FIRST_RELEASE_PLAN_2026-12-13.md) prioritizes the remaining work, including safe writes, first launch, Apple model choices and installed acceptance. [Earlier remediation and evidence](implementation/AI_FIRST_REMEDIATION_2026-12-13.md) distinguishes the browser load test, grouped input edits, live provider runs and older installed builds.

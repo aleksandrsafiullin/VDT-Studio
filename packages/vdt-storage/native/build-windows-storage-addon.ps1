@@ -21,6 +21,8 @@ foreach ($file in @($nodeHeaders, 'win-x64/node.lib')) {
 & tar.exe -xzf (Join-Path $out $nodeHeaders) -C $out
 if ($LASTEXITCODE) { throw 'Node header extraction failed' }
 $native = $PSScriptRoot
+& rustc --version
+if ($LASTEXITCODE) { throw 'Rust compiler was not found' }
 & rustc --edition=2021 --crate-type=staticlib --cfg vdt_storage_addon --target=x86_64-pc-windows-msvc -C panic=abort (Join-Path $native 'windows-storage-addon.rs') -o (Join-Path $out 'vdt_storage.lib')
 if ($LASTEXITCODE) { throw 'Windows storage Rust compilation failed' }
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -30,12 +32,16 @@ $developer = Join-Path $vs 'Common7\Tools\VsDevCmd.bat'
 $headers = Join-Path $out "node-v$version\include\node"
 $source = Join-Path $native 'windows-storage-addon.c'
 $build = Join-Path $out 'build-addon.cmd'
+# MSVC performs the final link. Rust std uses WaitOnAddress and both
+# WakeByAddress functions, whose import library comes from the Windows SDK.
 @"
 @echo off
 call "$developer" -arch=x64 -host_arch=x64 >nul
 if errorlevel 1 exit /b 1
+echo MSVC %VCToolsVersion% Windows SDK %WindowsSDKVersion%
 cd /d "$out"
-cl /nologo /std:c11 /W4 /WX /LD /DNAPI_VERSION=8 /I"$headers" "$source" vdt_storage.lib node.lib advapi32.lib ntdll.lib ws2_32.lib userenv.lib bcrypt.lib ncrypt.lib secur32.lib shell32.lib ole32.lib /link /OUT:windows-storage.node
+if errorlevel 1 exit /b 1
+cl /nologo /std:c11 /W4 /WX /LD /DNAPI_VERSION=8 /I"$headers" "$source" vdt_storage.lib node.lib synchronization.lib advapi32.lib ntdll.lib ws2_32.lib userenv.lib bcrypt.lib ncrypt.lib secur32.lib shell32.lib ole32.lib /link /OUT:windows-storage.node
 if errorlevel 1 exit /b 1
 dumpbin /DEPENDENTS windows-storage.node > windows-storage-dependents.txt
 if errorlevel 1 exit /b 1
