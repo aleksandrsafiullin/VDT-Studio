@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Copy, Download, FileJson } from "lucide-react";
+import { Copy, Download, FileJson, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { resolveVdtAppMode } from "@/lib/app-mode";
+import { desktopUpdateLink, supportedDesktop, type DesktopUpdate } from "@/lib/desktop-updates";
 import { downloadBinaryFile } from "@/lib/download";
 import {
   compiledSupportBuildInfo, createSupportReport, sanitizeSupportBuildInfo,
@@ -36,6 +37,81 @@ function SupportAddress({ label, address }: { label: string; address: string }) 
 function buildLabel(build: SupportBuildInfo) {
   const source = build.commit ? build.commit.slice(0, 12) : "Build identity unavailable";
   return `${build.version ?? "Version unavailable"} · ${source}${build.dirty === true ? " · modified source" : ""}`;
+}
+
+const updateMessages = {
+  current: "No newer version is available for this installation.",
+  no_release: "There are no published desktop releases for this channel yet.",
+  incomplete: "A newer release does not yet include valid installers for both platforms.",
+  unsupported: "Update checks require a known version on Apple silicon or Windows x64.",
+  limited: "GitHub has temporarily limited update checks. Try again later.",
+  unavailable: "Could not reach GitHub. Check your connection and try again.",
+  invalid: "The release information could not be verified. Try again later."
+} satisfies Record<Exclude<DesktopUpdate["status"], "available">, string>;
+
+export function DesktopUpdateCheck({ build }: { build: SupportBuildInfo }) {
+  const active = useRef<AbortController | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [message, setMessage] = useState("");
+  const [release, setRelease] = useState<{ address: string; notes: string }>();
+  useEffect(() => () => {
+    active.current?.abort();
+    active.current = null;
+  }, []);
+
+  const eligible = Boolean(build.version && supportedDesktop(build.platform, build.architecture));
+  async function check() {
+    if (!eligible || active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    const timer = setTimeout(() => controller.abort(), 10_000);
+    setChecking(true);
+    setMessage("");
+    setRelease(undefined);
+    try {
+      const response = await fetch("/api/support/updates", {
+        method: "POST", cache: "no-store", redirect: "error",
+        headers: { "x-vdt-update-check": "manual" }, signal: controller.signal
+      });
+      const result: DesktopUpdate = await response.json();
+      if (active.current !== controller) return;
+      if (result?.status === "available") {
+        const link = desktopUpdateLink(build.version, result.tag);
+        if (response.ok && link && typeof result.notes === "string" && result.notes.length <= 800) {
+          setRelease({ address: link.address, notes: result.notes });
+          setMessage(`Version ${link.version} is available. Installed version ${build.version}.`);
+          return;
+        }
+      } else if (typeof result?.status === "string" && Object.hasOwn(updateMessages, result.status)) {
+        setMessage(updateMessages[result.status]);
+        return;
+      }
+      setMessage(updateMessages.invalid);
+    } catch {
+      if (active.current === controller) setMessage(updateMessages.unavailable);
+    } finally {
+      clearTimeout(timer);
+      if (active.current === controller) {
+        active.current = null;
+        setChecking(false);
+      }
+    }
+  }
+
+  return <div className={styles.updates}>
+    <div className={styles.checkAction}>
+      <Button type="button" size="sm" disabled={!eligible || checking} onClick={() => void check()}
+        icon={<RefreshCw aria-hidden className="h-3.5 w-3.5" />}>
+        {checking ? "Checking…" : "Check for updates"}
+      </Button>
+      <p>{eligible ? "Checks GitHub on request. You choose what to download and install." : updateMessages.unsupported}</p>
+    </div>
+    <p role="status" aria-live="polite" className={styles.updateStatus}>{checking ? "Checking GitHub for updates…" : message}</p>
+    {release ? <>
+      <p className={styles.releaseNotes}>{release.notes || "See the release page for details."}</p>
+      <SupportAddress label="Release" address={release.address} />
+    </> : null}
+  </div>;
 }
 
 export function SupportSettings() {
@@ -93,6 +169,7 @@ export function SupportSettings() {
       <p className={styles.identity} data-testid="support-build-identity">{buildLabel(build)}</p>
       <p>{build.platform === "darwin" ? "macOS" : build.platform === "win32" ? "Windows" : build.platform === "linux" ? "Linux" : "Platform unknown"} · {build.architecture}</p>
       {identityStatus ? <p role="status">{identityStatus}</p> : null}
+      {!identityStatus && resolveVdtAppMode() === "desktop" ? <DesktopUpdateCheck build={build} /> : null}
     </section>
 
     <section className={styles.card} aria-labelledby="support-get-started">

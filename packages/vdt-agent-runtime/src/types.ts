@@ -303,6 +303,7 @@ export interface VdtAgentStartRequestBase {
   workspace?: VdtAgentWorkspaceContext | undefined;
   options?: {
     autoApplyPatches?: boolean | undefined;
+    reviewComplexChanges?: boolean | undefined;
     askBeforeFirstPatch?: boolean | undefined;
     maxSteps?: number | undefined;
     maxAutoDepth?: number | undefined;
@@ -352,6 +353,7 @@ export interface VdtAgentStartRequest extends VdtAgentStartRequestBase {
   } | undefined;
   /** Host-derived, scoped carryover. Public start requests cannot supply it. */
   conversationContext?: {
+    scope?: { projectId: string; vdtId: string; conversationId: string };
     policy: string;
     decisions: Array<{
       topic: string;
@@ -360,6 +362,12 @@ export interface VdtAgentStartRequest extends VdtAgentStartRequestBase {
       supersedes?: { messageId: string; runId: string } | undefined;
     }>;
     unresolvedQuestions: Array<{ id: string; text: string; source: { messageId: string; runId: string } }>;
+    /** Untrusted text from a single prior answer, for resolving ordinal references only. */
+    unconfirmedAssistantOptions?: {
+      source: { messageId: string; runId: string };
+      options: Array<{ number: number; text: string }>;
+      policy: string;
+    };
   } | undefined;
   /** Server-owned skill resolution for a new tree, with its initial Context revision. */
   skillResolution?: {
@@ -457,6 +465,12 @@ export type MutationProposalStatus = "proposed" | "approved" | "rejected" | "app
 
 export interface MutationPolicy {
   autoApply: boolean;
+  /** A restored or partially selected proposal still needs its host fence. */
+  requiresPreviewCheck?: true;
+  /** The original host requested independent review, even if a subset looks simpler. */
+  semanticReviewRequired?: true;
+  /** At most three original KPIs touched since the last explicit approval. */
+  unconfirmedKpiIds?: string[];
   askBeforeFirstPatch: boolean;
   requireApprovalForGraphStructure: boolean;
   requireApprovalForFormulaChanges: boolean;
@@ -657,6 +671,7 @@ export interface AgentDecisionContext {
 export type AgentUserMessage =
   | {
       type: "user_answer";
+      researchMode?: "off" | undefined;
       expectedQuestion?: import("./schemas/agent-message").AgentQuestionExpectation | undefined;
       answers?: Record<string, string | number | string[]> | undefined;
       structuredAnswers?: AgentAnswerPayload[] | undefined;
@@ -683,6 +698,7 @@ export type AgentUserMessage =
     }
   | {
       type: "approval";
+      researchMode?: "off" | undefined;
       expectedProposal?: import("./schemas/agent-message").AgentProposalExpectation | undefined;
       approved: boolean;
       proposalId?: string | undefined;
@@ -741,6 +757,10 @@ export interface AgentEventInput {
 }
 
 export interface VdtAgentRunState extends VdtAgentRunSnapshot {
+  /** Internal request proof for reconciling a lost start response. */
+  startRequestHash?: string | undefined;
+  /** Internal only. The editor must not adopt intermediate construction steps. */
+  treeReview?: { status: "staged" } | { status: "accepted"; projectHash: string } | undefined;
   seq: number;
   chatSeq: number;
   firstResponseCompleted: boolean;

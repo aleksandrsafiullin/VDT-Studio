@@ -4,6 +4,7 @@ import { persistFailureFields } from "./persist-failure-log";
 import { assertRunSkillSelectionCurrent } from "./tools/run-skill-library";
 import { schemaIssueSummary } from "./schema-issue-summary";
 import type { AgentRunStore } from "./run-store";
+import type { MutationPreviewCheck, MutationPreviewDecision } from "./mutation-preview";
 import type {
   AgentEventInput,
   AgentToolResultEnvelope,
@@ -15,6 +16,18 @@ import type {
 } from "./types";
 
 export type { AgentToolResultEnvelope, AgentToolSpec } from "./types";
+
+/** Server-resolved instruction, checked again against the builder at dispatch. */
+export interface ResolvedInputEdits {
+  readonly revision: number;
+  readonly values: readonly {
+    readonly nodeId: string;
+    readonly expectedValue: number;
+    readonly value: number;
+    readonly unit?: string | undefined;
+    readonly note: string;
+  }[];
+}
 
 export interface AgentToolContext {
   runId: string;
@@ -31,6 +44,10 @@ export interface AgentToolContext {
   requireDerivedRoot?: boolean | undefined;
   /** Trusted host fence for Skill selection after asynchronous catalog access. */
   assertSkillSelectionScope?: (() => void) | undefined;
+  /** Trusted host authority for a complete batch. Never populated by tool arguments. */
+  resolveInputEdits?: (() => ResolvedInputEdits | undefined) | undefined;
+  /** Host-owned gate, repeated synchronously against the exact apply selection. */
+  checkMutationPreview?: ((preview: MutationPreviewCheck) => MutationPreviewDecision) | undefined;
   /** Identity of the admitted Gateway operation, assigned from the durable reservation. */
   invocation?: { operationId: string; reservedAt: string } | undefined;
   signal: AbortSignal;
@@ -108,19 +125,24 @@ export class ToolRegistry {
     return [...this.tools.values()];
   }
 
-  listSpecs(): AgentToolSpec[] {
-    return this.list().map((tool) => ({
+  private spec(tool: AgentTool<unknown, unknown>): AgentToolSpec {
+    return {
       name: tool.name,
       description: tool.description,
       inputJsonSchema: tool.inputJsonSchema ?? zodSchemaSummary(tool.inputSchema),
       mutatesProject: tool.mutatesProject === true,
       requiresDraftProject: tool.requiresDraftProject === true,
       phase: tool.phase ?? "planning_decomposition"
-    }));
+    };
+  }
+
+  listSpecs(): AgentToolSpec[] {
+    return this.list().map(tool => this.spec(tool));
   }
 
   getSpec(name: string): AgentToolSpec | undefined {
-    return this.listSpecs().find((spec) => spec.name === name);
+    const tool = this.tools.get(name);
+    return tool && this.spec(tool);
   }
 
   has(name: string): boolean {

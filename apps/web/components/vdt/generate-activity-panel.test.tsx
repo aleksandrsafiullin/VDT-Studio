@@ -1,13 +1,27 @@
 import { AgentRunStore, type AgentArtifact } from "@vdt-studio/vdt-agent-runtime";
+import { productionVolumeProject } from "@vdt-studio/vdt-core";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { VdtAgentRunSnapshot } from "@/lib/agent-client";
+import { workspaceDraftBase } from "@/lib/vdt-storage-client";
 import {
   formatActiveElapsed,
   GenerateActivityPanel,
   isWaitingForUser,
   syncElapsedTracker
 } from "./generate-activity-panel";
-import type { GenerateActivityState } from "./vdt-store";
+import { useVdtStudioStore, type GenerateActivityState, type VdtStudioState } from "./vdt-store";
+
+const editor = vi.hoisted(() => ({ state: undefined as VdtStudioState | undefined }));
+vi.mock("./vdt-store", async importOriginal => {
+  const actual = await importOriginal<typeof import("./vdt-store")>();
+  const useStore = actual.useVdtStudioStore;
+  return { ...actual, useVdtStudioStore: Object.assign(
+    (select: (state: VdtStudioState) => unknown) => editor.state ? select(editor.state) : useStore(select),
+    useStore
+  ) };
+});
+afterEach(() => { editor.state = undefined; });
 
 function activity(overrides: Partial<GenerateActivityState> = {}): GenerateActivityState {
   return {
@@ -113,6 +127,173 @@ function openingTagForTestId(html: string, testId: string): string | undefined {
 function isDisabledOpeningTag(tag: string | undefined): boolean {
   return tag ? /\sdisabled(?:=""|\s|>|$)/.test(tag) : false;
 }
+
+function editedRun(): VdtAgentRunSnapshot {
+  const store = new AgentRunStore();
+  const { runId } = store.createRun({
+    providerId: "mock", mode: "continue_project", outcome: "calculated_baseline",
+    input: { project: structuredClone(productionVolumeProject) },
+    workspace: {
+      projectId: "project", vdtId: "tree",
+      expectedRevision: {
+        expectedActiveRevisionId: "before", expectedCommitGeneration: 1,
+        expectedRuntimeGeneration: "v1", expectedGenerationVersion: 1,
+        expectedActiveContentIdentity: { scheme: "vdt_revision_payload_hash.v1", hash: `sha256:${"a".repeat(64)}` }
+      }
+    }
+  });
+  const draftProject = structuredClone(productionVolumeProject);
+  draftProject.graph.nodes.find(node => node.id === "nominal_rate")!.baselineValue = 240;
+  return {
+    ...store.getSnapshot(runId), status: "running", draftProject, project: undefined,
+    workspaceRevision: {
+      runtime: { runtimeGeneration: "v1", generationVersion: 1 },
+      head: {
+        schemaVersion: "vdt_revision_head.v2", projectId: "project", vdtId: "tree",
+        activeRevisionId: "after", pendingRevisionId: null, commitGeneration: 2,
+        activeContentIdentity: { scheme: "vdt_revision_payload_hash.v1", hash: `sha256:${"b".repeat(64)}` }
+      }
+    }
+  };
+}
+
+function renderRun(run: VdtAgentRunSnapshot, overrides: Partial<GenerateActivityState> = {}) {
+  return renderToStaticMarkup(<GenerateActivityPanel
+    activity={activity({ runId: run.runId, runtimeAgentRun: run, agentEvents: [], ...overrides })}
+    onCancel={() => {}}
+  />);
+}
+
+describe("Agent progress and verified changes", () => {
+  it("shows the saved input and its recalculated effect while the final message is still pending", () => {
+    const html = renderRun(editedRun());
+    expect(html).toContain("Saved revision 2");
+    expect(html).toContain("Nominal Rate");
+    expect(html).toContain("220 → 240 tonnes/hour");
+    expect(html).toContain("Production Volume");
+    expect(html).toContain("138,240 tonnes/month (+11,520)");
+    expect(html).not.toContain("Average Productivity");
+    expect(html).not.toContain("Show Nominal Rate in the inspector");
+  });
+
+  it("links to the inspector only while the saved tree and its revision are open", () => {
+    const run = editedRun();
+    const { head, runtime } = run.workspaceRevision!;
+    const state = useVdtStudioStore.getInitialState();
+    const base = workspaceDraftBase(head, { schemaVersion: "project_runtime_cas.v1", ...runtime });
+    editor.state = {
+      ...state, project: run.draftProject!, generateActivity: activity({ runId: run.runId, runtimeAgentRun: run }),
+      workspace: { ...state.workspace, activeProjectId: head.projectId, activeVdtId: head.vdtId, draftRevisionBase: base }
+    };
+    const html = renderRun(run);
+    expect(html).toContain("Show Nominal Rate in the inspector");
+    expect(html).toContain("Show Production Volume in the inspector");
+    base.expectedHead.commitGeneration++;
+    expect(renderRun(run)).not.toContain("Show Nominal Rate in the inspector");
+    base.expectedHead.commitGeneration--;
+    editor.state.workspace.activeVdtId = "other-tree";
+    expect(renderRun(run)).not.toContain("Show Nominal Rate in the inspector");
+  });
+
+  it("distinguishes a saved zero from a missing input and omits unverified calculations", () => {
+    const run = editedRun();
+    const rate = run.draftProject!.graph.nodes.find(node => node.id === "nominal_rate")!;
+    rate.baselineValue = 0;
+    const zero = renderRun(run);
+    expect(zero).toContain("220 → 0 tonnes/hour");
+    expect(zero).toContain("0 tonnes/month (-126,720)");
+    delete rate.baselineValue;
+    const missing = renderRun(run);
+    expect(missing).toContain("220 → Not set");
+    expect(missing).not.toContain("agent-baseline-effect");
+  });
+
+  it("withholds the effect when the reported result disagrees with the saved graph", () => {
+    const run = editedRun();
+    run.finishOutcome = { outcome: "calculated_baseline", state: "final_persisted",
+      policyVersion: "v1", projectRevision: 2, projectHash: "hash", rootValue: 1 };
+    expect(renderRun(run)).not.toContain("agent-baseline-effect");
+  });
+
+  it("distinguishes interruption after a save, an unchanged revision and a missing receipt", () => {
+    const run = editedRun();
+    run.status = "cancelled";
+    expect(renderRun(run, { status: "cancelled" })).toContain("Saved revision 2");
+    const head = run.workspaceRevision!.head;
+    const expected = run.request.workspace!.expectedRevision!;
+    head.activeRevisionId = expected.expectedActiveRevisionId;
+    head.activeContentIdentity = expected.expectedActiveContentIdentity;
+    head.commitGeneration = expected.expectedCommitGeneration;
+    run.draftProject = run.request.input.project;
+    expect(renderRun(run, { status: "cancelled" })).toContain("The saved tree is unchanged");
+    run.status = "running";
+    expect(renderRun(run, { status: "error" })).toContain("Saving could not be confirmed");
+    run.workspaceRevision = undefined;
+    run.status = "failed";
+    expect(renderRun(run, { status: "error" })).toContain("Saving could not be confirmed");
+  });
+
+  it("never attributes a pending, stale or unrelated revision to this command", () => {
+    const run = editedRun();
+    const { head, runtime } = run.workspaceRevision!;
+    for (const mismatch of [{ vdtId: "other" }, { projectId: "other" }, { pendingRevisionId: "pending" },
+      { activeContentIdentity: null }, { commitGeneration: 1 }]) {
+      expect(renderRun({ ...run, workspaceRevision: { runtime, head: { ...head, ...mismatch } } }))
+        .not.toContain("agent-saved-changes");
+    }
+    expect(renderRun(run, { runId: "other" })).not.toContain("agent-saved-changes");
+    runtime.generationVersion++;
+    expect(renderRun(run)).not.toContain("agent-saved-changes");
+  });
+
+  it("uses fresh tool events for progress, never a proposal or draft update as proof of saving", () => {
+    const run = editedRun();
+    run.workspaceRevision = undefined;
+    const start = { id: "check", title: "Start", message: "", type: "model_call_started" as const,
+      timestamp: "2026-06-24T10:00:04.000Z", metadata: { toolName: "vdt.calculate" } };
+    expect(renderRun(run, { agentEvents: [start] })).toContain("Recalculating the tree");
+    const review = { ...start, type: "graph_validation" as const, metadata: { review: "started" } };
+    expect(renderRun(run, { agentEvents: [review] })).toContain("Checking the draft against your request");
+    const passed = renderRun(run, { agentEvents: [{ ...review, metadata: { review: "pass" } }] });
+    expect(passed).toContain("Draft verified");
+    expect(passed).not.toContain("agent-saved-changes");
+    expect(renderRun(run, { agentEvents: [start], cancelRequested: true })).not.toContain("Recalculating the tree");
+    expect(renderRun(run, { agentEvents: [{ ...start, timestamp: "2026-06-24T10:00:02.000Z" }] }))
+      .not.toContain("Recalculating the tree");
+    const events: NonNullable<GenerateActivityState["agentEvents"]> = [
+      { ...start, metadata: { toolName: "vdt.update_input_values_batch" } },
+      { ...start, id: "preview", type: "mutation_proposed",
+        metadata: { validationValid: true, selectedChangeIds: ["a", "b", "c"] } }
+    ];
+    expect(renderRun(run, { agentEvents: events })).toContain("Checked 3 input values");
+    events.push({ ...start, id: "applied", type: "mutation_applied" });
+    const applied = renderRun(run, { agentEvents: events });
+    expect(applied).not.toContain("Checked 3 input values");
+    expect(applied).not.toContain("agent-saved-changes");
+  });
+
+  it("follows the supervisor through connection and final delivery without guessing a saved result", () => {
+    const run = editedRun();
+    run.request.outcome = "answer";
+    run.executionSummary = {
+      sessionStatus: "bound", pendingOperation: null, updatedAt: "2026-06-24T10:00:06.000Z"
+    } as VdtAgentRunSnapshot["executionSummary"];
+    expect(renderRun(run)).toContain("Connecting to the model");
+    run.executionSummary = { ...run.executionSummary!, pendingOperation: "engine_exchange" };
+    expect(renderRun(run)).toContain("Waiting for the model");
+    run.executionSummary = { ...run.executionSummary, pendingOperation: "final_message" };
+    const finalizing = renderRun(run, { agentEvents: [{
+      id: "old", title: "", message: "", timestamp: "2026-06-24T10:00:04.000Z",
+      type: "model_call_started", metadata: { toolName: "vdt.calculate" }
+    }] });
+    expect(finalizing).toContain("Preparing the response");
+    expect(finalizing).not.toContain("Recalculating the tree");
+    expect(finalizing).not.toContain("agent-saved-changes");
+    run.finishOutcome = { outcome: "answer", state: "final_persisted",
+      policyVersion: "v1", projectRevision: 1, projectHash: "hash" };
+    expect(renderRun({ ...run, status: "succeeded" }, { status: "ready" })).toContain("Answer ready");
+  });
+});
 
 describe("GenerateActivityPanel", () => {
   it("renders only the current run’s same-origin saved workbook link", () => {
@@ -477,6 +658,46 @@ describe("GenerateActivityPanel", () => {
     expect(html).toContain('data-testid="agent-answer-field-fleet_in_scope-excavator_count"');
     expect(html).toContain('data-testid="agent-answer-field-fleet_in_scope-haul_truck_count"');
     expect(html).toContain('data-testid="agent-answer-field-shift_pattern-shifts_per_day"');
+  });
+
+  it("shows the delivery error when the server transcript still says it is waiting", () => {
+    const previous = "2026-06-24T10:00:00.000Z";
+    const html = renderToStaticMarkup(
+      <GenerateActivityPanel
+        activity={activity({
+          status: "needs_user_input",
+          publicStatus: { phase: "waiting_user", message: "Could not send answer", updatedAt: "2026-06-24T10:00:01.000Z" },
+          agentChatMessages: [{ id: "old", runId: "history", role: "system", kind: "status", createdAt: previous,
+            status: { phase: "waiting_user", message: "Waiting for your answer", updatedAt: previous } }]
+        })}
+        onCancel={() => undefined}
+      />
+    );
+    expect(html).toContain("Could not send answer");
+    expect(html).not.toContain("Waiting for your answer");
+  });
+
+  it("renders stored answers with their own labels and units, including options and zeroes", () => {
+    const run = { runId: "history", createdAt: "2026-10-21T10:00:00Z" };
+    const html = renderToStaticMarkup(
+      <GenerateActivityPanel
+        activity={activity({
+          agentChatMessages: [
+            { ...run, id: "question", kind: "question", role: "assistant", questions: [{
+              id: "period", question: "What period?", reason: "Set baseline.", required: true, answerKind: "single_choice",
+              options: [{ id: "d", value: "d", label: "Day", revealsFields: [
+                { id: "lost", label: "Downtime", unit: "h", kind: "number" }
+              ] }]
+            }] },
+            { ...run, id: "answer", kind: "answer", role: "user", text: "User answered the pending Model Agent questions.",
+              answers: [{ questionId: "period", selectedOptionIds: ["d"], fields: { lost: 0 }, freeText: "First shift" }] }
+          ]
+        })}
+        onCancel={() => undefined}
+      />
+    );
+    expect(html).toContain("What period?\nDay\nDowntime: 0 h\nFirst shift");
+    expect(html).not.toContain("User answered the pending");
   });
 
   it("keeps a custom answer textarea available for option-only questions", () => {

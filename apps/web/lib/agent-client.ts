@@ -2,6 +2,7 @@
 
 import type { ReasoningEffort } from "@vdt-studio/model-bridge";
 import { recordSupportError } from "./support-error-events";
+import { createStartTicket, expectedStartRunId, type AgentStartTicket } from "./agent-start-ticket";
 
 import type {
   AgentRunEventV2,
@@ -34,7 +35,7 @@ export interface StartAgentRunResponse {
 
 export interface PublicAgentExecutionBindingSummary {
   adaptiveReasoning?: import("@/app/api/agent/runs/adaptive-reasoning").AdaptiveReasoningPolicy | undefined;
-  appleIdentity?: { osBuild: string; locale: string } | undefined;
+  appleIdentity?: import("./apple-first-launch").AppleBindingIdentity | undefined;
   admission?: NonNullable<VdtAgentPublicStartRequest["expectedExecution"]> | undefined;
   modelReasoning?: boolean | string | number | undefined;
   bindingId: string;
@@ -67,15 +68,33 @@ interface AgentMessageExecutionOptions {
 
 export interface AgentClient {
   getExecutionBindings(options?: { includePackagedCursor?: boolean; signal?: AbortSignal }): Promise<AgentExecutionBindingSelection>;
-  startRun(request: VdtAgentPublicStartRequest): Promise<StartAgentRunResponse>;
+  startRun(request: VdtAgentPublicStartRequest, onDispatch?: (ticket: AgentStartTicket) => void): Promise<StartAgentRunResponse>;
+  recoverStart(ticket: AgentStartTicket): Promise<StartAgentRunResponse | undefined>;
   getRun(runId: string): Promise<VdtAgentRunSnapshot>;
   subscribe(runId: string, handlers: AgentEventHandlers): () => void;
   sendMessage(runId: string, message: AgentUserMessage, options?: AgentMessageExecutionOptions): Promise<VdtAgentRunSnapshot>;
   cancel(runId: string, options?: { awaitTerminal?: boolean }): Promise<void>;
 }
 
+export class AgentStartUnconfirmed extends Error {
+  constructor() { super("The previous start could not be confirmed. Retry to check that request before sending another."); }
+}
+
+class AgentRequestRejected extends Error {}
+
 export function createAgentClient(fetcher: typeof fetch = fetch): AgentClient {
+  async function recoverStart(ticket: AgentStartTicket) {
+    const response = await fetcher("/api/agent/runs", {
+      cache: "no-store", signal: AbortSignal.timeout(12_000),
+      headers: { "x-vdt-start-id": ticket.id, "x-vdt-start-hash": ticket.hash }
+    });
+    if (response.status === 404 && (await response.clone().json())?.error?.code === "START_NOT_FOUND") return;
+    const result = await readJsonResponse<StartAgentRunResponse>(response, "The submitted request could not be checked.");
+    if (result.snapshot?.runId !== result.runId || result.runId !== await expectedStartRunId(ticket.id)) throw new AgentStartUnconfirmed();
+    return result;
+  }
   return {
+    recoverStart,
     async getExecutionBindings(options) {
       const response = await fetcher("/api/agent/runs", {
         cache: "no-store",
@@ -87,13 +106,27 @@ export function createAgentClient(fetcher: typeof fetch = fetch): AgentClient {
         "Agent execution bindings could not be loaded."
       );
     },
-    async startRun(request) {
-      const response = await fetcher("/api/agent/runs", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(request)
-      });
-      return readJsonResponse<StartAgentRunResponse>(response, "Agent run could not be started.");
+    async startRun(request, onDispatch) {
+      const body = JSON.stringify(request);
+      const ticket = await createStartTicket(body);
+      onDispatch?.(ticket);
+      let response: Response | undefined;
+      try {
+        response = await fetcher("/api/agent/runs", {
+          method: "POST", signal: AbortSignal.timeout(60_000),
+          headers: { "content-type": "application/json", "x-vdt-start-id": ticket.id }, body
+        });
+        const result = await readJsonResponse<StartAgentRunResponse>(response, "Agent run could not be started.");
+        if (!result.runId || result.snapshot?.runId !== result.runId) throw new AgentStartUnconfirmed();
+        return result;
+      } catch (error) {
+        if (error instanceof AgentRequestRejected || (response && !response.ok && response.status < 500)) throw error;
+        // Reconcile only. A second admission could spend a one-use offer or
+        // perform a second edit even when the caller has already pressed Stop.
+        const accepted = await recoverStart(ticket).catch(() => { throw new AgentStartUnconfirmed(); });
+        if (accepted) return accepted;
+        throw error;
+      }
     },
     async getRun(runId) {
       const response = await fetcher(`/api/agent/runs/${encodeURIComponent(runId)}`);
@@ -148,7 +181,7 @@ export function createAgentClient(fetcher: typeof fetch = fetch): AgentClient {
 
 async function readJsonResponse<T>(response: Response, fallbackMessage: string): Promise<T> {
   const raw = await response.text();
-  let payload: T & { error?: { code?: unknown; message?: unknown } | string };
+  let payload: T & { ok?: boolean; error?: { code?: unknown; message?: unknown } | string };
   try {
     payload = (raw ? JSON.parse(raw) : {}) as T & { error?: { code?: unknown; message?: unknown } | string };
   } catch {
@@ -157,6 +190,7 @@ async function readJsonResponse<T>(response: Response, fallbackMessage: string):
   if (!response.ok) {
     recordSupportError(typeof payload.error === "object" && payload.error !== null ? payload.error.code : undefined);
     const error = typeof payload.error === "string" ? payload.error : payload.error?.message;
+    if (payload.ok === false && typeof error === "string") throw new AgentRequestRejected(error);
     throw new Error(typeof error === "string" ? error : fallbackMessage);
   }
   return payload;

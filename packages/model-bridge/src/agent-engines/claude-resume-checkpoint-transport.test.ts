@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { VDT_CHECKPOINT_TURN_PROTOCOL_VERSION } from "./persistent-cli-checkpoint-canaries";
+import { hashText } from "./checkpoint-transport-common";
 import {
   ClaudeResumeCheckpointTransport,
   assertClaudeCheckpointArgumentsAllowed,
@@ -132,6 +133,10 @@ describe("ClaudeResumeCheckpointTransport", () => {
     }, ["vdt.echo"]);
 
     for (const request of runner.requests) {
+      expect(request.args).toEqual(expect.arrayContaining([
+        "--disable-slash-commands", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+        "--setting-sources", "--settings", '{"disableAllHooks":true}'
+      ]));
       if (model === "auto") expect(request.args).not.toContain("--model");
       else expect(request.args).toEqual(expect.arrayContaining(["--model", model]));
       if (reasoningEffort) expect(request.args).toEqual(expect.arrayContaining(["--effort", reasoningEffort]));
@@ -141,6 +146,133 @@ describe("ClaudeResumeCheckpointTransport", () => {
     expect(resumed.sessionId).toBe("claude-session-1");
     expect(runner.requests[0]?.args).toEqual(expect.arrayContaining(["-p", "--tools", "", "--permission-mode", "dontAsk"]));
     expect(runner.requests[1]?.args).toEqual(expect.arrayContaining(["--resume", "claude-session-1"]));
+  });
+
+  describe("mixed control batch correction", () => {
+    const sessionId = "claude-existing-session";
+    const select = { externalCallId: "select", toolName: "skill.select", args: { readReceiptId: "opaque-read" } };
+    const read = { externalCallId: "read", toolName: "project.get_current", args: {} };
+    const batch = (...calls: unknown[]) => ({
+      ...checkpointTurn(), action: { type: "action_batch", batch: { calls } }
+    });
+    const mixed = batch(select, read);
+    const singleton = batch(select);
+
+    async function fixture(options: { first?: Record<string, unknown>; second?: Record<string, unknown>; after?: string;
+      exit?: number; foreign?: boolean; cancelled?: boolean; open?: boolean } = {}) {
+      const controller = new AbortController();
+      const runner = new FakeRunner(({ cwd }, index) => {
+        if (options.cancelled) controller.abort();
+        return {
+          exitCode: options.exit ?? 0, signal: null, stderr: "",
+          stdout: index === 0 ? claudeStream(cwd, sessionId, options.first ?? mixed) + (options.after ?? "")
+            : claudeStream(cwd, options.foreign ? "another-session" : sessionId, options.second ?? singleton)
+        };
+      });
+      const transport = new ClaudeResumeCheckpointTransport({
+        executable: "/opt/claude/claude", validatedCliVersion: "2.1.323", runner
+      });
+      const env = await environment();
+      return { runner, execute: () => transport.executeSegment({
+        ...(options.open ? { mode: "open" as const } : { mode: "resume" as const, expectedSessionId: sessionId }),
+        environment: env, model: "auto", prompt: "original request", signal: controller.signal
+      }, [select.toolName, read.toolName]) };
+    }
+
+    it("returns the corrected turn with the same session, input identity and combined usage", async () => {
+      const { runner, execute } = await fixture();
+      const result = await execute();
+      expect(result).toMatchObject({ sessionId, inputHash: hashText("original request"), turn: singleton,
+        processSpawnCount: 2, segmentDiagnosticSummary: expect.stringContaining("mixed control batch") });
+      expect(result.outputBytes).toBeGreaterThan(Buffer.byteLength(claudeStream(runner.requests[0]!.cwd, sessionId, mixed)));
+      expect(runner.requests).toHaveLength(2);
+      expect(runner.requests[1]?.args).toEqual(runner.requests[0]?.args);
+      expect(runner.requests[1]?.args).toEqual(expect.arrayContaining(["--resume", sessionId, "--tools", ""]));
+      expect(JSON.parse(runner.requests[1]!.stdin)).toMatchObject({
+        type: "checkpoint_batch_correction", diagnostic: "skill.select must be the only call in an action batch."
+      });
+      expect(runner.requests[1]?.stdin).not.toMatch(/original request|opaque-read/);
+    });
+
+    it.each([
+      [{ second: mixed }, "ACTION_BATCH_CONTROL_TOOL_MIXED"],
+      [{ second: checkpointTurn() }, "ACTION_BATCH_TOOL_NOT_ALLOWED"],
+      [{ foreign: true }, "CLAUDE_CHECKPOINT_SESSION_MISMATCH"]
+    ] as const)("revalidates the only correction attempt for %j", async (options, code) => {
+      const { runner, execute } = await fixture(options);
+      await expect(execute()).rejects.toMatchObject({ code });
+      expect(runner.requests).toHaveLength(2);
+    });
+
+    it.each([
+      { open: true }, { cancelled: true }, { exit: 1 }, { first: checkpointTurn() }, { first: {} },
+      { after: "bad JSONL\n" },
+      { after: JSON.stringify({ type: "result", subtype: "success", session_id: sessionId }) },
+      { after: JSON.stringify({ type: "assistant", session_id: sessionId, message: { content: [{ type: "tool_use" }] } }) }
+    ])("never resends a failed or ambiguous turn for %j", async options => {
+      const { runner, execute } = await fixture(options);
+      await expect(execute()).rejects.toThrow();
+      expect(runner.requests).toHaveLength(1);
+    });
+  });
+
+  describe("Claude Code 2.1.323 stream notifications", () => {
+    const sessionId = "claude-session-notifications";
+    const thinking = { type: "system", subtype: "thinking_tokens", session_id: sessionId };
+    const commands = { type: "system", subtype: "commands_changed", session_id: sessionId };
+    const rateLimit = { type: "rate_limit_event", session_id: sessionId };
+
+    async function execute(events: readonly unknown[], before: readonly unknown[] = [], after: readonly unknown[] = []) {
+      const runner = new FakeRunner(({ cwd }) => ({
+        exitCode: 0, signal: null, stderr: "",
+        stdout: [
+          ...before,
+          { type: "system", subtype: "init", cwd, session_id: sessionId },
+          ...events,
+          { type: "result", subtype: "success", is_error: false, session_id: sessionId, result: JSON.stringify(checkpointTurn()) },
+          ...after
+        ].map(event => JSON.stringify(event)).join("\n") + "\n"
+      }));
+      const transport = new ClaudeResumeCheckpointTransport({
+        executable: "/opt/claude/claude", validatedCliVersion: "2.1.323", runner
+      });
+      return transport.executeSegment({
+        mode: "resume", expectedSessionId: sessionId, environment: await environment(),
+        model: "auto", prompt: "{}", signal: new AbortController().signal
+      }, ["vdt.echo"]);
+    }
+
+    it("preserves the terminal turn across repeated system notifications and a rate limit update", async () => {
+      const assistant = { type: "assistant", session_id: sessionId,
+        message: { content: [{ type: "text", text: JSON.stringify(checkpointTurn()) }] } };
+      await expect(execute([thinking, commands, thinking, assistant, rateLimit]))
+        .resolves.toMatchObject({ sessionId, turn: checkpointTurn() });
+    });
+
+    it.each([thinking, commands, rateLimit])("requires the original session for $type $subtype", async event => {
+      await expect(execute([{ ...event, session_id: "another-session" }]))
+        .rejects.toMatchObject({ code: "CLAUDE_CHECKPOINT_SESSION_MISMATCH" });
+      await expect(execute([{ ...event, session_id: undefined }]))
+        .rejects.toMatchObject({ code: "CLAUDE_CHECKPOINT_SESSION_INVALID" });
+    });
+
+    it.each([thinking, commands, rateLimit])("rejects $type $subtype before init or after result", async event => {
+      await expect(execute([], [event])).rejects.toMatchObject({ code: "CLAUDE_CHECKPOINT_PROTOCOL_INVALID" });
+      await expect(execute([], [], [event])).rejects.toMatchObject({ code: "CLAUDE_CHECKPOINT_PROTOCOL_INVALID" });
+    });
+
+    it.each([
+      [{ type: "system", subtype: "init" }, "CLAUDE_CHECKPOINT_PROTOCOL_INVALID"],
+      [{ type: "system", subtype: "init", mcp_servers: [{ name: "foreign" }] }, "SECURITY_BOUNDARY_BREACH"],
+      [{ type: "system", subtype: "unknown" }, "CLAUDE_CHECKPOINT_PROTOCOL_INVALID"],
+      [{ type: "rate_limit_event", subtype: "unknown" }, "CLAUDE_CHECKPOINT_PROTOCOL_MISMATCH"],
+      [{ type: "unknown" }, "CLAUDE_CHECKPOINT_PROTOCOL_MISMATCH"],
+      [{ type: "assistant", message: { content: [{ type: "tool_use", id: "tool-1", name: "Bash", input: {} }] } },
+        "SECURITY_BOUNDARY_BREACH"]
+    ] as const)("still rejects %j after notifications", async (event, code) => {
+      await expect(execute([thinking, commands, rateLimit, { ...event, session_id: sessionId }]))
+        .rejects.toMatchObject({ code });
+    });
   });
 
   it("rejects tool_use blocks as SECURITY_BOUNDARY_BREACH", async () => {
@@ -309,6 +441,66 @@ describe("ClaudeResumeCheckpointTransport", () => {
     }, [])).rejects.toMatchObject({
       code: "CLAUDE_CHECKPOINT_PROCESS_FAILED",
       message: "Claude Code could not load its configuration. Open Claude Code to verify the signed-in profile, then retry in VDT Studio."
+    });
+  });
+
+  it.each([
+    [1, "OAuth session has expired"], [1, "OAuth token expired"], [0, "OAuth token has expired"]
+  ] as const)("recognizes an expired OAuth result without exposing either process stream (exit %i, %s)", async (exitCode, diagnostic) => {
+    const runner = new FakeRunner(request => ({
+      exitCode, signal: null, stderr: "/private/test/hidden-stderr",
+      stdout: [
+        { type: "system", subtype: "init", session_id: "session-1", cwd: request.cwd },
+        { type: "result", subtype: "success", session_id: "session-1", is_error: true,
+          result: diagnostic + ". /private/test/hidden-stdout" }
+      ].map(event => JSON.stringify(event)).join("\r\n") + "\r\n"
+    }));
+    const transport = new ClaudeResumeCheckpointTransport({
+      executable: "/opt/claude/claude", validatedCliVersion: "2.1.323", runner
+    });
+    await expect(transport.executeSegment({
+      mode: "open", environment: await environment(), model: "auto", prompt: "{}", signal: new AbortController().signal
+    }, [])).rejects.toMatchObject({
+      code: "CLAUDE_CHECKPOINT_AUTH_EXPIRED",
+      message: "Your Claude Code sign-in has expired. Sign in to Claude Code again, then retry in VDT Studio."
+    });
+    expect(runner.requests).toHaveLength(1);
+  });
+
+  it.each([
+    "OAuth token expired",
+    JSON.stringify({ type: "assistant", is_error: true, result: "OAuth token expired" }),
+    JSON.stringify({ type: "result", is_error: false, result: "OAuth token expired" }),
+    JSON.stringify({ type: "result", is_error: true, result: "Quota exceeded" })
+  ])("does not promote arbitrary text to an auth error or echo stderr for %s", async stdout => {
+    const runner = new FakeRunner(() => ({
+      exitCode: 1, signal: null, stdout, stderr: "/private/test/hidden-stderr"
+    }));
+    const transport = new ClaudeResumeCheckpointTransport({
+      executable: "/opt/claude/claude", validatedCliVersion: "2.1.323", runner
+    });
+    await expect(transport.executeSegment({
+      mode: "open", environment: await environment(), model: "auto", prompt: "{}", signal: new AbortController().signal
+    }, [])).rejects.toMatchObject({
+      code: "CLAUDE_CHECKPOINT_PROCESS_FAILED", message: "Claude checkpoint process failed before a valid terminal result."
+    });
+  });
+
+  it.each(["stdout", "stderr"])("preserves credential disclosure checks in %s before login diagnostics", async stream => {
+    const credential = "fake-private-auth-fixture";
+    const runner = new FakeRunner(() => ({
+      exitCode: 1, signal: null, stderr: stream === "stderr" ? credential : "",
+      stdout: JSON.stringify({ type: "result", is_error: true, result: "OAuth session has expired",
+        privateDetail: stream === "stdout" ? credential : "" })
+    }));
+    const transport = new ClaudeResumeCheckpointTransport({
+      executable: "/opt/claude/claude", validatedCliVersion: "2.1.323", runner
+    });
+    await expect(transport.executeSegment({
+      mode: "open", model: "auto", prompt: "{}", signal: new AbortController().signal,
+      environment: { ...(await environment()), credentialEnvironment: [{ name: "ANTHROPIC_API_KEY", value: credential }] }
+    }, [])).rejects.toMatchObject({
+      code: "SECURITY_BOUNDARY_BREACH", message: "Claude checkpoint output exposed a server-owned credential."
     });
   });
 

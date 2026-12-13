@@ -1,15 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { kpiCanonicalJson } from "@vdt-studio/vdt-core";
 import { createIncomingGraphFixture } from "../../../../packages/vdt-core/src/suggestions/incoming-contract.fixtures";
-import type { VdtAgentRunSnapshot } from "@/lib/agent-client";
+import { AgentStartUnconfirmed, type VdtAgentRunSnapshot } from "@/lib/agent-client";
 import { smartKpiBlockedReason } from "@/lib/smart-kpi-transaction";
 
-const { cancel, getRun, subscribe, disconnect } = vi.hoisted(() => ({
-  cancel: vi.fn(), getRun: vi.fn(), subscribe: vi.fn(), disconnect: vi.fn()
+const { cancel, getRun, subscribe, disconnect, getExecutionBindings, startRun, recoverStart } = vi.hoisted(() => ({
+  cancel: vi.fn(), getRun: vi.fn(), subscribe: vi.fn(), disconnect: vi.fn(), getExecutionBindings: vi.fn(), startRun: vi.fn(), recoverStart: vi.fn()
 }));
 vi.mock("@/lib/agent-client", async original => ({
   ...await original<typeof import("@/lib/agent-client")>(),
-  createAgentClient: () => ({ cancel, getRun, subscribe })
+  createAgentClient: () => ({ cancel, getRun, subscribe, getExecutionBindings, startRun, recoverStart })
 }));
 const originalFetch = globalThis.fetch;
 const memory = new Map<string, string>();
@@ -53,9 +53,136 @@ beforeEach(() => {
   store.getState().applyAgentGraphPatch(snapshot("needs_user_input"));
   store.getState().connectAgentEvents("paused_agent");
 });
-afterEach(() => { store.getState().startNewAgentChat(); });
+afterEach(() => {
+  vi.restoreAllMocks();
+  store.getState().startNewAgentChat();
+});
+
+describe("Stop before a run ID is available", () => {
+  const options = { executionBindingId: "synthetic_model_binding" };
+  beforeEach(() => {
+    store.getState().startNewAgentChat();
+    getExecutionBindings.mockReset().mockResolvedValue({ bindings: [] });
+    startRun.mockReset().mockResolvedValue({ runId: "paused_agent", snapshot: snapshot("needs_user_input") });
+    subscribe.mockClear();
+  });
+
+  it("aborts discovery immediately and ignores a late result even after a retry", async () => {
+    let finish!: (value: { bindings: never[] }) => void;
+    getExecutionBindings.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const first = store.getState().startAgentRun("First instruction", options);
+    expect(store.getState().agentStartPending?.phase).toBe("preparing");
+    expect(JSON.parse(memory.get("vdt-studio-state")!).state).not.toHaveProperty("agentStartPending");
+    await expect(store.getState().startAgentRun("Duplicate", options)).resolves.toBe(false);
+    expect(getExecutionBindings).toHaveBeenCalledOnce();
+    store.getState().cancelGenerate();
+    expect(getExecutionBindings.mock.calls[0]![0].signal.aborted).toBe(true);
+    expect(store.getState().isGenerating).toBe(false);
+    expect(store.getState().agentStartPending).toBeUndefined();
+    await expect(store.getState().startAgentRun("Retry", options)).resolves.toBe(true);
+    finish({ bindings: [] });
+    await expect(first).resolves.toBe(false);
+    expect(startRun).toHaveBeenCalledOnce();
+    expect(startRun.mock.calls[0]![0].input.prompt).toBe("Retry");
+    expect(cancel).not.toHaveBeenCalled();
+    expect(store.getState().activeAgentRunId).toBe("paused_agent");
+  });
+
+  it("keeps a submitted start until the server returns its ID, then stops exactly that run once", async () => {
+    let finish!: (value: { runId: string; snapshot: VdtAgentRunSnapshot }) => void;
+    startRun.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const before = store.getState().project;
+    const pending = store.getState().startAgentRun("Add a driver", options);
+    await vi.waitFor(() => expect(startRun).toHaveBeenCalledOnce());
+    expect(store.getState().agentStartPending?.phase).toBe("starting");
+    store.getState().cancelGenerate();
+    store.getState().cancelGenerate();
+    expect(store.getState().agentStartPending?.phase).toBe("stopping");
+    await expect(store.getState().startAgentRun("Duplicate", options)).resolves.toBe(false);
+    expect(cancel).not.toHaveBeenCalled();
+    finish({ runId: "paused_agent", snapshot: snapshot("needs_user_input") });
+    await expect(pending).resolves.toBe(false);
+    expect(startRun).toHaveBeenCalledOnce();
+    expect(cancel).toHaveBeenCalledExactlyOnceWith("paused_agent", { awaitTerminal: true });
+    expect(subscribe).not.toHaveBeenCalled();
+    expect(store.getState().agentStartPending).toBeUndefined();
+    expect(store.getState().generateActivity?.status).toBe("cancelled");
+    expect(store.getState().project).toBe(before);
+    expect(store.getState().isGenerating).toBe(false);
+  });
+
+  it("never cancels a different run when the start receipt has mismatched IDs", async () => {
+    startRun.mockImplementationOnce(async () => {
+      store.getState().cancelGenerate();
+      return { runId: "another_run", snapshot: snapshot("needs_user_input") };
+    });
+    await expect(store.getState().startAgentRun("Add a driver", options)).resolves.toBe(false);
+    expect(cancel).not.toHaveBeenCalled();
+    expect(store.getState().agentError).toContain("invalid run ID");
+    expect(store.getState().agentStartPending).toBeUndefined();
+    expect(store.getState().isGenerating).toBe(false);
+  });
+
+  it.each([true, false])("recovers a lost receipt across a second connectivity failure without another start (stop: %s)", async stop => {
+    const ticket = { id: crypto.randomUUID(), hash: "a".repeat(64) };
+    const tab = new Map<string, string>();
+    vi.stubGlobal("sessionStorage", {
+      setItem: (key: string, value: string) => tab.set(key, value),
+      getItem: (key: string) => tab.get(key) ?? null,
+      removeItem: (key: string) => tab.delete(key)
+    });
+    startRun.mockImplementationOnce(async (_request, onDispatch) => {
+      onDispatch(ticket);
+      if (stop) store.getState().cancelGenerate();
+      throw new AgentStartUnconfirmed();
+    });
+    recoverStart.mockReset().mockRejectedValueOnce(new TypeError("Offline"))
+      .mockResolvedValueOnce({ runId: "paused_agent", snapshot: snapshot("needs_user_input") });
+    expect(await store.getState().startAgentRun("Private instruction", options)).toBe(false);
+    expect(JSON.stringify([...tab.values()])).not.toContain("Private instruction");
+    expect(tab.size).toBe(1);
+    expect(await store.getState().startAgentRun("Private instruction", options)).toBe(false);
+    expect(store.getState().isGenerating).toBe(false);
+    await store.getState().resumePersistedAgentRun();
+    expect(recoverStart).toHaveBeenLastCalledWith(expect.objectContaining({ ...ticket, stop }));
+    expect(startRun).toHaveBeenCalledOnce();
+    expect(tab.size).toBe(0);
+    if (stop) {
+      expect(cancel).toHaveBeenCalledExactlyOnceWith("paused_agent", { awaitTerminal: true });
+      expect(store.getState().generateActivity?.status).toBe("cancelled");
+    } else {
+      expect(cancel).not.toHaveBeenCalled();
+      expect(store.getState().activeAgentRunId).toBe("paused_agent");
+    }
+  });
+
+  it("keeps an accepted run when live updates cannot attach, without posting twice", async () => {
+    subscribe.mockImplementationOnce(() => { throw new Error("Events unavailable"); });
+    await expect(store.getState().startAgentRun("Add a driver", options)).resolves.toBe(true);
+    expect(startRun).toHaveBeenCalledOnce();
+    expect(store.getState().activeAgentRunId).toBe("paused_agent");
+    expect(store.getState().agentError).toContain("Reopen this chat");
+    expect(store.getState().agentStartPending).toBeUndefined();
+  });
+});
 
 describe("ordinary Cancel and Smart availability", () => {
+  it("still sends Stop on browser quota failure, retaining the in-memory receipt until terminal confirmation", async () => {
+    vi.spyOn(localStorage, "setItem").mockImplementation(() => { throw new DOMException("Full", "QuotaExceededError"); });
+    getRun.mockRejectedValueOnce(new Error("Lost terminal snapshot."));
+    store.getState().cancelGenerate();
+    await vi.waitFor(() => expect(store.getState().agentError).toContain("Retry Stop before reloading"));
+    expect(cancel).toHaveBeenCalledExactlyOnceWith("paused_agent", { awaitTerminal: true });
+    expect(store.getState().pendingIncomingKpiRestart?.terminalCleanupConfirmed).toBe(true);
+    expect(smartKpiBlockedReason(store.getState())).toMatch(/cleanup|active agent/);
+    expect(store.getState().generateActivity?.canCancel).toBe(true);
+    await store.getState().cancelAgentRun();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(store.getState().pendingIncomingKpiRestart).toBeUndefined();
+    expect(store.getState().generateActivity?.status).toBe("cancelled");
+    expect(store.getState().smartKpiFencedRunIds).toContain("paused_agent");
+  });
+
   it("strips legacy copy progress from hydrated active activity and reselected history", async () => {
     const key = "vdt-studio-state";
     const persisted = JSON.parse(memory.get(key)!);

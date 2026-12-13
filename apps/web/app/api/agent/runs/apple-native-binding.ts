@@ -19,6 +19,7 @@ export function createAppleNativeBinding(capability: AppleModelCapability, catal
   });
   const suffix = createHash("sha256").update(JSON.stringify([
     capability.identity.model, capability.identity.osBuild, capability.identity.profile, capability.identity.modelRevision,
+    capability.identity.variant?.id ?? null, capability.identity.variant?.displayName ?? null,
     capability.locale, capability.contextSize, catalogHash
   ])).digest("hex");
   return {

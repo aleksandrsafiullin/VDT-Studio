@@ -65,9 +65,12 @@ export const AGENT_DECISION_BATCH_CONTRACT_PROMPT_RULE =
 export const AGENT_DECISION_FINISH_ORDER_PROMPT_RULE =
   "After building the tree, validating hierarchy and running vdt.calculate with a finite rootValue, return type finish with summary and nextSuggestedActions. The host verifies and closes this decision run. Do not wait for a separate receipt or invent a finishing tool.";
 
-/** Range and composition together: control calls are enforced as singleton batches. */
+/** Match the control tools enforced by the checkpoint action-batch parser. */
+export const CHECKPOINT_CONTROL_CALL_PROMPT_RULE =
+  "When available, skill.select, run.propose_outcome, user.ask, approval.request, user.request_approval and run.request_finish must each be the only call in their batch. Wait for the result of skill.select before submitting any other call.";
+
 export const CHECKPOINT_ACTION_BATCH_CONTRACT_PROMPT_RULE =
-  `Use action_batch for 1-6 sequential VDT calls via batch.calls or calls. ${TOOL_ARGUMENT_AUTHORITY_RULE} user.ask, approval.request, run.propose_outcome and run.request_finish must each be the only call in their batch.`;
+  `Use action_batch for 1-6 sequential VDT calls via batch.calls or calls. ${TOOL_ARGUMENT_AUTHORITY_RULE} ${CHECKPOINT_CONTROL_CALL_PROMPT_RULE}`;
 
 /** Finishing is a closing move after a calculable tree, not an opening batch. */
 export const AGENT_HIERARCHY_PROMPT_RULE =
@@ -80,7 +83,7 @@ export const AGENT_OUTCOME_PROMPT_RULE =
   "Follow the host-pinned brief.outcome when present. For answer, inspect the current workspace with read-only tools, call run.request_finish, and answer the question. For structural_model, confirm the business relationships needed by the formulas, validate the dependencies, keep unmeasured inputs unknown, and report what needs measuring from the finish receipt. For calculated_baseline, resolve missing inputs and verify a finite baseline. Never change the requested outcome or claim a calculated result from a structural receipt.";
 
 export const CHECKPOINT_FINISH_ORDER_PROMPT_RULE =
-  `Use the completion criteria for brief.outcome. For an implicit full build or a calculated_baseline, finish after the tree is built and vdt.calculate has produced a finite rootValue. Call run.request_finish when the requested work is complete, never as an opening move. Use final only after a successful run.request_finish receipt, citing that exact finishReceiptId. ${AGENT_HIERARCHY_PROMPT_RULE} ${AGENT_CONTEXT_GROUP_PROMPT_RULE} ${AGENT_FILE_SCOPE_PROMPT_RULE}`;
+  `Use the completion criteria for brief.outcome. For an implicit full build or a calculated_baseline, finish after the tree is built and vdt.calculate has produced a finite rootValue. Call run.request_finish when the requested work is complete, never as an opening move. Use final only after a successful run.request_finish receipt, citing that exact finishReceiptId in the protocol field only. Keep internal IDs out of all user-facing text. Check dimensions before finish. Preserve the requested root unit. When a count multiplies a per-entity measurement, encode the entity denominator in its unit. For a total over one reporting period, express elapsed duration in time units. Use a per-period denominator only for a rate. Keep shared measurements in one input. ${AGENT_HIERARCHY_PROMPT_RULE} ${AGENT_CONTEXT_GROUP_PROMPT_RULE} ${AGENT_FILE_SCOPE_PROMPT_RULE}`;
 
 /** Legal checkpoint-turn action.type values. Alias names such as tool_call are
  * parser-tolerated but must not be emitted. */

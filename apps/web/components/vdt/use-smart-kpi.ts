@@ -34,7 +34,7 @@ export function smartKpiAgentIsActive(state: { isGenerating: boolean; agentRun?:
 }
 
 /** Exactly one scheduler for the active canvas owner; no provider work in cards. */
-export function useSmartKpi(chatStartersPending: boolean) {
+export function useSmartKpi() {
   const project = useVdtStudioStore(state => state.project);
   const targets = useMemo(() => smartKpiTargetIds({ graph: project.graph }), [project.graph]);
   const workspace = useVdtStudioStore(state => state.workspace);
@@ -60,7 +60,7 @@ export function useSmartKpi(chatStartersPending: boolean) {
   const rootName = project.graph.nodes.find(node => node.id === project.rootNodeId)?.name ?? project.name;
   useEffect(() => {
     const projectId = workspace.activeProjectId, vdtId = workspace.activeVdtId;
-    if (!projectId || !vdtId || chatStartersPending) return;
+    if (!projectId || !vdtId) return;
     let request: AbortController | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const previous = useVdtStudioStore.getState().smartKpiSkill;
@@ -99,7 +99,7 @@ export function useSmartKpi(chatStartersPending: boolean) {
       window.removeEventListener("vdt:skills-changed", refreshSkill);
       window.removeEventListener("focus", refresh);
     };
-  }, [workspace.activeProjectId, workspace.activeVdtId, rootName, skillRevision, chatStartersPending]);
+  }, [workspace.activeProjectId, workspace.activeVdtId, rootName, skillRevision]);
   const scopeKey = useMemo(() => kpiCanonicalJson(scope), [scope]);
   const ownerKey = kpiCanonicalJson([scope.workspaceId, scope.vdtId, project.id]);
   const [admission, setAdmission] = useState<Admission>({ status: "preparing" });
@@ -136,6 +136,7 @@ export function useSmartKpi(chatStartersPending: boolean) {
   const cancelClose = useCallback(() => { if (closed.current) clearTimeout(closed.current); closed.current = undefined; }, []);
   const close = useCallback((restoreFocus = false) => {
     cancelClose();
+    requestedPreparation.current = undefined;
     const current = activeRef.current;
     if (!current) return;
     if (current.handoff !== applyingHandoff.current) current.handoff?.cancel();
@@ -190,10 +191,12 @@ export function useSmartKpi(chatStartersPending: boolean) {
   // Settings metadata admission is separate from model preparation and hover.
   const smartProvider = resolveExecutionSettings(resolveSmartKpiSettings(executionSettings)).providerId;
   const credentialStatus = usesApple || smartProvider === "local_runner" ? "local" : apiKeyStorageStatus;
+  // A click pending metadata checks cannot authorise a different provider.
+  useEffect(() => { requestedPreparation.current = undefined; }, [executionSettings, runnerPairingToken, usesApple, applePreview]);
   useEffect(() => {
     const controller = new AbortController();
     setAdmission({ status: "preparing" });
-    if (chatStartersPending || credentialStatus === "saving" || credentialStatus === "loading") return;
+    if (credentialStatus === "saving" || credentialStatus === "loading") return;
     if (usesApple && !applePreview) {
       if (appleLaunch?.status !== "checking") setAdmission({ status: "unavailable", reason: appleRecoveryMessage(appleLaunch) });
       return;
@@ -207,7 +210,7 @@ export function useSmartKpi(chatStartersPending: boolean) {
           : error?.code === "CREDENTIAL_IDENTITY_UNVERIFIED" ? "This host cannot verify the CLI credential source. Recheck the CLI sign-in or choose another connection."
           : SMART_KPI_FAILURE_REASONS[error?.code] ?? "Choose a supported execution backend and model in Execution mode to prepare this KPI." }); }); }, 150);
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [executionSettings, runnerPairingToken, metadataRetry, credentialStatus, chatStartersPending, usesApple, applePreview, appleLaunch]);
+  }, [executionSettings, runnerPairingToken, metadataRetry, credentialStatus, usesApple, applePreview, appleLaunch]);
 
   useEffect(() => {
     const instance = new SmartKpiScheduler({
@@ -240,10 +243,6 @@ export function useSmartKpi(chatStartersPending: boolean) {
       cancelClose(); previousProject.current = undefined; contexts.current.clear();
     };
   }, [scope.workspaceId, cancelClose]);
-
-  useEffect(() => {
-    scheduler.current?.setChatStartersPending(chatStartersPending);
-  }, [chatStartersPending, scope.workspaceId]);
 
   const executionKey = admission.selection ? kpiCanonicalJson(admission.selection.execution) : "";
   useEffect(() => { requestedPreparation.current = undefined; setFeedback(undefined); close(); }, [scope.workspaceId, scope.vdtId, project.id, close]);
@@ -317,7 +316,7 @@ export function useSmartKpi(chatStartersPending: boolean) {
     return () => { document.removeEventListener("pointerdown", outside, true); document.removeEventListener("keydown", escape, true); };
   }, [active, close]);
 
-  const activate = useCallback((targetNodeId: string, rail: HTMLElement, trigger: HTMLButtonElement, source: "pointer" | "focus" | "touch" | "manual" = "pointer", returnFocus?: HTMLButtonElement, handoff?: EditorHandoffAttempt) => {
+  const activate = useCallback((targetNodeId: string, rail: HTMLElement, trigger: HTMLButtonElement, source: "pointer" | "focus" | "click" | "manual" = "pointer", returnFocus?: HTMLButtonElement, handoff?: EditorHandoffAttempt) => {
     if (source !== "manual" && !smartKpiTargetIds(useVdtStudioStore.getState().project).has(targetNodeId)) return;
     if (source === "focus" && restoringFocus.current || source === "pointer" && dismissedHover.current?.targetNodeId === targetNodeId) return;
     // Moving the camera can carry another rail under the pointer. An open
@@ -326,12 +325,16 @@ export function useSmartKpi(chatStartersPending: boolean) {
     dismissedHover.current = undefined;
     if (focusFrame.current !== undefined) { cancelAnimationFrame(focusFrame.current); focusFrame.current = undefined; }
     cancelClose(); if (source === "pointer") railInside.current = true;
+    // The bulb stops propagation to the canvas. Keep the inspector and the
+    // chat on the clicked KPI even when hover has already opened its preview.
+    if (source === "click" && !returnFocus) useVdtStudioStore.getState().selectNode(targetNodeId);
     const old = activeRef.current;
-    if (old?.targetNodeId === targetNodeId && old.rail === rail && source !== "manual" && (!returnFocus || old.mode === "smart")) {
+    if (old?.targetNodeId === targetNodeId && old.rail === rail && source !== "manual" && (source !== "click" || old.mode === "smart")) {
       if (source !== "pointer" && (!old.reveal || returnFocus)) { if (handoff) old.handoff?.cancel(); const next = { ...old, reveal: true, ...(returnFocus ? { returnFocus } : {}), ...(handoff ? { handoff } : {}) }; activeRef.current = next; setActive(next); }
       return;
     }
     if (old) {
+      requestedPreparation.current = undefined;
       scheduler.current?.releaseDisplay(old.targetNodeId);
       if (old.handoff !== applyingHandoff.current) old.handoff?.cancel();
     }
@@ -345,7 +348,7 @@ export function useSmartKpi(chatStartersPending: boolean) {
   }, [cancelClose]);
   const activateManual = useCallback((targetNodeId: string, rail: HTMLElement, trigger: HTMLButtonElement) => activate(targetNodeId, rail, trigger, "manual"), [activate]);
   const openReview = useCallback((targetNodeId: string, rail: HTMLElement, trigger: HTMLButtonElement, returnFocus: HTMLButtonElement, handoff?: EditorHandoffAttempt) => {
-    activate(targetNodeId, rail, trigger, "touch", returnFocus, handoff);
+    activate(targetNodeId, rail, trigger, "click", returnFocus, handoff);
   }, [activate]);
   const leaveRail = useCallback(() => { railInside.current = false; scheduleClose(); }, [scheduleClose]);
   const enterPanel = useCallback(() => { panelInside.current = true; cancelClose(); }, [cancelClose]);
@@ -358,6 +361,7 @@ export function useSmartKpi(chatStartersPending: boolean) {
   const refresh = useCallback(() => {
     const current = activeRef.current;
     if (!current || !scheduler.current) return;
+    if (current.mode === "smart") useVdtStudioStore.getState().selectNode(current.targetNodeId);
     requestedPreparation.current = { targetNodeId: current.targetNodeId, ownerKey: ownerRef.current };
     setFeedback(undefined);
     refreshSkill();

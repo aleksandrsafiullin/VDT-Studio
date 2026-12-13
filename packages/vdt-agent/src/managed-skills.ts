@@ -197,16 +197,36 @@ export async function pinAvailableSkill(id: string, source: SkillPin["source"], 
   return { ...card, path: skill.path, raw: skill.raw, source, reason };
 }
 
+/** Search terms are intentionally broad for agent discovery. A preliminary
+ * Context pin is also used by Suggested KPI, so require a declared domain
+ * match when scoped, or an exact declared KPI when no scope is known. */
+function canPreselectSkill(skill: VdtSkill, rootKpi: string, context: string | undefined): boolean {
+  if (skill.id === UNIVERSAL_SKILL_ID) return true;
+  if (context?.trim()) {
+    const domain = normalizeSkillQuery(skill.domain);
+    return Boolean(domain) && context.split(/[,;/|]/u).some(part => normalizeSkillQuery(part) === domain);
+  }
+  const root = normalizeSkillQuery(rootKpi);
+  return Boolean(root) && skill.frontmatter.kpiPatterns.some(pattern => normalizeSkillQuery(pattern) === root);
+}
+
 export async function resolveVdtSkill(input: { projectId?: string; vdtId?: string; rootKpi: string; context?: string }, repository = new LocalSkillRepository()): Promise<{ pin: SkillPin; selection?: StoredSkillSelection }> {
   const selection = input.projectId && input.vdtId ? repository.getSelection(input.projectId, input.vdtId) : null;
   if (selection && (selection.source !== "auto" || selection.rootKpi === input.rootKpi)) {
     const pin = await pinAvailableSkill(selection.skillId, selection.source, selection.reason, selection.version, repository);
     if (pin.contentHash !== selection.contentHash) throw new SkillLibraryError("SKILL_VERSION_CHANGED", "The selected skill content changed. Choose a skill again in Context.");
-    return { pin, selection };
+    // Check earlier automatic pins against their immutable bytes. Never
+    // reinterpret the user's or agent's explicit choice after a scope edit.
+    if (selection.source !== "auto" || pin.id === UNIVERSAL_SKILL_ID
+      || canPreselectSkill(parseSkillMarkdown(pin.path, pin.raw), input.rootKpi, input.context)) return { pin, selection };
   }
-  const candidate = rankSkillCandidates(input.rootKpi, await loadAvailableSkillLibrary(repository))[0];
-  if (!candidate) throw new SkillLibraryError("SKILL_NOT_FOUND", "Universal skill is unavailable.");
-  const pin = await pinAvailableSkill(candidate.skill.id, "auto", candidate.reason, undefined, repository);
+  const library = await loadAvailableSkillLibrary(repository);
+  const candidate = rankSkillCandidates(input.rootKpi, library)
+    .find(({ skill }) => canPreselectSkill(skill, input.rootKpi, input.context));
+  const skill = candidate?.skill ?? library.byId.get(UNIVERSAL_SKILL_ID);
+  if (!skill) throw new SkillLibraryError("SKILL_NOT_FOUND", "Universal skill is unavailable.");
+  const reason = candidate?.reason ?? "Universal skill: the project scope did not confirm a specific method.";
+  const pin = await pinAvailableSkill(skill.id, "auto", reason, undefined, repository);
   if (!input.projectId || !input.vdtId) return { pin };
   try {
     const next = repository.select(input.projectId, input.vdtId, { skillId: pin.id, version: pin.version, contentHash: pin.contentHash, source: "auto", reason: pin.reason, rootKpi: input.rootKpi }, selection?.revision ?? 0);

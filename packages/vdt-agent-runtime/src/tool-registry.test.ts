@@ -1,6 +1,6 @@
 import { applyPendingMutationProposal } from "./mutation-pipeline";
 import type { MutationProposal, VdtAgentRunState } from "./types";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { VdtBuilderSession } from "@vdt-studio/vdt-core";
 import { AgentRunStore } from "./run-store";
@@ -10,6 +10,15 @@ import { createDefaultToolRegistry } from "./tools";
 import { excavationDowntimeCoverage, excludedExcavationSkillIds } from "./construction-source-facts";
 
 describe("ToolRegistry", () => {
+  it("looks up one tool without rebuilding the catalog at each Gateway check", () => {
+    const registry = createDefaultToolRegistry();
+    const expected = registry.listSpecs().find(tool => tool.name === "skill.read");
+    const list = vi.spyOn(registry, "list");
+    expect(registry.getSpec("skill.read")).toEqual(expected);
+    expect(registry.getSpec("absent")).toBeUndefined();
+    expect(list).not.toHaveBeenCalled();
+  });
+
   it("publishes the same argument bounds and required fields that built-in tools enforce", () => {
     const registry = createDefaultToolRegistry();
     const read = registry.getSpec("skill.read")!.inputJsonSchema as { properties: Record<string, unknown>; required: string[] };
@@ -591,7 +600,10 @@ describe("ToolRegistry", () => {
     expect(builder.getRevision()).toBe(revision);
     expect(builder.getProject()).toEqual(before);
     expect(await registry.run("vdt.add_driver", sales, context)).toMatchObject({ ok: true });
+    expect(builder.getProject()).toEqual(before);
+    expect(applyPendingMutationProposal(context).applied).toBe(true);
     expect(await registry.run("vdt.add_driver", fee, context)).toMatchObject({ ok: true });
+    expect(applyPendingMutationProposal(context).applied).toBe(true);
     expect(await registry.run("vdt.set_formula", { nodeId: "subtotal", formula: "sales + fee" }, context)).toMatchObject({ ok: true });
     expect(await registry.run("vdt.set_formula", { nodeId: root, formula: "subtotal - rebate" }, context)).toMatchObject({ ok: true });
     const finished = builder.getProject();
@@ -715,6 +727,8 @@ describe("ToolRegistry", () => {
     }
     expect(orphanBuilder.getRevision()).toBe(0);
     expect(await repairing.registry.run("vdt.add_edge", link, repairing.context)).toMatchObject({ ok: true });
+    expect(orphanBuilder.getRevision()).toBe(0);
+    expect(applyPendingMutationProposal(repairing.context).applied).toBe(true);
     expect(orphanBuilder.getProject().graph.edges.filter(({ targetNodeId }) => targetNodeId === "sales"))
       .toEqual([expect.objectContaining(link)]);
     expect(await repairing.registry.run("vdt.set_formula", { nodeId: "gross", formula: "2 * sales" }, repairing.context)).toMatchObject({ ok: true });

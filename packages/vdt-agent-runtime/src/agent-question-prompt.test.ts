@@ -13,6 +13,7 @@ import {
   AGENT_RESEARCH_PROVIDER_FAILED_PROMPT_RULE,
   AGENT_RESEARCH_UNCONFIGURED_PROMPT_RULE,
   CHECKPOINT_ACTION_BATCH_CONTRACT_PROMPT_RULE,
+  CHECKPOINT_CONTROL_CALL_PROMPT_RULE,
   CHECKPOINT_ACTION_TYPE_PROMPT_RULE,
   CHECKPOINT_FINISH_ORDER_PROMPT_RULE,
   NATIVE_WEB_SEARCH_EVENT_CODE
@@ -66,7 +67,10 @@ describe("agent prompt writeback and finish rules", () => {
     expect(CHECKPOINT_ACTION_TYPE_PROMPT_RULE).toContain(CHECKPOINT_ACTION_BATCH_CONTRACT_PROMPT_RULE);
     expect(CHECKPOINT_ACTION_TYPE_PROMPT_RULE).toContain(CHECKPOINT_FINISH_ORDER_PROMPT_RULE);
     expect(CHECKPOINT_ACTION_BATCH_CONTRACT_PROMPT_RULE).toContain("1-6 sequential VDT calls");
-    expect(CHECKPOINT_ACTION_BATCH_CONTRACT_PROMPT_RULE).toContain("must each be the only call in their batch");
+    expect(CHECKPOINT_ACTION_BATCH_CONTRACT_PROMPT_RULE).toContain(CHECKPOINT_CONTROL_CALL_PROMPT_RULE);
+    expect(CHECKPOINT_CONTROL_CALL_PROMPT_RULE).toContain(
+      "skill.select, run.propose_outcome, user.ask, approval.request, user.request_approval and run.request_finish must each be the only call in their batch"
+    );
     expect(CHECKPOINT_FINISH_ORDER_PROMPT_RULE).toContain("never as an opening move");
     expect(CHECKPOINT_FINISH_ORDER_PROMPT_RULE).not.toMatch(/request_finish first/i);
   });

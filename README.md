@@ -2,8 +2,32 @@
 
 VDT Studio is a local-first workspace for building and calculating Value Driver
 Trees: connect business KPIs, edit formulas, compare scenarios and review the
-assumptions behind a result. Start with manual modeling; AI assistance is optional
-and uses the provider you configure.
+assumptions behind a result. Start in chat with the provider you configure.
+You can also edit individual factors directly or work without a provider.
+
+For an existing tree, try “Set Nominal Rate to 240 and Planned Downtime to 30.
+Recalculate.” With automatic application enabled, Ollama and direct OpenAI
+can propose up to three explicit baseline values in one model call. VDT
+checks each value and commits the group in one revision. Speed depends on
+the model, its readiness and the machine.
+
+On a trusted development host, selecting a connected Codex or Claude Code
+chat model starts the CLI in the background. Simple edits can use the same
+one-proposal workflow. Each run has separate conversation state. These
+[experimental CLI bindings](docs/LOCAL_RUNNER.md#preparing-a-chat-cli)
+remain unavailable in production packages.
+[Scope and measurements](docs/implementation/AI_FIRST_REMEDIATION_2026-12-13.md)
+
+For new trees and open-ended changes, supported connections check the
+draft in a separate conversation with the selected model. This can use an
+additional request against your plan or API quota. The chat shows progress
+and the saved result. Undo is available for the last saved command in the
+current editor session until a subsequent change. See the
+[implementation and acceptance report](docs/implementation/AI_FIRST_DELIVERY_2026-12-13.md).
+
+In a desktop build, open **Help → This installation** to check GitHub for
+updates. The app checks only when asked. Copy the release link to download
+the appropriate installer.
 
 ## Get the app
 
@@ -277,12 +301,13 @@ VDT Studio is an AI-first, local-first workspace for building editable Value Dri
 The inspector contains **Properties** and **Warnings**. Use **Outgoing links** to add, change or remove a link in the current draft. AI requests use the chat or the node-card incoming-KPI action. Chat can open **More exports** for the current VDT. You choose the file format. Portable JSON import retains models and versions with external source bindings detached. Full project archives with attachments remain planned.
 
 The **VDT Agent** chat uses a compact **Context** disclosure for the brief, dark
-user bubbles and formatted assistant responses with Copy. The welcome panel
-appears with the generated starter prompts. Smart KPI preparation waits until
-the starter request settles. Clicking a prompt fills a draft for review. The rounded composer groups **+ → Attach a file / Edit model
+user bubbles and formatted assistant responses with Copy. Three local drafts reflect the current selection, formula, unit and connected sources.
+Click a starter to fill an empty draft. Opening a tree or hovering a KPI does
+not send the tree for generation. For a new model suggestion, select **Prepare**.
+The rounded composer groups **+ → Attach a file / Edit model
 context**, search, local voice input and a model picker. Enter sends;
-Shift + Enter adds a line. While a request runs with an empty draft, Stop is
-available. Status and the collapsed **Work log** use recorded runtime activity.
+Shift + Enter adds a line. Stop is available during connection checks and startup.
+Status and the collapsed **Work log** use recorded runtime activity.
 The context editor shows the root KPI and compact unit field in one row, without a Period field. Web search
 uses a globe icon with **Off / Auto / On**, with explanations in its menu and separate
 provider-availability feedback. The model button shows a colored readiness dot
@@ -498,7 +523,7 @@ Choose **From file** for the selected KPI, or use the VDT Agent composer papercl
 
 The schema registry contains 20 task contracts. Nineteen are exposed product tasks; `agent_plan` remains an internal compatibility contract and is not the primary build path.
 
-`suggest_chat_starters` asks the selected chat model for three brief, complete prompts about the open tree. The composer remains usable during the request and each prompt opens as an editable draft.
+The editor creates chat starters locally. The one-shot `suggest_chat_starters` contract remains available for explicit callers. See the [AI-first remediation plan](docs/implementation/AI_FIRST_REMEDIATION_2026-12-13.md) for the limits of workspace verification.
 
 | Category | Exposed tasks |
 |---|---|

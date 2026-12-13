@@ -32,6 +32,7 @@ import type {
   AgentConversationProjection,
   AgentEventRecord,
   AgentRunRecord,
+  AgentRunProgress,
   CreateVdtWithInitialSnapshotInputV1,
   CreateVdtWithInitialSnapshotResultV1,
   ConversationRecord,
@@ -910,7 +911,12 @@ export class SqliteVdtDatabase implements VdtDatabase {
 
   private writeAgentRunUpdate(runId: string, patch: Partial<Omit<AgentRunRecord, "id" | "projectId" | "createdAt">>): AgentRunRecord {
     assertSafeId(runId, "agentRunId");
-    const current = this.getAgentRun(runId);
+    // A checkpoint carrying both replacement snapshots needs the original
+    // request and identity checks, but neither of the large old snapshots.
+    // Partial updates still merge against the complete persisted record.
+    const current = patch.publicSnapshot != null && patch.internalState != null
+      ? this.readAgentRun(runId, false)
+      : this.getAgentRun(runId);
     if (!current) throw new Error(`Agent run not found: ${runId}`);
     if ((current.conversationId && "conversationId" in patch && patch.conversationId !== current.conversationId)
       || (current.vdtId && "vdtId" in patch && patch.vdtId !== current.vdtId)) {
@@ -949,9 +955,38 @@ export class SqliteVdtDatabase implements VdtDatabase {
     return next;
   }
 
-  getAgentRun(runId: string): AgentRunRecord | null {
+  getAgentRunConversationScope(runId: string): Pick<AgentRunRecord, "projectId" | "vdtId" | "conversationId" | "createdAt"> | null {
     assertSafeId(runId, "agentRunId");
-    const row = this.db.prepare("SELECT * FROM agent_runs WHERE id = ?").get(runId) as Row | undefined;
+    const row = this.db.prepare(`
+      SELECT project_id, vdt_id, conversation_id, created_at FROM agent_runs WHERE id = ?
+    `).get(runId) as Row | undefined;
+    return row ? defined({
+      projectId: string(row.project_id), vdtId: nullableString(row.vdt_id),
+      conversationId: nullableString(row.conversation_id), createdAt: toIso(row.created_at)
+    }) : null;
+  }
+
+  getAgentRunProgress(runId: string): AgentRunProgress | null {
+    assertSafeId(runId, "agentRunId");
+    const row = this.db.prepare(`
+      SELECT project_id, vdt_id, conversation_id, status, internal_state_json FROM agent_runs WHERE id = ?
+    `).get(runId) as Row | undefined;
+    return row ? defined({
+      projectId: string(row.project_id), vdtId: nullableString(row.vdt_id), conversationId: nullableString(row.conversation_id),
+      status: string(row.status), internalState: decodeJson<Record<string, unknown>>(row.internal_state_json)
+    }) : null;
+  }
+
+  getAgentRun(runId: string): AgentRunRecord | null {
+    return this.readAgentRun(runId, true);
+  }
+
+  private readAgentRun(runId: string, includeSnapshots: boolean): AgentRunRecord | null {
+    assertSafeId(runId, "agentRunId");
+    const row = this.db.prepare(includeSnapshots ? "SELECT * FROM agent_runs WHERE id = ?" : `
+      SELECT id, project_id, vdt_id, conversation_id, status, phase, request_json, created_at, updated_at, completed_at
+      FROM agent_runs WHERE id = ?
+    `).get(runId) as Row | undefined;
     return row ? agentRunFromRow(row) : null;
   }
 
@@ -1001,6 +1036,12 @@ export class SqliteVdtDatabase implements VdtDatabase {
       toMillis(record.createdAt)
     );
     return record;
+  }
+
+  hasAgentEvent(runId: string, seq: number): boolean {
+    assertSafeId(runId, "agentRunId");
+    // Use the UNIQUE(run_id, seq) index. A newer event may arrive before a missing one.
+    return this.db.prepare("SELECT 1 FROM agent_events WHERE run_id = ? AND seq = ?").get(runId, seq) !== undefined;
   }
 
   listAgentEvents(runId: string): AgentEventRecord[] {

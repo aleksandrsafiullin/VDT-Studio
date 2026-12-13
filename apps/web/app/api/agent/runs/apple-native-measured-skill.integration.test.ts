@@ -53,8 +53,7 @@ it("carries only the confirmed authored method into full measured construction a
             else request.signal?.addEventListener("abort", abort, { once: true });
           });
         }
-        proposal = { sessionState: "Create the requested draft.", tool: "vdt.create_draft",
-          argumentsJson: JSON.stringify({ projectTitle: `${rootKpi} Driver Model`, rootKpi }) };
+        proposal = action("vdt.create_draft", { draft: { projectTitle: `${rootKpi} Driver Model`, rootKpi, unit: "items" } });
       } else if (!turn.observation.skillResolution.catalogComplete) {
         proposal = action("skill.list");
       } else if (!readIds.includes(selectedId)) {
@@ -115,8 +114,8 @@ it("carries only the confirmed authored method into full measured construction a
       id: selectedId, version: read?.version, contentHash: read?.contentHash, readReceiptId: read?.readReceiptId
     });
     for (const request of fullTurns) {
-      expect(request.schema.fields.map(({ name }) => name)).toEqual(["sessionState", "tool", "argumentsJson"]);
-      expect(request.maxOutputTokens).toBe(900);
+      expect(request.schema.fields.map(({ name }) => name)).toEqual(["sessionState", "action"]);
+      expect(request.maxOutputTokens).toBe(400);
       expect(request.prompt).not.toContain(alternateProse);
       const turn = JSON.parse(request.prompt);
       expect(turn.originalBrief).toMatchObject({ prompt, rootKpi });
@@ -126,7 +125,7 @@ it("carries only the confirmed authored method into full measured construction a
         executableTopology: false
       });
       expect(turn.observation).not.toHaveProperty("readSkillMethods");
-      expect(turn.observation).not.toHaveProperty("missingPlannedInputIds");
+      expect(turn.observation.missingPlannedInputIds).toEqual([]);
     }
     expect(JSON.parse(fullTurns[1]!.prompt).checkpoint.results).toContainEqual(expect.objectContaining({
       toolName: "vdt.create_draft", status: "succeeded"

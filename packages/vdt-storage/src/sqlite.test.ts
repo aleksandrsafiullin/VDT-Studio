@@ -22,6 +22,41 @@ afterEach(() => {
 });
 
 describe("shared conversation transactions", () => {
+  it("reads conversation identity without snapshots and preserves binding checks on checkpoint replacement", () => {
+    const { database, scope } = openSharedConversation();
+    try {
+      const request = { providerId: "model_agent", executionBindingId: "session_a", conversationId: scope.conversationId };
+      const run = database.createAgentRun({
+        ...scope, id: "full_update", request, phase: "reading_request", status: "queued",
+        publicSnapshot: { revision: 1 }, internalState: { revision: 1, replay: "old" }
+      });
+      expect(database.getAgentRunConversationScope(run.id)).toEqual({ ...scope, createdAt: run.createdAt });
+      expect(database.getAgentRunProgress(run.id)).toEqual({ ...scope, status: run.status, internalState: run.internalState });
+      expect(database.getAgentRunProgress("not_a_run")).toBeNull();
+      expect(() => database.getAgentRunProgress("../invalid")).toThrow();
+      expect(database.getAgentRunConversationScope("not_a_run")).toBeNull();
+      expect(() => database.getAgentRunConversationScope("../invalid")).toThrow();
+      const snapshots = { publicSnapshot: { revision: 2 }, internalState: { revision: 2, apiKey: "hidden" } };
+      for (const key of ["executionBindingId", "providerId", "conversationId"]) {
+        expect(() => database.updateAgentRun(run.id, { ...snapshots, request: { ...request, [key]: "other" } }))
+          .toThrowError(expect.objectContaining({ code: "RUN_BINDING_CONFLICT" }));
+      }
+      for (const key of ["vdtId", "conversationId"]) {
+        expect(() => database.updateAgentRun(run.id, { ...snapshots, [key]: "other" }))
+          .toThrowError(expect.objectContaining({ code: "VDT_NOT_FOUND" }));
+      }
+      expect(database.getAgentRun(run.id)).toEqual(run);
+      const replaced = database.updateAgentRun(run.id, snapshots);
+      expect(replaced).toMatchObject({ ...scope, request, publicSnapshot: { revision: 2 }, internalState: { revision: 2, apiKey: "[redacted]" } });
+      expect(database.getAgentRun(run.id)).toEqual(replaced);
+      expect(database.getAgentRunProgress(run.id)).toEqual({ ...scope, status: run.status, internalState: replaced.internalState });
+      database.updateAgentRun(run.id, { publicSnapshot: { revision: 3 } });
+      expect(database.getAgentRun(run.id)).toMatchObject({ request, publicSnapshot: { revision: 3 }, internalState: replaced.internalState });
+    } finally {
+      database.close();
+    }
+  });
+
   it("serializes overlapping writers from separate SQLite connections", async () => {
     const { root, dataDir, database, scope, firstRun, secondRun } = openSharedConversation();
     const writer = launchConversationWriter(root, dataDir, firstRun.id, "concurrent", projection("first_a", "first_b"));
@@ -373,7 +408,7 @@ describe("openVdtDatabase", () => {
 
   it("redacts provider secrets from agent runs and message run contexts", () => {
     const root = tempRoot();
-    const db = openVdtDatabase(root, { now: fixedClock("2026-06-29T06:00:00.000Z") });
+    const db = openVdtDatabase(root, { dataDir: path.join(root, ".vdt"), now: fixedClock("2026-06-29T06:00:00.000Z") });
     db.createProject({ id: "project_secret_test", name: "Secret test" });
     db.createConversation({ id: "conversation_1", projectId: "project_secret_test" });
 
@@ -439,7 +474,7 @@ describe("openVdtDatabase", () => {
 
   it("persists agent events and mutation proposal lifecycle records", () => {
     const root = tempRoot();
-    const db = openVdtDatabase(root, { now: fixedClock("2026-06-29T07:00:00.000Z") });
+    const db = openVdtDatabase(root, { dataDir: path.join(root, ".vdt"), now: fixedClock("2026-06-29T07:00:00.000Z") });
     db.createProject({ id: "project_mutations", name: "Mutation project" });
     db.createVdt({ id: "vdt_mutations", projectId: "project_mutations", name: "Mutation VDT", rootKpi: "Production Volume" });
     const revision = db.saveVdtRevision({
@@ -506,7 +541,7 @@ describe("openVdtDatabase", () => {
 
   it("persists deterministic VDT comparison records", () => {
     const root = tempRoot();
-    const db = openVdtDatabase(root, { now: fixedClock("2026-06-29T08:00:00.000Z") });
+    const db = openVdtDatabase(root, { dataDir: path.join(root, ".vdt"), now: fixedClock("2026-06-29T08:00:00.000Z") });
     db.createProject({ id: "project_compare", name: "Compare project" });
     db.createVdt({ id: "vdt_left", projectId: "project_compare", name: "Left VDT", rootKpi: "Production Volume" });
     db.createVdt({ id: "vdt_right", projectId: "project_compare", name: "Right VDT", rootKpi: "Production Volume" });
@@ -557,7 +592,7 @@ describe("openVdtDatabase", () => {
 
   it("[fixed defect F-01] rejects a duplicate revision without modifying the winner bytes", () => {
     const root = tempRoot();
-    const db = openVdtDatabase(root);
+    const db = openVdtDatabase(root, { dataDir: path.join(root, ".vdt") });
     try {
       db.createProject({ id: "project_revision_conflict", name: "Revision conflict" });
       db.createVdt({
@@ -596,7 +631,7 @@ describe("openVdtDatabase", () => {
 
   it("rejects unsafe ids and detects revision file tampering", () => {
     const root = tempRoot();
-    const db = openVdtDatabase(root);
+    const db = openVdtDatabase(root, { dataDir: path.join(root, ".vdt") });
     expect(() => db.createProject({ id: "../escape", name: "Bad" })).toThrow(/safe id/);
     db.createProject({ id: "project_safe", name: "Safe" });
     db.createVdt({ id: "vdt_safe", projectId: "project_safe", name: "Safe VDT", rootKpi: "Production Volume" });

@@ -34,7 +34,7 @@ export interface VdtNodeCardData extends Record<string, unknown> {
   onAddManualIncomingKpi?: ((nodeId: string, rail: HTMLElement, trigger: HTMLButtonElement) => void) | undefined;
   onAddFileIncomingKpis?: ((nodeId: string) => void) | undefined;
   smartOpen?: boolean | undefined;
-  onSmartActivate?: ((nodeId: string, rail: HTMLElement, trigger: HTMLButtonElement, source: "pointer" | "focus" | "touch") => void) | undefined;
+  onSmartActivate?: ((nodeId: string, rail: HTMLElement, trigger: HTMLButtonElement, source: "pointer" | "focus" | "click") => void) | undefined;
   onSmartLeave?: (() => void) | undefined;
   onSmartBlur?: (() => void) | undefined;
 }
@@ -89,7 +89,7 @@ export function VdtNodeCard({ data, selected }: NodeProps) {
   const stopActionEvent = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
   };
-  const activateSmart = (rail: HTMLElement, source: "pointer" | "focus" | "touch") => {
+  const activateSmart = (rail: HTMLElement, source: "pointer" | "focus" | "click") => {
     const trigger = rail.querySelector<HTMLButtonElement>("[data-smart-trigger]");
     if (trigger) nodeData.onSmartActivate?.(node.id, rail, trigger, source);
   };
@@ -151,7 +151,7 @@ export function VdtNodeCard({ data, selected }: NodeProps) {
         <Handle type="source" position={Position.Right} className={styles.handle} />
       </div>
       <div data-testid="node-incoming-actions" className={clsx("nodrag nopan nowheel", styles.actions, nodeData.smartOpen && styles.actionsOpen)}
-        onPointerEnter={event => activateSmart(event.currentTarget, event.pointerType === "touch" ? "touch" : "pointer")}
+        onPointerEnter={event => { if (event.pointerType !== "touch") activateSmart(event.currentTarget, "pointer"); }}
         onPointerLeave={() => nodeData.onSmartLeave?.()} onFocusCapture={event => { if (event.target instanceof Element && event.target.closest("[data-smart-trigger]")) activateSmart(event.currentTarget, "focus"); }} onBlurCapture={() => nodeData.onSmartBlur?.()}
         onPointerDown={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()} onWheel={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
         <div className={clsx("nodrag nopan nowheel", styles.actionToolbar)}>
@@ -195,7 +195,7 @@ export function VdtNodeCard({ data, selected }: NodeProps) {
               aria-label={`Smart KPI suggestions for ${node.name}`} aria-controls={nodeData.smartOpen ? "smart-kpi-panel" : undefined} aria-expanded={!!nodeData.smartOpen}
               data-testid="node-smart-kpi-suggestions" data-smart-trigger="true" data-node-name={node.name}
               disabled={!nodeData.onSmartActivate} onMouseDown={stopActionEvent}
-              onClick={event => { event.stopPropagation(); const rail = event.currentTarget.closest<HTMLElement>('[data-testid="node-incoming-actions"]'); if (rail) activateSmart(rail, "touch"); }}
+              onClick={event => { event.stopPropagation(); const rail = event.currentTarget.closest<HTMLElement>('[data-testid="node-incoming-actions"]'); if (rail) activateSmart(rail, "click"); }}
               onKeyDown={event => {
                 event.stopPropagation();
                 if (event.key === "Tab" && !event.shiftKey && nodeData.smartOpen) {

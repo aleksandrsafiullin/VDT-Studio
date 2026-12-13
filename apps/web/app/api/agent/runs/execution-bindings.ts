@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { ADAPTIVE_BINDING_PREFIX, isAdaptiveReasoningOffer, validAdaptiveReasoningPolicy, type AdaptiveReasoningPolicy, type AdaptiveStartScope } from "./adaptive-reasoning";
 import { APPLE_NATIVE_PROVIDER_ID } from "./apple-native-host";
-import type { AppleModelCapability } from "@vdt-studio/local-runner/apple-foundation-models";
+import { appleContextProfile, isAppleModelIdentity, type AppleModelCapability } from "@vdt-studio/local-runner/apple-foundation-models";
 import { createLocalRuntimeContext } from "@vdt-studio/local-runner/server-runtime";
 import { resolveLocalHttpFetch, type LocalHttpSelection, type ResolveOwnedLocalHttpRoute } from "@vdt-studio/model-bridge";
 import { assertAnalyticalAdmission, hostExecutionAdmission, type ExecutionExpectation, type HostExecutionAdmission } from "./execution-binding-admission";
@@ -43,7 +43,7 @@ export interface DefaultModelAgentBindingOptions {
 export interface AgentExecutionBindingSummary {
   readonly adaptiveReasoning?: AdaptiveReasoningPolicy | undefined;
   readonly admission: HostExecutionAdmission;
-  readonly appleIdentity?: { readonly osBuild: string; readonly locale: string } | undefined;
+  readonly appleIdentity?: import("@/lib/apple-first-launch").AppleBindingIdentity | undefined;
   readonly modelReasoning?: import("@vdt-studio/ai-harness").ModelReasoningValue | undefined;
   readonly bindingId: string;
   readonly executionProfile: AgentCapabilityProfile["executionProfile"];
@@ -67,6 +67,8 @@ interface ModelAgentExecutionBindingDefinitionBase {
  * external profile or to the explicit legacy compatibility route. */
 export interface StructuredModelAgentEngineAdapterDefinition {
     readonly providerId: "openai_compatible" | "anthropic" | "azure_openai" | "gemini" | "mock" | "ollama" | "lm_studio" | "vllm" | typeof APPLE_NATIVE_PROVIDER_ID;
+    /** Server-only grant on a single-use Direct OpenAI binding. Never sent to a model or saved. */
+    readonly openAiResearchUntil?: number;
     readonly adaptiveReasoning?: AdaptiveReasoningPolicy | undefined;
     readonly appleCapability?: AppleModelCapability | undefined;
     readonly providerConfig?: Readonly<Record<string, unknown>> | undefined;
@@ -168,6 +170,9 @@ export class AgentExecutionBindingRegistry {
   private readonly adaptiveOffers = new Map<string, AdaptiveOffer>();
   private readonly definitions = new Map<string, AgentExecutionBindingDefinition>();
   private readonly seenBindingIds = new Set<string>();
+  // Retiring a host-managed model must not silently enable the unverified
+  // transport under the same selection. Never store a proof or a grant here.
+  private readonly retiredLocalSelections = new Set<string>();
   private readonly externalProfilesEnabled: boolean;
   private readonly externalEngineWired: boolean;
   private readonly allowUnverifiedExternalCanary: boolean;
@@ -208,8 +213,30 @@ export class AgentExecutionBindingRegistry {
     return () => {
       if (this.definitions.get(normalized.bindingId) === normalized) {
         this.definitions.delete(normalized.bindingId);
+        if ("localProof" in normalized && normalized.localProof) {
+          this.retiredLocalSelections.add(JSON.stringify([normalized.localProof.providerId, normalized.modelId, normalized.modelReasoning]));
+        }
       }
     };
+  }
+
+  /** Unlike the discovery list, an exact selection must surface a rejected
+   * proof. Only a model without a managed match can use ordinary admission. */
+  resolveVerifiedLocalSelection(
+    backendId: LocalExecutionProof["providerId"],
+    modelId: string,
+    reasoning: ModelAgentExecutionBindingDefinition["modelReasoning"]
+  ): AgentExecutionBindingSummary | undefined {
+    for (const binding of this.definitions.values()) {
+      if ("localProof" in binding && binding.localProof?.providerId === backendId
+        && binding.modelId === modelId && binding.modelReasoning === reasoning) {
+        return toSummary(this.resolve(binding.bindingId));
+      }
+    }
+    if (this.retiredLocalSelections.has(JSON.stringify([backendId, modelId, reasoning]))) {
+      throw new AgentExecutionBindingError("BINDING_DISABLED", "The selected verified local model is no longer available.");
+    }
+    return undefined;
   }
 
   offerAdaptiveStart(definition: StructuredModelAgentExecutionBindingDefinition, scope: AdaptiveStartScope,
@@ -497,9 +524,9 @@ function normalizeDefinition(
     }
     const apple = definition.modelEngineAdapter.appleCapability;
     if (definition.modelEngineAdapter.providerId === APPLE_NATIVE_PROVIDER_ID
-      ? !apple || apple.identity.model !== definition.modelId || apple.identity.modelRevision !== null
-        || apple.identity.profile !== "vdt-native-guided-v1" || !apple.tokenBudgetVerified
-        || apple.contextSize !== 8192 || definition.modelReasoning !== undefined
+      ? !apple || !isAppleModelIdentity(apple.identity) || apple.identity.model !== definition.modelId
+        || apple.tokenBudgetVerified !== true || !appleContextProfile(apple.contextSize)
+        || !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(apple.locale) || definition.modelReasoning !== undefined
         || definition.modelEngineAdapter.providerConfig !== undefined
       : apple !== undefined) {
       throw new AgentExecutionBindingError("BINDING_INVALID", "Apple model bindings require the qualified native capability and no provider overrides.");
@@ -696,7 +723,10 @@ function toSummary(definition: AgentExecutionBindingDefinition): AgentExecutionB
   const apple = adapter?.appleCapability;
   return {
     ...(adapter?.adaptiveReasoning ? { adaptiveReasoning: { ...adapter.adaptiveReasoning } } : {}),
-    ...(apple ? { appleIdentity: { osBuild: apple.identity.osBuild, locale: apple.locale } } : {}),
+    ...(apple ? { appleIdentity: {
+      osBuild: apple.identity.osBuild, locale: apple.locale, contextSize: apple.contextSize,
+      ...(apple.identity.variant ? { variant: { ...apple.identity.variant } } : {})
+    } } : {}),
     bindingId: definition.bindingId,
     admission: hostExecutionAdmission(definition),
     executionProfile: definition.capability.executionProfile,

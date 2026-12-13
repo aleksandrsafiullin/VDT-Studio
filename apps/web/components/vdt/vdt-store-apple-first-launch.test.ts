@@ -186,6 +186,23 @@ describe("Apple analytical first launch policy", () => {
     expect(store.getState().appleNativePreview?.binding).toMatchObject({ bindingId: "apple_identity_one" });
   });
 
+  it("accepts Stop during shared Apple discovery and never submits the cancelled request", async () => {
+    let release!: (response: Response) => void;
+    const offer = new Promise<Response>(resolve => { release = resolve; });
+    const fetcher = vi.fn(async (_url: string, init?: RequestInit) => init?.method === "POST"
+      ? offer : Response.json({ enabled: true, firstLaunchDefaultEnabled: true }));
+    vi.stubGlobal("fetch", fetcher);
+    const start = store.getState().startAgentRun("Build a structure");
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+    expect(store.getState().agentStartPending?.phase).toBe("preparing");
+    store.getState().cancelGenerate();
+    expect(store.getState().agentStartPending).toBeUndefined();
+    release(Response.json({ ok: true, binding: fixtureBinding() }));
+    await expect(start).resolves.toBe(false);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(store.getState().activeAgentRunId).toBeUndefined();
+  });
+
   it("discards a deferred Apple result after a user selects another model", async () => {
     let resolveOffer!: (response: Response) => void;
     const pendingOffer = new Promise<Response>(resolve => { resolveOffer = resolve; });
@@ -275,7 +292,6 @@ describe("Apple analytical first launch policy", () => {
         dispatches.push(JSON.parse(String(init.body)));
         return Response.json({ ok: false, error: "Fixture stops before inference." }, { status: 409 });
       }
-      if (url.startsWith("/api/agent/runs")) return Response.json({ ok: true, defaultBindingId: null, bindings: [] });
       throw new Error(`Unexpected request: ${url}`);
     });
     vi.stubGlobal("fetch", fetcher);
@@ -288,6 +304,7 @@ describe("Apple analytical first launch policy", () => {
     expect(dispatches[0]).not.toHaveProperty("providerId");
     expect(dispatches[0]).not.toHaveProperty("providerConfig");
     expect(fetcher.mock.calls.filter(([url]) => url === "/api/agent/bindings/apple")).toHaveLength(2);
+    expect(fetcher.mock.calls.filter(([url]) => url === "/api/agent/runs")).toHaveLength(1);
   });
 
   it("continues an in-flight Apple run with local authority after changing the next-run settings", async () => {

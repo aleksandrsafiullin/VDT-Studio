@@ -1,7 +1,7 @@
 import { AppleTransportError, type AppleCompletionRequest, type AppleModelCapability } from "@vdt-studio/local-runner/apple-foundation-models";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PublicAgentExecutionBindingSummary } from "@/lib/agent-client";
-import { runAppleInferenceDiagnostic } from "@/lib/apple-native-client";
+import { prepareAppleNativeAgentBinding, runAppleInferenceDiagnostic } from "@/lib/apple-native-client";
 import { POST as prepare } from "../route";
 import { POST } from "./route";
 
@@ -81,6 +81,60 @@ function requestInput(binding: PublicAgentExecutionBindingSummary) {
 }
 
 describe("Apple Settings inference diagnostic", () => {
+  it("binds the variant and display name even on the same OS and locale and fences the previous session", async () => {
+    const previous = await selectedBinding();
+    const variant = { id: "coreAdvanced3", displayName: "AFM 3 Core Advanced" } as const;
+    fixture.port.discover.mockResolvedValue({ ...capability, identity: { ...capability.identity, variant } });
+    const current = await selectedBinding();
+    expect(current.appleIdentity).toEqual({ locale: "en-US", osBuild: "fixture build", contextSize: 8_192, variant });
+    expect(current.bindingId).not.toBe(previous.bindingId);
+    for (const changed of [{ ...variant, id: "core3" }, { ...variant, displayName: "Updated model" }]) {
+      fixture.port.discover.mockResolvedValue({ ...capability, identity: { ...capability.identity, variant: changed } });
+      expect((await selectedBinding()).bindingId).not.toBe(current.bindingId);
+      await expect(runAppleInferenceDiagnostic(current, "en-US", new AbortController().signal, routeFetch()))
+        .rejects.toThrow("identity changed");
+      expect(fixture.port.complete).not.toHaveBeenCalled();
+    }
+  });
+
+  it("admits the smaller verified context separately and bounds its receipt to the actual context", async () => {
+    const earlier = await selectedBinding();
+    fixture.port.discover.mockResolvedValue({ ...capability, contextSize: 4_096 });
+    const compact = await selectedBinding();
+    expect(compact.bindingId).not.toBe(earlier.bindingId);
+    const signal = new AbortController().signal;
+    await expect(runAppleInferenceDiagnostic(earlier, "en-US", signal, routeFetch())).rejects.toThrow("identity changed");
+    expect(fixture.port.complete).not.toHaveBeenCalled();
+    fixture.port.complete.mockImplementation(async (input, verify) => {
+      expect(input.expectedContextSize).toBe(4_096);
+      return { value: verify({ value: 2000, unit: "USD" }), context: { contextSize: 4_096, inputTokens: 3968, reservedOutputTokens: 128 } };
+    });
+    const receipt = await runAppleInferenceDiagnostic(compact, "en-US", signal, routeFetch());
+    expect(receipt.context.contextSize).toBe(4096);
+    for (const forged of [
+      { ...receipt, context: { ...receipt.context, inputTokens: 3969 } },
+      { ...receipt, context: { ...receipt.context, contextSize: 8192 } },
+      { ...receipt, identity: { ...receipt.identity, variant: { id: "core3", displayName: "AFM 3 Core" } } }
+    ]) {
+      await expect(runAppleInferenceDiagnostic(compact, "en-US", signal, async () => Response.json(forged)))
+        .rejects.toThrow("could not verify");
+    }
+  });
+
+  it.each([
+    [{ ...capability, contextSize: 16_384 }, "unsupported_context", "context window"],
+    [{ ...capability, tokenBudgetVerified: false }, "token_api_unavailable", "context window"],
+    [{ ...capability, locale: "de-DE" }, "unsupported_locale", "en-US"],
+    [{ ...capability, identity: { ...capability.identity, variant: { id: "unknown", displayName: "Future" } } },
+      "helper_protocol", "unavailable"]
+  ] as const)("rejects unsupported or unverified capabilities before generation (%s)", async (fixtureCapability, code, message) => {
+    fixture.port.discover.mockResolvedValue(fixtureCapability);
+    const response = await prepare(request("/api/agent/bindings/apple", { locale: "en-US" }));
+    expect(await response.clone().json()).toMatchObject({ ok: false, code });
+    await expect(prepareAppleNativeAgentBinding("en-US", undefined, async () => response)).rejects.toThrow(message);
+    expect(fixture.port.complete).not.toHaveBeenCalled();
+  });
+
   it("reads the verified model result and exact admitted identity from the normal route", async () => {
     const binding = await selectedBinding();
     const receipt = await runAppleInferenceDiagnostic(binding, "en-US", new AbortController().signal, routeFetch());

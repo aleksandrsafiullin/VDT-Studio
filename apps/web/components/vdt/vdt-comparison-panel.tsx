@@ -9,10 +9,10 @@ function valueText(value: number | undefined, unit?: string) {
   return value === undefined || !Number.isFinite(value) ? "No value" : `${formatNumber(value)}${unit ? ` ${unit}` : ""}`;
 }
 
-/** Comparison content within Versions; there is no separate toolbar control. */
-export function VdtComparisonPanel({ before, current, onSelectNode }: {
+export function VdtComparisonPanel({ before, current, onSelectNode, scope = "version" }: {
   before: VdtProject;
   current: VdtProject;
+  scope?: "version" | "command";
   onSelectNode?: (nodeId: string) => void;
 }) {
   const { root, changes, scenariosChanged, dataSourcesChanged } =
@@ -28,7 +28,9 @@ export function VdtComparisonPanel({ before, current, onSelectNode }: {
     <div className="space-y-5" data-testid="vdt-comparison-panel">
       <div>
         <h3 className="text-sm font-semibold text-ink">What changed</h3>
-        <p className="mt-1 text-xs leading-5 text-muted">Saved version → current tree. Base values, without scenario overrides.</p>
+        <p className="mt-1 text-xs leading-5 text-muted">{scope === "command"
+          ? "Before and after this command. Later edits are excluded."
+          : "Saved version → current tree."} Base values, without scenario overrides.</p>
       </div>
       <div className="rounded-xl border border-line bg-slate-50 p-4" data-testid="comparison-root-delta">
         <div className="mb-3 text-xs font-medium text-muted">Root KPI</div>

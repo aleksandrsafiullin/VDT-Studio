@@ -4,7 +4,9 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { compareVdtProjects, productionVolumeProject, type VdtChangeSet } from "@vdt-studio/vdt-core";
+import { UNIVERSAL_SKILL_ID } from "@vdt-studio/vdt-agent";
 import {
+  LocalSkillRepository,
   openVdtDatabase,
   SqliteVdtDatabase,
   type ProjectRuntimeStateV1,
@@ -15,6 +17,7 @@ import { GET as getProjectComparisons } from "./[projectId]/comparisons/route";
 import { GET as getProjectExplorer } from "./[projectId]/explorer/route";
 import { GET as listProjects, POST as createProject } from "./route";
 import { GET as listProjectVdts, POST as createProjectVdt } from "./[projectId]/vdts/route";
+import { getVdtSkill } from "../../skills/service";
 import { DELETE as deleteVdt, GET as getVdt, PATCH as updateVdt } from "../vdts/[vdtId]/route";
 import { GET as listVdtRevisions, POST as saveVdtRevision } from "../vdts/[vdtId]/revisions/route";
 import { insertProjectDeletionSession } from "../../../../../../packages/vdt-storage/src/project-deletion-test-fixtures";
@@ -209,6 +212,31 @@ describe("VDT project storage APIs", () => {
       ok: true,
       comparisons: [{ id: "comparison_storage_api" }]
     });
+  });
+
+  it.each([
+    ["Beverages", UNIVERSAL_SKILL_ID],
+    ["Mining", "mining.production_volume"]
+  ])("keeps the Production Volume method scoped to the %s project on creation and reopen", async (industry, expected) => {
+    const dataDir = tempRoot();
+    vi.stubEnv("VDT_DATA_DIR", dataDir);
+    vi.stubEnv("VDT_APP_MODE", "development_web");
+    const database = openVdtDatabase(dataDir, { dataDir });
+    const projectId = "scoped_project", vdtId = "scoped_model";
+    database.createProject({ id: projectId, name: "Operations", industry });
+    const runtime = database.getProjectRuntimeState(projectId)!;
+    database.close();
+    const response = await createProjectVdt(jsonRequest(`http://localhost:3000/api/vdt/projects/${projectId}/vdts`, {
+      schemaVersion: "create_vdt_with_initial_http_request.v1",
+      idempotencyKey: "scope-test",
+      expectedRuntime: runtimeCas(runtime),
+      vdt: { requestedVdtId: vdtId, name: "Output", rootKpi: "Production Volume", unit: null, timePeriod: null, status: "draft", metadata: null },
+      project: { ...productionVolumeProject, industry }
+    }), { params: Promise.resolve({ projectId }) });
+    expect(response.status).toBe(201);
+    const stored = new LocalSkillRepository().getSelection(projectId, vdtId);
+    expect(stored).toMatchObject({ source: "auto", skillId: expected, revision: 1 });
+    expect((await getVdtSkill(projectId, vdtId)).selection).toEqual(stored);
   });
 
   it("creates, updates, loads, revisions, and deletes manual projects and VDTs", async () => {

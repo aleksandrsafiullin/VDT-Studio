@@ -25,9 +25,10 @@ export function researchModeTooltip(mode: ResearchMode, status: ResearchStatus |
   return description;
 }
 
-export function WebSearchControl({ mode, status, onChange }: {
+export function WebSearchControl({ mode, status, appleOff, onChange }: {
   mode: ResearchMode;
   status: ResearchStatus | undefined;
+  appleOff?: boolean;
   onChange: (mode: ResearchMode) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -61,20 +62,21 @@ export function WebSearchControl({ mode, status, onChange }: {
       ref={triggerRef}
       type="button"
       className={styles.researchButton}
-      aria-label={`Web search: ${label}${needsSetup ? " — needs setup" : ""}`}
+      aria-label={appleOff ? "Web search is off for Apple on-device" : `Web search: ${label}${needsSetup ? " — needs setup" : ""}`}
+      disabled={appleOff}
       aria-haspopup="dialog"
-      aria-expanded={open}
+      aria-expanded={open && !appleOff}
       aria-controls="agent-web-search-options"
-      title={researchModeTooltip(mode, status)}
+      title={appleOff ? "Web search is off for Apple on-device." : researchModeTooltip(mode, status)}
       data-testid="agent-research-mode-toggle"
       data-research-mode={mode}
       data-provider-configured={status?.providerConfigured ?? "unknown"}
       onClick={() => setOpen((value) => !value)}
     >
       <Globe size={14} aria-hidden="true" /><span>{label}</span>
-      {needsSetup ? <CircleAlert size={12} aria-hidden="true" /> : <ChevronDown size={10} aria-hidden="true" />}
+      {appleOff ? null : needsSetup ? <CircleAlert size={12} aria-hidden="true" /> : <ChevronDown size={10} aria-hidden="true" />}
     </button>
-    {open ? <div ref={popupRef} className={styles.researchPopover} role="dialog" aria-label="Web search" id="agent-web-search-options">
+    {open && !appleOff ? <div ref={popupRef} className={styles.researchPopover} role="dialog" aria-label="Web search" id="agent-web-search-options">
       <div className={styles.researchHeading}><span>Web search</span><button type="button" className={styles.iconButton} aria-label="Close web search settings" onClick={() => { setOpen(false); triggerRef.current?.focus(); }}><X size={13} aria-hidden="true" /></button></div>
       <fieldset>
         <legend className="sr-only">Web search mode</legend>

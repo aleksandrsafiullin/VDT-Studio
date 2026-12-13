@@ -139,7 +139,7 @@ export interface VdtToolGatewayOptions {
   ledger?: VdtToolGatewayLedger | undefined;
   now?: (() => string) | undefined;
   allowUnqualifiedExternalCanary?: boolean | undefined;
-  allowTool?: ((toolName: string, context: AgentToolContext) => boolean) | undefined;
+  allowTool?: ((toolName: string, context: AgentToolContext, args: VdtGatewayToolCall["args"]) => boolean) | undefined;
   /** Builds a compact, model-visible delta after a server-derived revision
    * fence rejects stale work. Authority fields remain outside tool args. */
   revisionReconciliation?: ((input: {
@@ -166,7 +166,7 @@ export class VdtToolGateway {
   private readonly allowedTools: ReadonlySet<string>;
   private readonly ledger: VdtToolGatewayLedger;
   private readonly now: () => string;
-  private readonly allowTool: (toolName: string, context: AgentToolContext) => boolean;
+  private readonly allowTool: (toolName: string, context: AgentToolContext, args: VdtGatewayToolCall["args"]) => boolean;
   private readonly revisionReconciliation?: VdtToolGatewayOptions["revisionReconciliation"];
   private readonly emit?: VdtToolGatewayOptions["emit"];
   private readonly requestFinish?: VdtToolGatewayOptions["requestFinish"];
@@ -651,7 +651,7 @@ export class VdtToolGateway {
         }
       };
     }
-    if (!this.allowTool(call.toolName, context)) {
+    if (!this.allowTool(call.toolName, context, call.args)) {
       return { code: "TOOL_NOT_ALLOWED_IN_PHASE", message: `Tool "${call.toolName}" is not allowed in the current run phase.` };
     }
     return undefined;

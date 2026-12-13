@@ -20,6 +20,7 @@ export interface ProbeCodexAuthOptions {
 }
 
 type ExecResult = { stdout: string; stderr: string };
+type AuthMethod = "ChatGPT" | "API key";
 
 function classifyAuthFailure(stderr: string, stdout: string, exitCode?: number): ModelBackendStatus {
   const haystack = `${stderr}\n${stdout}`.toLowerCase();
@@ -29,12 +30,14 @@ function classifyAuthFailure(stderr: string, stdout: string, exitCode?: number):
   return "error";
 }
 
-function authSummaryForStatus(status: ModelBackendStatus): string {
+function authSummaryForStatus(status: ModelBackendStatus, method?: AuthMethod): string {
   switch (status) {
     case "ready":
-      return "ChatGPT subscription is authenticated and ready.";
+      if (method === "API key") return "Codex CLI is authenticated with an API key. API charges may apply.";
+      if (method === "ChatGPT") return "Codex CLI is authenticated with ChatGPT. Plan and usage limits are unverified.";
+      return "Codex CLI is authenticated. Sign-in method and billing are unknown.";
     case "authentication_required":
-      return "ChatGPT sign-in required. Run `codex login` in a terminal.";
+      return "Codex sign-in required. Run `codex login` in a terminal.";
     case "rate_limited":
       return "Codex usage limit reached. Try again later.";
     case "unsupported_version":
@@ -48,33 +51,55 @@ function authSummaryForStatus(status: ModelBackendStatus): string {
   }
 }
 
-function parseStatusJson(stdout: string): ModelBackendStatus | undefined {
+// Status output can contain account details and partial key values. Only report
+// fixed strings and never infer a subscription from a successful probe.
+function statusResult(status: ModelBackendStatus, method?: AuthMethod): ModelBackendDetectionResult {
+  const authSummary = authSummaryForStatus(status, method);
+  return { backendId: CODEX_BACKEND_ID, status, authSummary, diagnostics: status === "ready" ? [] : [authSummary] };
+}
+
+function reportedMethod(value: unknown): AuthMethod | undefined {
+  if (typeof value !== "string") return undefined;
+  if (/^chatgpt$/i.test(value.trim())) return "ChatGPT";
+  if (/^api[_ -]?key$/i.test(value.trim())) return "API key";
+  return undefined;
+}
+
+function parseStatusJson(stdout: string): ModelBackendDetectionResult | undefined {
   try {
     const payload = JSON.parse(stdout.trim()) as unknown;
     if (typeof payload !== "object" || payload === null) return undefined;
     const record = payload as Record<string, unknown>;
     const status = typeof record.status === "string" ? record.status.trim().toLowerCase() : "";
     if (/^(?:unauthenticated|not[_ -](?:authenticated|logged[_ -]in)|authentication[_ -]required|login[_ -]required)$/.test(status)) {
-      return "authentication_required";
+      return statusResult("authentication_required");
     }
-    if (/^rate[_ -]limited$/.test(status)) return "rate_limited";
+    if (/^rate[_ -]limited$/.test(status)) return statusResult("rate_limited");
     const loggedIn = record.loggedIn ?? record.logged_in ?? record.authenticated ?? record.isAuthenticated;
-    if (loggedIn === false) return "authentication_required";
-    if (loggedIn === true) return "ready";
-    if (["ready", "authenticated", "logged_in", "logged in"].includes(status)) return "ready";
+    if (loggedIn === false) return statusResult("authentication_required");
+    if (loggedIn === true || ["ready", "authenticated", "logged_in", "logged in"].includes(status)) {
+      const methods = [record.authMode, record.auth_mode, record.authMethod, record.auth_method]
+        .filter(value => value !== undefined).map(reportedMethod);
+      return statusResult("ready", methods.every(value => value === methods[0]) ? methods[0] : undefined);
+    }
     return undefined;
   } catch {
     return undefined;
   }
 }
 
-function parseStatusText(output: string): ModelBackendStatus | undefined {
-  if (output.trim().startsWith("{") || output.trim().startsWith("[")) return undefined;
-  const text = output.toLowerCase();
-  if (/not logged|not authenticated|unauthenticated|log in|login required|sign.?in/.test(text)) return "authentication_required";
-  if (/rate.?limit|quota|usage limit/.test(text)) return "rate_limited";
-  if (/\blogged in\b|\bauthenticated\b|using chatgpt/.test(text)) return "ready";
-  return undefined;
+function parseStatusOutput({ stdout, stderr }: ExecResult): ModelBackendDetectionResult {
+  const text = `${stdout}\n${stderr}`.trim().toLowerCase();
+  if (text.startsWith("{") || text.startsWith("[")) {
+    return parseStatusJson(stdout.trim() || stderr) ?? statusResult("installed");
+  }
+  if (/not logged|not authenticated|unauthenticated|log in|login required|sign.?in/.test(text)) return statusResult("authentication_required");
+  if (/rate.?limit|quota|usage limit/.test(text)) return statusResult("rate_limited");
+  if (/\blogged in\b|\bauthenticated\b|using chatgpt/.test(text)) {
+    const method = text.match(/^(?:logged in|authenticated) (?:using|with) (?:an? )?(chatgpt|api key)\b/m)?.[1];
+    return statusResult("ready", reportedMethod(method));
+  }
+  return statusResult(stderr ? classifyAuthFailure(stderr, stdout, 0) : "installed");
 }
 
 function isUnsupportedJsonFlag(error: NodeJS.ErrnoException & { stdout?: string; stderr?: string }): boolean {
@@ -128,42 +153,19 @@ async function probeWithStatusCommand(
 ): Promise<ModelBackendDetectionResult | null> {
   try {
     const result = await runExecWithConfigFallback(executable, ["login", "status", "--json"], options);
-    const mapped =
-      parseStatusJson(result.stdout) ??
-      parseStatusText(`${result.stdout}\n${result.stderr}`) ??
-      (result.stderr ? classifyAuthFailure(result.stderr, result.stdout, 0) : "installed");
-    return {
-      backendId: CODEX_BACKEND_ID,
-      status: mapped,
-      authSummary: authSummaryForStatus(mapped),
-      diagnostics: mapped === "ready" ? [] : [result.stderr.trim() || result.stdout.trim()].filter(Boolean)
-    };
+    return parseStatusOutput(result);
   } catch (error) {
     const execError = error as NodeJS.ErrnoException & { stdout?: string; stderr?: string; code?: number | string };
     if (isUnsupportedJsonFlag(execError)) {
       try {
         const result = await runExecWithConfigFallback(executable, ["login", "status"], options);
-        const mapped =
-          parseStatusText(`${result.stdout}\n${result.stderr}`) ??
-          parseStatusJson(result.stdout) ??
-          (result.stderr ? classifyAuthFailure(result.stderr, result.stdout, 0) : "installed");
-        return {
-          backendId: CODEX_BACKEND_ID,
-          status: mapped,
-          authSummary: authSummaryForStatus(mapped),
-          diagnostics: mapped === "ready" ? [] : [result.stderr.trim() || result.stdout.trim()].filter(Boolean)
-        };
+        return parseStatusOutput(result);
       } catch (fallbackError) {
         const fallbackExecError = fallbackError as NodeJS.ErrnoException & { stdout?: string; stderr?: string; code?: number | string };
         const stderr = fallbackExecError.stderr ?? "";
         const stdout = fallbackExecError.stdout ?? "";
         const status = classifyAuthFailure(stderr, stdout, typeof fallbackExecError.code === "number" ? fallbackExecError.code : undefined);
-        return {
-          backendId: CODEX_BACKEND_ID,
-          status,
-          authSummary: authSummaryForStatus(status),
-          diagnostics: [stderr.trim() || fallbackExecError.message || "Codex status probe failed."].filter(Boolean)
-        };
+        return statusResult(status);
       }
     }
     if (
@@ -175,12 +177,7 @@ async function probeWithStatusCommand(
     const stderr = execError.stderr ?? "";
     const stdout = execError.stdout ?? "";
     const status = classifyAuthFailure(stderr, stdout, typeof execError.code === "number" ? execError.code : undefined);
-    return {
-      backendId: CODEX_BACKEND_ID,
-      status,
-      authSummary: authSummaryForStatus(status),
-      diagnostics: [stderr.trim() || execError.message || "Codex status probe failed."].filter(Boolean)
-    };
+    return statusResult(status);
   }
 }
 
@@ -208,20 +205,10 @@ async function probeWithConnectionTest(executable: string, options: ProbeCodexAu
     const parsed = parseCodexExecJson(result.stdout, result.stderr);
     if (parsed.error) {
       const status = classifyAuthFailure(result.stderr, `${result.stdout}\n${parsed.error}`);
-      return {
-        backendId: CODEX_BACKEND_ID,
-        status,
-        authSummary: authSummaryForStatus(status),
-        diagnostics: [parsed.error, result.stderr.trim()].filter(Boolean)
-      };
+      return statusResult(status);
     }
     if (validateRegisteredSchema("connection-test-v1", parsed.output)) {
-      return {
-        backendId: CODEX_BACKEND_ID,
-        status: "ready",
-        authSummary: authSummaryForStatus("ready"),
-        diagnostics: []
-      };
+      return statusResult("ready");
     }
     return {
       backendId: CODEX_BACKEND_ID,
@@ -234,12 +221,7 @@ async function probeWithConnectionTest(executable: string, options: ProbeCodexAu
     const stderr = execError.stderr ?? "";
     const stdout = execError.stdout ?? "";
     const status = classifyAuthFailure(stderr, stdout, typeof execError.code === "number" ? execError.code : undefined);
-    return {
-      backendId: CODEX_BACKEND_ID,
-      status,
-      authSummary: authSummaryForStatus(status),
-      diagnostics: [stderr.trim() || execError.message || "Codex connection test failed."].filter(Boolean)
-    };
+    return statusResult(status);
   }
 }
 

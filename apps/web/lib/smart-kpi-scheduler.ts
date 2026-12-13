@@ -33,6 +33,9 @@ export interface SmartKpiSchedulerOptions {
   prepare: (input: { context: KpiSuggestionContext; execution: KpiSuggestionExecutionIdentity; signal: AbortSignal }) => Promise<SmartKpiPreparationResult>;
   cache?: SmartKpiCache;
   library?: (context: KpiSuggestionContext) => KpiSuggestionSet | undefined;
+  /** Only a host with explicit permission for this execution may prefetch.
+   * A loopback endpoint or an authenticated CLI may still use a cloud model. */
+  allowBackgroundPreparation?: (execution: KpiSuggestionExecutionIdentity) => boolean;
   now?: () => number;
   visibility?: { isHidden(): boolean; subscribe(listener: () => void): () => void };
   fingerprint?: typeof fingerprintKpiProject;
@@ -96,7 +99,6 @@ export class SmartKpiScheduler {
   private disposed = false;
   private stopped = false;
   private fullAgentActive = false;
-  private chatStartersPending = false;
   private pumpQueued = false;
   private backgroundWake: ReturnType<typeof setTimeout> | undefined;
   private backgroundWakeDone: Promise<void> | undefined;
@@ -278,9 +280,10 @@ export class SmartKpiScheduler {
       if (negative) { this.publish(target, key, { status: negative.status, reason: negative.reason, ...(negative.limitations ? { limitations: negative.limitations } : {}) }); return this.getSnapshot(target); }
     } else this.cache.clearNegative(scope);
     if (!scope.execution) { this.publish(target, key, { status: "unavailable", reason: "Choose an available execution backend to prepare this KPI." }); return this.getSnapshot(target); }
-    if (!options.explicit && scope.execution.backendId === "apple_foundation_models") {
-      // Keep library and cache hits above. Native inference waits for Prepare
-      // so canvas warmup and hover cannot claim the analytical process owner.
+    if (!options.explicit && (scope.execution.backendId === "apple_foundation_models"
+      || !this.options.allowBackgroundPreparation?.(scope.execution))) {
+      // In the editor, navigation, hover and selection only warm local results.
+      // Keep a miss idle so Prepare stays reachable without spending a request.
       return this.getSnapshot(target);
     }
     const quarantine = laneFor(context.workspaceId).quarantines.get(smartKpiExecutionKey(scope.execution));
@@ -318,13 +321,8 @@ export class SmartKpiScheduler {
   }
   retry(target: string): Promise<SmartKpiNodeSnapshot> { return this.request(target, { priority: "hover", explicit: true }); }
   setFullAgentActive(active: boolean): void { this.fullAgentActive = active; this.schedule(); }
-  setChatStartersPending(pending: boolean): void {
-    this.chatStartersPending = pending;
-    if (pending) this.cancelActive();
-    this.schedule();
-  }
   private hidden(): boolean { return this.options.visibility?.isHidden() ?? (typeof document !== "undefined" && document.hidden); }
-  private eligible(job: Job): boolean { return !this.chatStartersPending && (!this.fullAgentActive || job.explicit) && (!this.hidden() || job.explicit); }
+  private eligible(job: Job): boolean { return job.explicit || (!this.fullAgentActive && !this.hidden()); }
   private preemptBackground(hot: Job): void {
     const running = this.active?.job;
     if (!running || hot.priority !== "hover" || !this.eligible(hot) || hot.generation !== this.generation

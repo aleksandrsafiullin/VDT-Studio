@@ -125,7 +125,7 @@
 .composerDock { z-index: 2; flex-shrink: 0; padding: 9px 14px 10px; background: var(--workspace-background); }
 .composer { position: relative; padding: 14px 12px 10px; border: 1px solid var(--workspace-line); border-radius: 20px; background: var(--workspace-surface); box-shadow: 0 3px 12px #00000004; transition: border-color 160ms, box-shadow 160ms; }
 .composer:focus-within { border-color: var(--workspace-focus); box-shadow: 0 0 0 3px #0000000a, 0 3px 12px #00000004; }
-.selectedKpi { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr) minmax(0, 35%) 20px; gap: 2px 8px; margin: 0 1px 12px; padding: 7px 9px; border: 1px solid var(--workspace-line-soft); border-radius: 10px; background: var(--workspace-control); font-size: 0.6875em; line-height: 1.5; }
+.selectedKpi { display: grid; min-width: 0; grid-template-columns: max-content minmax(0, 1fr) 20px; gap: 2px 8px; margin: 0 1px 12px; padding: 7px 9px; border: 1px solid var(--workspace-line-soft); border-radius: 10px; background: var(--workspace-control); font-size: 0.6875em; line-height: 1.5; }
 .selectedKpiLabel { grid-column: 1; grid-row: 1; color: var(--workspace-muted); }
 .selectedKpiName { grid-column: 1 / -1; grid-row: 2; min-width: 0; overflow-wrap: anywhere; color: var(--workspace-ink); font-weight: 550; }
 .selectedKpiUnit { grid-column: 2; grid-row: 1; overflow-wrap: anywhere; color: var(--workspace-muted); text-align: right; }

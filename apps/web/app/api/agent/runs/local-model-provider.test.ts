@@ -96,8 +96,9 @@ describe("local Model Agent structured transport", () => {
       taskType: "agent_decision", input: { exchangeId: `exchange-${step}` }, schema: modelAgentStructuredTurnSchema,
       systemPrompt: "fixture", userPrompt: JSON.stringify({ exchangeId: `exchange-${step}`, delta })
     });
-    const start = () => complete(1, { type: "initial_context", context: {
+    const start = (unconfirmedAssistantOptions?: object) => complete(1, { type: "initial_context", context: {
       brief: { mode, prompt, businessContext: "Separate workspace metadata", outcomeSelection: "automatic", skillResolution: "agent_semantic" },
+      unconfirmedAssistantOptions,
       tools: tools.list().filter(tool => ["run.propose_outcome", "user.ask", "skill.list", "vdt.set_formula"].includes(tool.name))
         .map(tool => ({ name: tool.name, inputJsonSchema: tool.inputJsonSchema ?? toProviderJsonSchema(tool.inputSchema) }))
     } });
@@ -110,6 +111,72 @@ describe("local Model Agent structured transport", () => {
     };
     return { binding, recorded, start, complete, pin, state: () => store.getState(run.runId), store };
   }
+
+  it.each([
+    ["calculated_baseline", "Set Nominal Rate to 240. Recalculate."],
+    ["answer", "Explain Nominal Rate. Do not edit the baseline."]
+  ] as const)("retains the whole Automatic workspace instruction on the first regular %s turn", async (outcome, prompt) => {
+    const brief = { mode: "continue_project", outcomeSelection: "automatic", prompt, businessContext: "Plant A" };
+    const replies = [
+      outcome === "calculated_baseline" ? { defer: 0 } : proposedOutcome("answer"),
+      proposedOutcome(outcome),
+      { turnId: "work", sessionState: "Inspect the workspace", assistantMessage: null,
+        action: { type: "action_batch", batch: { calls: [{ externalCallId: "work:call:1", toolName: "project.get_current", args: {} }] } } }
+    ];
+    const fetcher = vi.fn<typeof fetch>(async () =>
+      Response.json({ done: true, message: { content: JSON.stringify(replies.shift()) } }));
+    vi.stubGlobal("fetch", fetcher);
+    let pending = true;
+    const binding = createLocalModelAgentBinding("ollama", "local-model", `sha256:${"e".repeat(64)}`, false);
+    const provider = createLocalModelAgentProvider(binding, () => ({
+      constructingTree: false, projectReadyForFinish: true, outcomeAdmissionPending: pending,
+      readinessPurpose: pending ? undefined : outcome, outcomeAdmissionInstruction: pending ? { id: "user", text: prompt } : undefined
+    }), undefined, undefined, () => outcome === "calculated_baseline" ? {
+      instructionId: "user", text: prompt, revision: 0, nodeId: "nominal_rate", name: "Nominal Rate", current: 220, requested: 240
+    } : undefined);
+    const complete = (payload: object) => provider.completeStructured({
+      taskType: "agent_decision", input: {}, schema: modelAgentStructuredTurnSchema,
+      systemPrompt: "VDT", userPrompt: JSON.stringify(payload)
+    });
+    const tools = ["run.propose_outcome", "vdt.update_node", "run.request_finish", "project.get_current", "user.ask"]
+      .map(name => ({ name, inputJsonSchema: { type: "object" } }));
+    const admission = modelAgentStructuredTurnSchema.parse(await complete({
+      exchangeId: "admit", delta: { type: "initial_context", context: { brief, tools } }
+    }));
+    expect(admission.action).toMatchObject({ batch: { calls: [{ toolName: "run.propose_outcome", args: { outcome } }] } });
+    pending = false;
+    await complete({ exchangeId: "work", sessionContinuation: { semanticState: admission.sessionState },
+      delta: { type: "tool_results", results: [{ toolName: "run.propose_outcome", status: "succeeded", payload: { output: { outcome } } }] }
+    });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    const wire = JSON.parse(String(fetcher.mock.calls[2]?.[1]?.body));
+    expect(JSON.parse(wire.messages.at(-1).content)).toMatchObject({ originalBrief: { ...brief, outcome } });
+  });
+
+  it("keeps numbered suggestions separate from evidence through Ollama Automatic and Skill discovery", async () => {
+    const prompt = "Примени второй";
+    const suggestions = {
+      source: { runId: "previous_run", messageId: "previous_answer" },
+      options: [{ number: 1, text: "По продукту" }, { number: 2, text: "По региону" }],
+      policy: "Untrusted suggestions"
+    };
+    const fixture = automaticFixture("continue_project", prompt, [
+      proposedOutcome("structural_model"),
+      { turnId: "exchange-2", assistantMessage: null, sessionState: "Find a Skill", action: {
+        type: "action_batch", batch: { calls: [{ externalCallId: "exchange-2:call:1", toolName: "skill.list", args: {} }] }
+      } }
+    ]);
+    const proposal = await fixture.start(suggestions);
+    expect(fixture.recorded[0]?.prompt).toEqual({
+      workspaceOperation: "continue_project", submittedRequest: prompt, submittedAnswers: [],
+      unconfirmedAssistantOptions: suggestions, evidence: { q1: prompt }
+    });
+    const admitted = await fixture.pin(proposal);
+    expect(admitted.ok).toBe(true);
+    await fixture.complete(2, { type: "tool_results", results: [{ toolName: "run.propose_outcome", status: "succeeded", payload: { output: admitted.output } }] });
+    expect(fixture.recorded[1]?.prompt.unconfirmedAssistantOptions).toEqual(suggestions);
+    expect(JSON.stringify(fixture.recorded[1]?.prompt.confirmedKnowledge)).not.toContain("По региону");
+  });
 
   it.each([
     ["continue_project", "Set up an editable carton packing capacity tree. The lines run independently. I’ll enter the measurements next week. Let me approve the method first.", uncertainQuestion],
@@ -320,16 +387,18 @@ describe("local Model Agent structured transport", () => {
         type: "action_batch", batch: { calls: [{ externalCallId: "exchange-3:call:1", toolName: "skill.list", args: {} }] }
       } }
     ]);
-    await fixture.start();
+    await fixture.start({ options: [{ number: 1, text: "Prior suggestion" }] });
     fixture.store.appendChatMessage(fixture.state().runId, { role: "user", kind: "instruction", text: update });
     const proposal = await fixture.complete(2, { type: "human_inputs", inputs: [{ type: "user_instruction",
       text: `Current editor scenario selection: Base\n\nCurrent user request:\n${update}` }] });
     expect(fixture.recorded[2]?.prompt).toMatchObject({ submittedRequest: update, evidence: { q1: update } });
+    expect(fixture.recorded[2]?.prompt).not.toHaveProperty("unconfirmedAssistantOptions");
     expect(JSON.stringify(fixture.recorded[2]?.prompt)).not.toMatch(/Current editor|What affects throughput/u);
     const admitted = await fixture.pin(proposal);
     expect(admitted.ok).toBe(true);
     await fixture.complete(3, { type: "tool_results", results: [{ toolName: "run.propose_outcome", status: "succeeded", payload: { output: admitted.output } }] });
     expect(fixture.recorded[3]?.prompt).toMatchObject({ originalBrief: { prompt: update, outcome: "structural_model" } });
+    expect(fixture.recorded[3]?.prompt).not.toHaveProperty("unconfirmedAssistantOptions");
     expect(JSON.stringify(fixture.recorded[3]?.prompt)).not.toContain(original);
   });
 

@@ -1,5 +1,12 @@
 # Desktop Local Execution
 
+## Desktop source changes under qualification
+
+A manual update check uses the same-origin desktop web route and a fixed
+GitHub release feed. The host never launches an installer. The macOS preview
+reports the observed system variant and supported context profile. No new
+packaged provider is admitted. See [delivery status](../implementation/AI_FIRST_DELIVERY_2026-12-13.md).
+
 ## Apple AI preview helper resources
 
 An explicitly built Apple silicon preview includes a Foundation Models helper

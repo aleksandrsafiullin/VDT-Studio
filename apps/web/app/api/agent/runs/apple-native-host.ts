@@ -1,6 +1,9 @@
 import {
   AppleFoundationModelsTransport,
   AppleTransportError,
+  appleContextProfile,
+  isAppleModelIdentity,
+  sameAppleModelIdentity,
   type AppleCompletion,
   type AppleCompletionRequest,
   type AppleGuidedField,
@@ -9,7 +12,6 @@ import {
 import { formatRepairDecision, type AppleFormatIssue } from "./apple-native-format-repair";
 
 export const APPLE_NATIVE_PROVIDER_ID = "apple_foundation_models";
-const MAX_ADMITTED_CONTEXT = 8_192;
 
 interface AppleNativeEnvironment extends Readonly<Record<string, string | undefined>> {
   readonly VDT_APP_MODE?: string;
@@ -45,18 +47,23 @@ export function packagedAppleNativePort(env: AppleNativeEnvironment = process.en
 
 export async function discoverAppleNativeCapability(port: AppleNativePort, locale: string, signal?: AbortSignal): Promise<AppleModelCapability> {
   const capability = await port.discover(locale, signal);
-  if (!capability.tokenBudgetVerified) throw new AppleTransportError("token_api_unavailable");
-  if (capability.contextSize !== MAX_ADMITTED_CONTEXT) throw new AppleTransportError("stale_identity");
+  if (capability.locale !== locale) throw new AppleTransportError("unsupported_locale");
+  if (capability.tokenBudgetVerified !== true) throw new AppleTransportError("token_api_unavailable");
+  if (!isAppleModelIdentity(capability.identity)) throw new AppleTransportError("helper_protocol");
+  if (!appleContextProfile(capability.contextSize)) throw new AppleTransportError("unsupported_context");
   return capability;
 }
 
 export async function revalidateAppleNativeCapability(port: AppleNativePort, pinned: AppleModelCapability, signal?: AbortSignal): Promise<void> {
-  const current = await discoverAppleNativeCapability(port, pinned.locale, signal);
-  if (current.contextSize !== pinned.contextSize
-    || current.identity.model !== pinned.identity.model
-    || current.identity.osBuild !== pinned.identity.osBuild
-    || current.identity.profile !== pinned.identity.profile
-    || current.identity.modelRevision !== pinned.identity.modelRevision) throw new AppleTransportError("stale_identity");
+  const current = await discoverAppleNativeCapability(port, pinned.locale, signal).catch(error => {
+    if (error instanceof AppleTransportError && (error.code === "unsupported_context" || error.code === "unsupported_variant")) {
+      throw new AppleTransportError("stale_identity");
+    }
+    throw error;
+  });
+  if (current.contextSize !== pinned.contextSize || !sameAppleModelIdentity(current.identity, pinned.identity)) {
+    throw new AppleTransportError("stale_identity");
+  }
 }
 
 export type AppleNativeTaskShape = Pick<AppleCompletionRequest, "schema" | "maxOutputTokens" | "timeoutMs">;
@@ -79,9 +86,12 @@ export async function completeAppleNativeBoundedTask<TInput, TOutput>(options: {
 }): Promise<AppleCompletion<TOutput>> {
   const { pinned, port, task, input, signal } = options;
   await revalidateAppleNativeCapability(port, pinned, signal);
+  const budget = appleContextProfile(pinned.contextSize);
+  if (!budget || task.maxOutputTokens > budget.maxOutputTokens) throw new AppleTransportError("context_exceeded");
   const result = await port.complete({
     locale: pinned.locale,
     expectedIdentity: pinned.identity,
+    expectedContextSize: pinned.contextSize,
     prompt: task.buildPrompt(input),
     schema: task.schema,
     maxOutputTokens: task.maxOutputTokens,

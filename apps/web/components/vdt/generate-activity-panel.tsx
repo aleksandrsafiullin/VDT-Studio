@@ -7,10 +7,13 @@ import { Button } from "@/components/ui/button";
 import type { AgentAnswerPayload, AgentChatMessage, PublicAgentStatus, VdtAgentQuestion } from "@/lib/agent-client";
 import { dialogueDestination, type DialogueDestination } from "@/lib/voice-dialogue";
 import { questionMatches } from "@/lib/voice-confirmation";
-import type { GenerateActivityState } from "./vdt-store";
+import { useVdtStudioStore, type GenerateActivityState, type VdtStudioState } from "./vdt-store";
+import { activeAgentStage, agentRevisionResult } from "./agent-activity-result";
+import { AgentCommandUndo } from "./agent-command-undo";
 import { MarkdownText } from "./markdown-text";
 import { VdtTreeIcon } from "./vdt-tree-icon";
 import styles from "./agent-chat.module.css";
+import { answerSummaries, emptyQuestionDraft, questionForm, questionsFromActivity, toggleQuestionOption, type QuestionDraft } from "./agent-question-form";
 import { EditorHandoffActions } from "./editor-handoff-actions";
 
 export type AgentAnswerSubmission = Record<string, string | number | string[]> | AgentAnswerPayload[];
@@ -21,8 +24,7 @@ interface QuestionVoiceControl {
   onManualAnswer: () => void;
 }
 
-type QuestionField = NonNullable<VdtAgentQuestion["fields"]>[number];
-type QuestionOption = NonNullable<VdtAgentQuestion["options"]>[number];
+type SubmitQuestionForm = (answers: AgentAnswerPayload[], drafts: QuestionDraft[]) => void;
 type PendingMutationProposal = NonNullable<NonNullable<GenerateActivityState["runtimeAgentRun"]>["pendingMutationProposal"]>;
 type GenericApprovalRequest = {
   title: string;
@@ -152,26 +154,20 @@ function useActiveElapsed(activity: GenerateActivityState): string {
       setElapsed(tick.elapsed);
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [
-    activity.runId,
-    activity.startedAt,
-    activity.completedAt,
-    activity.status,
-    activity.updatedAt,
-    activity.runtimeAgentRun?.status
-  ]);
+  }, [activity]);
 
   return elapsed;
 }
 
 function statusLabel(activity: GenerateActivityState) {
-  if (activity.runtimeAgentRun?.status === "waiting_approval") return "Needs approval";
+  if (activity.status === "ready" && activity.runtimeAgentRun?.finishOutcome?.outcome === "answer") return "Answer ready";
   if (activity.status === "ready") return activity.schemaId === "deepen-node-v1" ? "Patch ready" : "VDT ready";
-  if (activity.status === "needs_user_input") return "Needs input";
   if (activity.status === "recovery_required") return "Recovery needed";
   if (activity.status === "error") return "Needs attention";
   if (activity.status === "cancelled") return "Cancelled";
   if (activity.cancelRequested) return "Cancelling";
+  if (activity.runtimeAgentRun?.status === "waiting_approval") return "Needs approval";
+  if (activity.status === "needs_user_input") return "Needs input";
   return "Running";
 }
 
@@ -205,22 +201,6 @@ function technicalRows(activity: GenerateActivityState): Array<[string, string |
   ];
 }
 
-function optionId(option: QuestionOption, index: number) {
-  return typeof option === "string" ? option : option.id || `option_${index}`;
-}
-
-function optionLabel(option: QuestionOption) {
-  return typeof option === "string" ? option : option.label;
-}
-
-function optionValue(option: QuestionOption) {
-  return typeof option === "string" ? option : option.value;
-}
-
-function optionRequiresFreeText(option: QuestionOption) {
-  return typeof option === "string" ? false : option.requiresFreeText === true;
-}
-
 function mutationCounts(proposal: PendingMutationProposal) {
   const additions = proposal.changeSet.additions.length;
   const updates = proposal.changeSet.updates.length;
@@ -243,24 +223,6 @@ function mutationChangeLabels(proposal: PendingMutationProposal): string[] {
   ].slice(0, 6);
 }
 
-function fieldsForQuestion(question: VdtAgentQuestion): QuestionField[] {
-  if (question.fields && question.fields.length > 0) return question.fields;
-  if (question.options && question.options.length > 0) return [];
-  const answerKind = question.answerKind ?? question.expectedAnswerType ?? "text";
-  if (answerKind === "number" || answerKind === "text") {
-    return [
-      {
-        id: "answer",
-        label: "Answer",
-        kind: answerKind === "number" ? "number" : "text",
-        required: question.required,
-        placeholder: question.placeholder
-      }
-    ];
-  }
-  return [];
-}
-
 function questionFormSignature(questions: VdtAgentQuestion[] | undefined): string | undefined {
   return JSON.stringify(questions?.map(({ answerKind, expectedAnswerType, freeTextAllowed, placeholder, ...question }) => {
     const kind = answerKind ?? expectedAnswerType ?? "text";
@@ -277,27 +239,6 @@ function questionFormSignature(questions: VdtAgentQuestion[] | undefined): strin
     const entries = value as Record<string, unknown>;
     return Object.fromEntries(Object.keys(entries).sort().map(key => [key, entries[key]]));
   });
-}
-
-function fieldValue(field: QuestionField, value: string): string | number {
-  const trimmed = value.trim();
-  if (field.kind !== "number") return trimmed;
-  const parsed = Number(trimmed);
-  return Number.isFinite(parsed) ? parsed : trimmed;
-}
-
-function questionsFromActivity(activity: GenerateActivityState) {
-  if (activity.agentQuestions && activity.agentQuestions.length > 0) return activity.agentQuestions;
-  const legacyQuestions = activity.questionsForUser ?? activity.agentRun?.questionsForUser ?? [];
-  return legacyQuestions.map((question, index) => ({
-    id: `question_${index + 1}`,
-    question,
-    reason: "The agent needs this before continuing.",
-    required: true,
-    answerKind: "text" as const,
-    freeTextAllowed: true,
-    placeholder: "Answer for the agent"
-  }));
 }
 
 function fallbackChatMessages(activity: GenerateActivityState): AgentChatMessage[] {
@@ -354,16 +295,20 @@ function fallbackChatMessages(activity: GenerateActivityState): AgentChatMessage
 
 function MessageBubble({
   message,
+  answerSummary,
+  initialDrafts,
   canAnswer,
   cancelled,
   questionVoice,
   onAnswer
 }: {
   message: AgentChatMessage;
+  answerSummary: string | undefined;
+  initialDrafts: QuestionDraft[] | undefined;
   canAnswer: boolean;
   cancelled: boolean;
   questionVoice: QuestionVoiceControl | undefined;
-  onAnswer: ((answers: AgentAnswerSubmission) => void) | undefined;
+  onAnswer: SubmitQuestionForm;
 }) {
   const isUser = message.role === "user";
   const [copied, setCopied] = useState(false);
@@ -389,7 +334,7 @@ function MessageBubble({
           <span>{message.kind === "retryable_error" ? "Needs attention" : message.role === "system" ? "Update" : "VDT Agent"}</span>
         </div>
       ) : null}
-      {message.text ? (
+      {answerSummary ? <p data-testid="agent-answer-summary">{answerSummary}</p> : message.text ? (
         isUser ? <p>{message.text}</p> : <MarkdownText text={message.text} className={clsx(styles.messageBody)} />
       ) : null}
       {message.status && message.status.message !== message.text ? (
@@ -400,6 +345,7 @@ function MessageBubble({
       {message.questions && message.questions.length > 0 ? (
         <QuestionCard
           questions={message.questions}
+          initialDrafts={initialDrafts}
           canSubmit={canAnswer}
           cancelled={cancelled}
           questionVoice={questionVoice}
@@ -448,6 +394,7 @@ function ActivityStatusRow({
   const isRecoverable = activity.status === "recovery_required";
   const isTerminal = activity.status === "ready" || activity.status === "error" || activity.status === "cancelled";
   if (!status && !isWorking && !isWaiting && !isRecoverable && !isTerminal) return null;
+  const stage = activeAgentStage(activity, status);
   return (
     <div
       className={styles.statusRow}
@@ -465,7 +412,7 @@ function ActivityStatusRow({
       ) : (
         <CheckCircle2 className={styles.statusIcon} aria-hidden="true" />
       )}
-        <span className={styles.statusLabel}>{statusLabel(activity)}</span>
+        <span className={styles.statusLabel}>{stage ?? statusLabel(activity)}</span>
         <span className={styles.elapsed} data-testid="generate-activity-elapsed">{elapsed}</span>
       </div>
       {showCancel && (isWorking || isWaiting || isRecoverable) ? (
@@ -481,45 +428,104 @@ function ActivityStatusRow({
           {activity.cancelRequested ? "Cancelling" : isRecoverable ? "End interrupted run" : "Cancel run"}
         </Button>
       ) : null}
-      {status?.message && activity.status !== "cancelled" && (activity.status !== "ready" || status.phase === "ready") ? (
+      {!stage && status?.message && !activity.cancelRequested && activity.status !== "cancelled" && (activity.status !== "ready" || status.phase === "ready") ? (
         <p className={styles.statusNote}>{status.message}</p>
       ) : null}
     </div>
   );
 }
 
+type SavedResult = Extract<ReturnType<typeof agentRevisionResult>, { kind: "saved" }>;
+
+function displayedRevision(state: VdtStudioState, runId: string, result: SavedResult) {
+  const { workspace } = state;
+  const base = workspace.draftRevisionBase;
+  const { head, runtime } = result;
+  return state.generateActivity?.runId === runId && workspace.activeProjectId === head.projectId
+    && workspace.activeVdtId === head.vdtId && base?.projectId === head.projectId && base.vdtId === head.vdtId
+    && base.expectedHead.activeRevisionId === head.activeRevisionId
+    && base.expectedHead.activeContentIdentity?.hash === head.activeContentIdentity?.hash
+    && base.expectedHead.activeContentIdentity?.scheme === head.activeContentIdentity?.scheme
+    && base.expectedHead.commitGeneration === head.commitGeneration
+    && base.expectedRuntime.runtimeGeneration === runtime.runtimeGeneration
+    && base.expectedRuntime.generationVersion === runtime.generationVersion
+    && !workspace.isLoading && !workspace.isMutating && !workspace.pendingRevisionCommit;
+}
+
+function ActivityRevision({ activity }: { activity: GenerateActivityState }) {
+  const { runtimeAgentRun: run, runId } = activity;
+  const result = useMemo(() => run?.runId === runId ? agentRevisionResult(run) : undefined, [run, runId]);
+  const current = useVdtStudioStore(state => result?.kind === "saved" && displayedRevision(state, runId, result)
+    ? state.project : undefined);
+  const nodeNames = useMemo(() => current && new Map(current.graph.nodes.map(node => [node.id, node.name])), [current]);
+  if (!result) return null;
+  if (result.kind !== "saved") {
+    if (activity.status !== "error" && activity.status !== "cancelled" && activity.status !== "recovery_required") return null;
+    const interrupted = run?.status === "failed" || run?.status === "cancelled" || run?.status === "recovery_required";
+    return <p className="text-xs leading-5 text-muted" data-testid="agent-save-status">
+      {interrupted && result.kind === "unchanged" ? "The saved tree is unchanged." : "Saving could not be confirmed. Check the tree before retrying."}
+    </p>;
+  }
+
+  function row(change: SavedResult["changes"][number]) {
+    const present = !change.removed && nodeNames?.get(change.id) === change.name;
+    const inspect = () => {
+      const state = useVdtStudioStore.getState();
+      if (result?.kind !== "saved" || state.project !== current || !displayedRevision(state, runId, result)) return;
+      state.selectNode(change.id);
+      useVdtStudioStore.setState({ selectedPanelTab: "properties" });
+      if (state.ui.rightPanelCollapsed) state.toggleRightPanel();
+    };
+    return <p className="[overflow-wrap:anywhere]" key={change.id}>
+      {present ? <button type="button" data-node-id={change.id} className="text-left font-medium underline underline-offset-2"
+        onClick={inspect} aria-label={`Show ${change.name} in the inspector`}>{change.name}</button>
+        : <span className="font-medium">{change.name}</span>}{" "}
+      <span className="tabular-nums">{change.detail}</span>
+    </p>;
+  }
+  return (
+    <section aria-label="Saved changes" className={clsx(styles.actionCard, "space-y-1.5 border border-line p-3 text-xs leading-5 text-ink")}
+      data-testid="agent-saved-changes">
+      <h3 className="flex items-center gap-1.5 font-semibold">
+        <CheckCircle2 aria-hidden="true" size={14} />Saved revision {result.head.commitGeneration}
+      </h3>
+      {result.changes.slice(0, 3).map(row)}
+      {result.changes.length > 3 && <details>
+        <summary className="cursor-pointer text-muted">Show {result.changes.length - 3} more</summary>
+        {result.changes.slice(3).map(row)}
+      </details>}
+      {result.effect && <div className="border-t border-line pt-1.5" data-testid="agent-baseline-effect">
+        <span className="text-muted">Recalculated baseline</span>
+        {row(result.effect)}
+      </div>}
+      {(run?.status === "failed" || run?.status === "cancelled" || run?.status === "recovery_required")
+        && <p className="text-muted">These changes were saved before the interruption.</p>}
+    </section>
+  );
+}
+
 function QuestionCard({
   questions,
+  initialDrafts,
   canSubmit,
   cancelled,
   questionVoice,
   onAnswer
 }: {
   questions: VdtAgentQuestion[];
+  initialDrafts: QuestionDraft[] | undefined;
   canSubmit: boolean;
   cancelled: boolean;
   questionVoice: QuestionVoiceControl | undefined;
-  onAnswer: ((answers: AgentAnswerSubmission) => void) | undefined;
+  onAnswer: SubmitQuestionForm;
 }) {
-  const [selectedByQuestion, setSelectedByQuestion] = useState<Record<string, string[]>>({});
-  const [freeTextByQuestion, setFreeTextByQuestion] = useState<Record<string, string>>({});
-  const [fieldValues, setFieldValues] = useState<Record<string, Record<string, string>>>({});
-
-  const canContinue = questions.every((question) => {
-    if (!question.required) return true;
-    const selected = selectedByQuestion[question.id] ?? [];
-    const freeText = freeTextByQuestion[question.id]?.trim();
-    const fields = fieldsForQuestion(question);
-    const requiredFields = fields.filter((field) => field.required !== false);
-    const requiredFieldsComplete = requiredFields.length === 0
-      ? true
-      : requiredFields.every((field) => (fieldValues[question.id]?.[field.id] ?? "").trim().length > 0);
-    if (fields.length > 0) return requiredFieldsComplete;
-    if (question.options && question.options.length > 0) {
-      return selected.length > 0 || (question.freeTextAllowed !== false && Boolean(freeText));
-    }
-    return Boolean(freeText || question.defaultValue !== undefined);
-  });
+  const [drafts, setDrafts] = useState(() => initialDrafts ?? questions.map(emptyQuestionDraft));
+  const forms = questions.map((question, index) => questionForm(question, drafts[index] ?? emptyQuestionDraft()));
+  const canContinue = canSubmit && forms.every(form => form.valid);
+  function updateDraft(index: number, next: QuestionDraft) {
+    questionVoice?.onManualAnswer();
+    setDrafts(current => current.map((draft, i) => i === index ? next : draft));
+  }
 
   return (
     <form
@@ -527,137 +533,86 @@ function QuestionCard({
       data-testid="generate-questions"
       onSubmit={(event) => {
         event.preventDefault();
-        if (!canSubmit || !canContinue) return;
+        if (!canContinue) return;
         questionVoice?.onManualAnswer();
-        const payload: AgentAnswerPayload[] = [];
-        for (const question of questions) {
-          const selected = selectedByQuestion[question.id] ?? [];
-          const freeText = freeTextByQuestion[question.id]?.trim();
-          const questionFields = fieldsForQuestion(question);
-          const fields = Object.fromEntries(
-            questionFields
-              .map((field) => [field.id, fieldValue(field, fieldValues[question.id]?.[field.id] ?? "")] as const)
-              .filter(([, value]) => String(value).trim().length > 0)
-          );
-          payload.push({
-            questionId: question.id,
-            ...(selected.length > 0 ? { selectedOptionIds: selected } : {}),
-            ...(Object.keys(fields).length > 0 ? { fields } : {}),
-            ...(freeText ? { freeText } : {})
-          });
-        }
-        onAnswer?.(payload);
+        onAnswer(forms.filter(form => !form.skipped).map(form => form.payload), drafts);
       }}
     >
       <div className="text-sm font-semibold text-ink">Questions</div>
-      {questions.map((question) => (
-        <div key={question.id} className="space-y-2 text-sm text-ink">
-          <div>
-            <div className="font-medium">{question.question}</div>
-            {question.reason ? <div className="mt-1 text-xs leading-5 text-muted">{question.reason}</div> : null}
-          </div>
-          {questionVoice?.target.questionId === question.id ? questionVoice.control : null}
-          {question.options && question.options.length > 0 ? (
-            <div className="grid gap-2">
-              {question.options.map((option, index) => {
-                const id = optionId(option, index);
-                const value = optionValue(option);
-                const answerKind = question.answerKind ?? question.expectedAnswerType;
-                const isMulti = answerKind === "multi_choice";
-                const selected = selectedByQuestion[question.id] ?? [];
-                const checked = selected.includes(id);
-                const revealsFields = typeof option === "string" ? [] : option.revealsFields ?? [];
-                return (
-                  <div key={id} className="rounded-md border border-line bg-white px-2 py-2">
-                    <label className="flex items-start gap-2">
-                      <input
-                        className="mt-1"
-                        type={isMulti ? "checkbox" : "radio"}
-                        name={question.id}
-                        value={value}
-                        checked={checked}
-                        disabled={!canSubmit}
-                        onChange={() => setSelectedByQuestion((current) => ({
-                          ...current,
-                          [question.id]: isMulti
-                            ? (checked ? selected.filter((entry) => entry !== id) : [...selected, id])
-                            : [id]
-                        }))}
-                        data-testid={`agent-answer-option-${question.id}-${id}`}
-                      />
-                      <span>{optionLabel(option)}</span>
-                    </label>
-                    {checked && revealsFields.length > 0 ? (
-                      <div className="mt-2 grid gap-2">
-                        {revealsFields.map((field) => (
-                          <label key={field.id} className="block text-xs font-medium text-graphite">
-                            {field.label}
-                            <input
-                              className="mt-1 w-full rounded-md border border-line bg-white px-2 py-1.5 text-sm text-ink"
-                              type={field.kind === "number" ? "number" : "text"}
-                              placeholder={field.placeholder}
-                              disabled={!canSubmit}
-                              onChange={(event) => setFieldValues((current) => ({
-                                ...current,
-                                [question.id]: {
-                                  ...(current[question.id] ?? {}),
-                                  [field.id]: event.target.value
-                                }
-                              }))}
-                              data-testid={`agent-answer-field-${question.id}-${field.id}`}
-                            />
-                          </label>
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
-          ) : null}
-          {fieldsForQuestion(question).length > 0 ? (
-            <div className="grid gap-2">
-              {fieldsForQuestion(question).map((field) => (
-                <label key={field.id} className="block text-xs font-medium text-graphite">
-                  {field.label}{field.unit ? <span className="font-normal text-muted"> ({field.unit})</span> : null}
-                  <input
-                    className="mt-1 w-full rounded-md border border-line bg-white px-2 py-1.5 text-sm text-ink"
-                    type={field.kind === "number" ? "number" : "text"}
-                    placeholder={field.placeholder}
-                    disabled={!canSubmit}
-                    onChange={(event) => {
-                      questionVoice?.onManualAnswer();
-                      setFieldValues((current) => ({ ...current, [question.id]: {
-                        ...(current[question.id] ?? {}), [field.id]: event.target.value
-                      } }));
-                    }}
-                    data-testid={`agent-answer-field-${question.id}-${field.id}`}
-                  />
-                </label>
-              ))}
-            </div>
-          ) : null}
-          {question.freeTextAllowed !== false &&
-          ((question.options && question.options.length > 0) ||
-            (question.options && question.options.some((option) => optionRequiresFreeText(option))) ||
-            (question.fields && question.fields.length > 0)) ? (
-            <textarea
-              className="w-full rounded-md border border-line bg-white px-3 py-2 text-sm text-ink outline-none focus:border-accent focus:ring-2 focus:ring-blue-100"
-              rows={2}
-              value={freeTextByQuestion[question.id] ?? ""}
-              disabled={!canSubmit}
-              onChange={(event) => setFreeTextByQuestion((current) => ({ ...current, [question.id]: event.target.value }))}
-              data-testid={questions.length === 1 ? "agent-answer-freeform" : `agent-answer-freeform-${question.id}`}
-              placeholder={question.placeholder ?? (question.options && question.options.length > 0 ? "Custom answer or additional context" : "Additional details")}
-            />
-          ) : null}
-        </div>
-      ))}
+      {questions.map((question, index) => {
+        const draft = drafts[index] ?? emptyQuestionDraft();
+        const { options, inputs, showText, textRequired, skipped } = forms[index]!;
+        const multi = (question.answerKind ?? question.expectedAnswerType) === "multi_choice";
+        return (
+          <fieldset key={question.id} className="min-w-0 space-y-2 text-sm text-ink">
+            <legend className="font-medium">
+              {question.question}
+              <span className="ml-1 text-xs font-normal text-muted">{question.required ? "Required" : "Optional"}</span>
+            </legend>
+            {question.reason ? <div className="text-xs leading-5 text-muted">{question.reason}</div> : null}
+            {questionVoice?.target.questionId === question.id ? questionVoice.control : null}
+            {options.map(option => (
+              <label key={option.id} className="flex items-start gap-2 rounded-md border border-line bg-white px-2 py-2">
+                <input
+                  className="mt-1"
+                  type={multi ? "checkbox" : "radio"}
+                  name={question.id}
+                  value={option.value}
+                  checked={draft.selected.includes(option.id)}
+                  disabled={!canSubmit}
+                  onChange={() => updateDraft(index, toggleQuestionOption(question, draft, option.id))}
+                  data-testid={`agent-answer-option-${question.id}-${option.id}`}
+                />
+                <span>{option.label}</span>
+              </label>
+            ))}
+            {inputs.map(field => (
+              <label key={field.id} className="block text-xs font-medium text-graphite">
+                {field.label}{field.unit ? <span className="font-normal text-muted"> ({field.unit})</span> : null}
+                <span className="ml-1 font-normal text-muted">
+                  {field.required ? question.required ? "Required" : "Required if answered" : "Optional"}
+                </span>
+                <input
+                  className="mt-1 w-full rounded-md border border-line bg-white px-2 py-1.5 text-sm text-ink"
+                  type="text"
+                  inputMode={field.kind === "number" ? "decimal" : undefined}
+                  value={field.value}
+                  required={field.required && !skipped}
+                  aria-invalid={field.invalid || undefined}
+                  placeholder={field.placeholder}
+                  disabled={!canSubmit}
+                  onChange={event => updateDraft(index, {
+                    ...draft, fields: { ...draft.fields, [field.id]: event.target.value }
+                  })}
+                  data-testid={`agent-answer-field-${question.id}-${field.id}`}
+                />
+                {field.invalid ? <span className="text-red-700">Enter a number such as 2.7 or 2,7.</span> : null}
+              </label>
+            ))}
+            {showText ? (
+              <label className="block text-xs font-medium text-graphite">
+                {textRequired ? "Details (required)" : options.length ? "Custom answer or additional context" : "Additional details"}
+                <textarea
+                  className="mt-1 w-full rounded-md border border-line bg-white px-3 py-2 text-sm text-ink outline-none focus:border-accent focus:ring-2 focus:ring-blue-100"
+                  rows={2}
+                  value={draft.freeText}
+                  required={textRequired}
+                  maxLength={2000}
+                  disabled={!canSubmit}
+                  onChange={event => updateDraft(index, { ...draft, freeText: event.target.value })}
+                  data-testid={questions.length === 1 ? "agent-answer-freeform" : `agent-answer-freeform-${question.id}`}
+                  placeholder={question.placeholder}
+                />
+              </label>
+            ) : null}
+          </fieldset>
+        );
+      })}
       <Button
         type="submit"
         size="sm"
         variant="primary"
-        disabled={!canSubmit || !canContinue}
+        disabled={!canContinue}
         data-testid="continue-agent"
         data-voice-answer={questionVoice ? "true" : undefined}
       >
@@ -849,13 +804,16 @@ export function GenerateActivityPanel({
   const elapsed = useActiveElapsed(activity);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const retryCardRef = useRef<HTMLDivElement>(null);
+  // The optimistic running state unmounts the active card before delivery is acknowledged.
+  const [submitted, setSubmitted] = useState<{ key: string; drafts: QuestionDraft[] }>();
 
+  const retryCode = activity.retryableError?.code;
   useEffect(() => {
-    if (!activity.retryableError) return;
+    if (!retryCode) return;
     retryCardRef.current?.scrollIntoView({ block: "end", behavior: "smooth" });
   }, [
     activity.runId,
-    activity.retryableError?.code,
+    retryCode,
     activity.retryableError?.createdAt
   ]);
 
@@ -878,15 +836,14 @@ export function GenerateActivityPanel({
   const latestInteraction = awaitingAnswer ? visibleMessages.slice().reverse().find(message => message.runId === activity.runId
     && ((message.role === "assistant" && message.kind === "question") || (message.role === "user" && message.kind === "answer"))) : undefined;
   const latestQuestion = latestInteraction?.kind === "question" ? latestInteraction : undefined;
-  const reportedQuestions = awaitingAnswer ? (runtime ? runtime.pendingQuestions : questionsFromActivity(activity)) : undefined;
-  const pendingQuestions = reportedQuestions?.length ? reportedQuestions : !runtime && awaitingAnswer ? latestQuestion?.questions : undefined;
+  const pendingQuestions = awaitingAnswer ? (runtime ? runtime.pendingQuestions : questionsFromActivity(activity)) : undefined;
   const pendingSignature = questionFormSignature(pendingQuestions);
   const questionSetId = questionEvent?.metadata?.questionSetId;
   // Keep the form mounted when its legacy event is followed by the canonical event for the same question.
   const questionAnchor = typeof questionSetId === "string" && precedingEvent?.type === "clarifying_questions"
     && precedingEvent.metadata?.questionSetId === undefined && questionFormSignature(precedingEvent.questions) === pendingSignature
     ? precedingEvent : questionEvent;
-  const activeQuestionKey = `${activity.runId}:current-question:${questionAnchor?.id ?? ""}:${pendingSignature}`;
+  const activeQuestionKey = `${activity.runId}:current-question:${questionAnchor?.id ?? latestQuestion?.id ?? ""}:${pendingSignature}`;
   let activeQuestion: AgentChatMessage | undefined;
   if (pendingQuestions?.length) {
     if (latestQuestion && questionFormSignature(latestQuestion.questions) === pendingSignature
@@ -899,6 +856,11 @@ export function GenerateActivityPanel({
       visibleMessages.push(activeQuestion);
     }
   }
+  const summaries = useMemo(() => answerSummaries(messages), [messages]);
+  const submitAnswers: SubmitQuestionForm = (answers, drafts) => {
+    setSubmitted({ key: activeQuestionKey, drafts });
+    onAnswer?.(answers);
+  };
   const destination = questionVoice && awaitingAnswer ? dialogueDestination({ runId: activity.runId,
     status: "needs_user_input",
     projectId: runtime?.request?.workspace?.projectId, vdtId: runtime?.request?.workspace?.vdtId,
@@ -907,8 +869,12 @@ export function GenerateActivityPanel({
   }) : undefined;
   const currentVoice = questionVoice && destination?.kind === "answer" && questionMatches(questionVoice.target, destination) ? questionVoice : undefined;
   const cancelInRetryCard = activity.retryableError !== undefined && activity.status === "needs_user_input";
-  const latestStatusMessage = [...messages].reverse().find((message) => message.kind === "status");
-  const publicStatus = latestStatusMessage?.status ?? activity.publicStatus;
+  const transcriptStatus = [...messages].reverse().find(message => message.kind === "status"
+    && (!runtime || message.runId === activity.runId))?.status;
+  // A previous transcript status must not hide local delivery progress or an error.
+  const publicStatus = activity.publicStatus && (!transcriptStatus
+    || Date.parse(activity.publicStatus.updatedAt) >= Date.parse(transcriptStatus.updatedAt))
+    ? activity.publicStatus : transcriptStatus;
   const resolvedPublicStatus = activity.status === "error" && activity.message
     ? {
         phase: "retryable_error" as const,
@@ -931,10 +897,12 @@ export function GenerateActivityPanel({
           <MessageBubble
             key={message === activeQuestion ? activeQuestionKey : message.id}
             message={message}
+            answerSummary={summaries.get(message)}
+            initialDrafts={message === activeQuestion && submitted?.key === activeQuestionKey ? submitted.drafts : undefined}
             canAnswer={message === activeQuestion}
             cancelled={activity.status === "cancelled"}
             questionVoice={message === activeQuestion ? currentVoice : undefined}
-            onAnswer={onAnswer}
+            onAnswer={submitAnswers}
           />
         ))}
       </div>
@@ -957,6 +925,8 @@ export function GenerateActivityPanel({
         showCancel={!cancelInToolbar && !cancelInRetryCard}
         onCancel={onCancel}
       />
+      <ActivityRevision activity={activity} />
+      <AgentCommandUndo runId={activity.runId} />
 
       {activity.status === "recovery_required" && onSavedCopy ? (
         <div>

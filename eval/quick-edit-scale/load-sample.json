@@ -1,0 +1,12 @@
+{
+  "timeUTC": "2026-12-13T11:26:18.620Z",
+  "machine": "arm64",
+  "cpu": 8,
+  "memoryGiB": 16,
+  "load": [
+    29.6015625,
+    16.18212890625,
+    8.6669921875
+  ],
+  "swap": "total = 6144.00M  used = 5356.38M  free = 787.62M  (encrypted)"
+}

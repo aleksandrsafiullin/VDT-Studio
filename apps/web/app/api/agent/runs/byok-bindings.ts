@@ -12,6 +12,7 @@ export const openAiBindingInputSchema = z.object({
 
 const PREFIX = "openai_byok_session_";
 const TTL_MS = 60_000;
+const RESEARCH_TTL_MS = 60 * 60_000;
 
 /** One-use server admission. Credentials stay in the immutable in-memory
  * definition, never in a public run request, discovery summary or SQLite. */
@@ -19,7 +20,7 @@ export class OpenAiSessionBindingRegistrar {
   private readonly pending = new Map<string, { dispose: () => void; timer: ReturnType<typeof setTimeout> }>();
   constructor(private readonly registry: AgentExecutionBindingRegistry) {}
 
-  admitProvider(input: ApiConnection, toolCatalogHash: string, capabilities?: ModelReasoningCapabilities) {
+  admitProvider(input: ApiConnection, toolCatalogHash: string, capabilities?: ModelReasoningCapabilities, enableResearch = false) {
     const { providerId, providerConfig } = resolveApiConnection(input);
     const selected = providerConfig.modelReasoning;
     if (typeof selected === "number" && selected >= (providerConfig.maxTokens ?? 8000) - 512)
@@ -34,7 +35,11 @@ export class OpenAiSessionBindingRegistrar {
       ...base, bindingId: `api_byok_session_${randomUUID().replaceAll("-", "")}`,
       ...(selected === undefined ? {} : { modelReasoning: selected }),
       capability: { ...base.capability, engineAdapterId: "api-byok-structured-turn-v1" },
-      modelEngineAdapter: { ...base.modelEngineAdapter, providerId, providerConfig: { ...config, ...reasoningConfig } }
+      modelEngineAdapter: {
+        ...base.modelEngineAdapter, providerId, providerConfig: { ...config, ...reasoningConfig },
+        ...(enableResearch && providerId === "openai_compatible" && config.baseUrl === "https://api.openai.com/v1"
+          ? { openAiResearchUntil: Date.now() + RESEARCH_TTL_MS } : {})
+      }
     });
   }
 
@@ -48,7 +53,7 @@ export class OpenAiSessionBindingRegistrar {
     return executionBindingSummary(definition);
   }
 
-  admit(input: z.infer<typeof openAiBindingInputSchema>, toolCatalogHash: string) {
+  admit(input: z.infer<typeof openAiBindingInputSchema>, toolCatalogHash: string, enableResearch = false) {
     const parsed = openAiBindingInputSchema.parse(input);
     if (this.pending.size >= 16) throw new Error("Too many pending OpenAI sessions. Wait a minute and try again.");
     const bindingId = `${PREFIX}${randomUUID().replaceAll("-", "")}`;
@@ -59,9 +64,11 @@ export class OpenAiSessionBindingRegistrar {
     const definition = {
       ...base, bindingId,
       capability: { ...base.capability, engineAdapterId: "openai-byok-structured-turn-v1" },
-      modelEngineAdapter: { ...base.modelEngineAdapter, providerConfig: {
-        baseUrl: "https://api.openai.com/v1", model: parsed.model, apiKey: parsed.apiKey
-      } }
+      modelEngineAdapter: {
+        ...base.modelEngineAdapter,
+        ...(enableResearch ? { openAiResearchUntil: Date.now() + RESEARCH_TTL_MS } : {}),
+        providerConfig: { baseUrl: "https://api.openai.com/v1", model: parsed.model, apiKey: parsed.apiKey }
+      }
     };
     return this.register(definition);
   }

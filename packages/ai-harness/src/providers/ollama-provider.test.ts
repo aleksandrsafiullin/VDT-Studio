@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { OllamaProvider } from "./ollama-provider";
+import { OllamaProvider, type OllamaAttemptTiming } from "./ollama-provider";
 
 const params = {
   taskType: "agent_decision" as const, input: {}, schema: z.object({ answer: z.string() }),
@@ -8,6 +8,82 @@ const params = {
 };
 
 describe("native Ollama structured provider", () => {
+  it("reports only numeric timings and native UTF-8 format size once per completed attempt", async () => {
+    const schema = { type: "object", description: "Секретный контракт" };
+    const timings: OllamaAttemptTiming[] = [];
+    const usage = vi.fn();
+    let now = 100;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      let attempts = 0;
+      const provider = new OllamaProvider({
+        baseUrl: "http://127.0.0.1:11434", model: "qwen3:8b",
+        observeTiming: timing => timings.push(timing), observeAttempt: usage,
+        prepareAgentRequest: request => ({ ...request, options: { num_ctx: 4_096, num_predict: 512 } }),
+        fetch: async (_url, init) => {
+          const first = ++attempts === 1;
+          now += first ? 41 : 25.5;
+          expect(Object.keys(JSON.parse(String(init?.body))).sort()).toEqual(["format", "messages", "model", "options", "stream"]);
+          return new Response([
+            JSON.stringify({ done: false, message: { thinking: "private thought" }, eval_count: 42 }),
+            JSON.stringify({
+              done: true, done_reason: first ? "length" : "stop",
+              message: { content: first ? "partial" : '{"answer":"ok"}' },
+              total_duration: 20_000_000, load_duration: 1_250_000,
+              prompt_eval_duration: 5_000_000, prompt_eval_count: 36, eval_duration: 12_200_000, eval_count: 9
+            })
+          ].join("\n"));
+        }
+      });
+      await expect(provider.completeStructured({ ...params, schema })).resolves.toEqual({ answer: "ok" });
+      const common = {
+        totalDurationMs: 20, loadDurationMs: 1.25, promptEvalDurationMs: 5, promptEvalCount: 36,
+        evalDurationMs: 12.2, evalCount: 9, schemaBytes: new TextEncoder().encode(JSON.stringify(schema)).byteLength
+      };
+      expect(timings).toStrictEqual([
+        { ...common, wallMs: 41, numCtx: 4_096, numPredict: 512 },
+        { ...common, wallMs: 25.5, numCtx: 16_384, numPredict: 1_024 }
+      ]);
+      expect(usage.mock.calls).toEqual([[{ inputUnits: 36, outputUnits: 9 }], [{ inputUnits: 36, outputUnits: 9 }]]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("keeps zeros, drops malformed metrics, and isolates diagnostic sink failures", async () => {
+    const observeTiming = vi.fn()
+      .mockImplementationOnce(() => { throw new Error("unavailable"); })
+      .mockRejectedValueOnce(new Error("unavailable"));
+    const provider = new OllamaProvider({
+      baseUrl: "http://127.0.0.1:11434", model: "qwen3:8b", observeTiming,
+      fetch: async () => Response.json({
+        done: true, message: { content: '{"answer":"ok"}' },
+        total_duration: "private", load_duration: 0, eval_duration: -1, prompt_eval_count: 2.5, eval_count: 0
+      })
+    });
+    for (let i = 0; i < 2; i++) {
+      await expect(provider.completeStructured(params)).resolves.toEqual({ answer: "ok" });
+    }
+    expect(observeTiming).toHaveBeenCalledTimes(2);
+    expect(observeTiming.mock.calls[0]?.[0]).toStrictEqual({
+      wallMs: expect.any(Number), numCtx: 16_384, numPredict: 8_000, schemaBytes: 6,
+      totalDurationMs: null, loadDurationMs: 0, promptEvalDurationMs: null, promptEvalCount: null,
+      evalDurationMs: null, evalCount: 0
+    });
+  });
+
+  it("omits timings for unfinished streams and invalid frames after done", async () => {
+    const observeTiming = vi.fn();
+    for (const stream of ['{"done":false}', '{"done":true}\n{"done":false}']) {
+      const provider = new OllamaProvider({
+        baseUrl: "http://127.0.0.1:11434", model: "qwen3:8b", observeTiming,
+        fetch: async () => new Response(stream)
+      });
+      await expect(provider.completeStructured(params)).rejects.toThrow(/before completing|after its completed/);
+    }
+    expect(observeTiming).not.toHaveBeenCalled();
+  });
+
   it("assembles split UTF-8 stream frames and requires an explicit completion", async () => {
     const bytes = new TextEncoder().encode([
       JSON.stringify({ message: { content: '{"answer":"готов' }, done: false }),

@@ -60,8 +60,18 @@ export interface ResumeCheckpointProviderDescriptor {
   readonly securityConstraint: string;
 }
 
+/** Run-scoped host projection. The private proposal name has no Gateway
+ * authority. Only validated catalog calls are ever passed to executeTool. */
+export interface CheckpointProposalPlan {
+  open(infer: (prompt: string, proposalName: string) => Promise<CheckpointTurn>): Promise<CheckpointTurn | undefined>;
+  next(results: readonly VdtGatewayToolResult[]): Promise<CheckpointTurn | undefined>;
+}
+
 export interface ResumeCheckpointEnvironment {
+  proposalPlan?: CheckpointProposalPlan;
   readonly environmentId: string;
+  /** Opaque host nonce for restoring the original cwd of a prestarted CLI. */
+  readonly workspaceNonce?: string;
   readonly privateWorkspacePath: string;
   readonly privateStatePath: string;
   readonly trustedSubscriptionAuthHomePath?: string;
@@ -80,6 +90,10 @@ export interface ResumeCheckpointSegmentInput {
   readonly signal: AbortSignal;
   /** When true, Codex argv includes `--search` (force on). Never a disable switch. */
   readonly forceNativeWebSearch?: boolean;
+  /** Isolated reviews must disable both cached and live Codex searches. */
+  readonly disableNativeWebSearch?: boolean;
+  /** A one-shot review has no durable Codex thread or format correction. */
+  readonly isolatedReview?: boolean;
 }
 
 export interface ResumeCheckpointSegmentResult {
@@ -106,6 +120,7 @@ export interface ResumeCheckpointTransport {
 export interface ResumeCheckpointEnvironmentFactoryInput {
   readonly binding: AgentSessionBinding;
   readonly recovery: boolean;
+  readonly workspaceNonce?: string;
   readonly signal: AbortSignal;
 }
 
@@ -468,8 +483,9 @@ function assertCheckpointEnvironment(
   environment: ResumeCheckpointEnvironment,
   descriptor: ResumeCheckpointProviderDescriptor
 ): void {
-  const prefix = environmentPrefix(environment, descriptor);
-  if (!checkpoint.lastConfirmedInput?.cursor.startsWith(`${prefix}:`)) {
+  const segment = parseSegmentNumber(checkpoint, descriptor);
+  if (checkpoint.lastConfirmedInput?.cursor !== segmentCursor(environment, descriptor, "input", segment)
+    || checkpoint.lastConfirmedOutput?.cursor !== segmentCursor(environment, descriptor, "output", segment)) {
     throw prefixedError(
       descriptor,
       "ENVIRONMENT_MISMATCH",
@@ -484,7 +500,8 @@ function segmentCursor(
   direction: "input" | "output",
   segment: number
 ): string {
-  return `${environmentPrefix(environment, descriptor)}:${direction}:${segment}`;
+  const suffix = environment.workspaceNonce ? `:warm-${environment.workspaceNonce}` : "";
+  return `${environmentPrefix(environment, descriptor)}${suffix}:${direction}:${segment}`;
 }
 
 function parseSegmentNumber(checkpoint: AgentEngineCheckpoint, descriptor: ResumeCheckpointProviderDescriptor): number {
@@ -512,7 +529,7 @@ export const SHARED_PROMPT_RULES = Object.freeze({
 
 /** Restated on every resume delta so a tool refusal cannot collapse the JSON envelope. */
 export const SHARED_RESUME_CONSTRAINTS = Object.freeze({
-  response: `${SHARED_PROMPT_RULES.envelope} ${SHARED_PROMPT_RULES.actionTypes} After a recoverable tool result, continue with action.type action_batch, user.ask, or final. Write any stated assumptions in assistantMessage only — never as action.type.`,
+  response: `${SHARED_PROMPT_RULES.envelope} Use exactly three top-level keys on every turn, including the final reply: protocolVersion, assistantMessage, action. Copy protocolVersion from this request. ${SHARED_PROMPT_RULES.actionTypes} After a recoverable tool result, continue with action.type action_batch, user.ask, or final. Write any stated assumptions in assistantMessage only — never as action.type.`,
   research: `${AGENT_NATIVE_WEB_SEARCH_PROVENANCE_PROMPT_RULE} ${AGENT_RESEARCH_UNCONFIGURED_PROMPT_RULE} ${AGENT_RESEARCH_PROVIDER_FAILED_PROMPT_RULE}`,
   data: SHARED_PROMPT_RULES.data,
   sourceInputs: SHARED_PROMPT_RULES.sourceInputs
@@ -597,6 +614,7 @@ class ResumeCheckpointSession implements AgentRunSession {
   readonly #abortController = new AbortController();
   readonly #hostAbortListener: () => void;
   #pendingTurn: CheckpointTurn | null;
+  #proposal: { plan: CheckpointProposalPlan; fullContext: string } | undefined;
   #pendingDelta: CheckpointDelta | null;
   #lastInput: AgentEngineCheckpoint["lastConfirmedInput"];
   #lastOutput: AgentEngineCheckpoint["lastConfirmedOutput"];
@@ -632,6 +650,7 @@ class ResumeCheckpointSession implements AgentRunSession {
     maxSegments: number;
     isCheckpointHash: (value: string) => boolean;
     pendingTurn?: CheckpointTurn;
+    proposal?: { plan: CheckpointProposalPlan; fullContext: string };
     pendingDelta?: CheckpointDelta;
     lastInput: AgentEngineCheckpoint["lastConfirmedInput"];
     lastOutput: AgentEngineCheckpoint["lastConfirmedOutput"];
@@ -657,6 +676,7 @@ class ResumeCheckpointSession implements AgentRunSession {
     this.#maxSegments = input.maxSegments;
     this.#isCheckpointHash = input.isCheckpointHash;
     this.#pendingTurn = input.pendingTurn ?? null;
+    this.#proposal = input.proposal;
     this.#pendingDelta = input.pendingDelta ?? null;
     this.#lastInput = input.lastInput;
     this.#lastOutput = input.lastOutput;
@@ -690,20 +710,50 @@ class ResumeCheckpointSession implements AgentRunSession {
     const counters = new CliSessionPerformanceCounters();
     const forceNativeWebSearch = researchModeForcesNativeWebSearch(input.start.initialContext);
     const prompt = buildInitialPrompt(input.descriptor, input.start, input.allowedToolNames);
-    const exchangeId = `${input.descriptor.cliName}-segment-1`;
+    let exchangeId = `${input.descriptor.cliName}-segment-1`;
+    let dispatchedPrompt = prompt;
     let result: ResumeCheckpointSegmentResult;
+    let proposal: { plan: CheckpointProposalPlan; fullContext: string } | undefined;
+    const base = {
+      environment: input.environment, model: input.start.binding.modelId, signal: input.host.signal,
+      ...(forceNativeWebSearch ? { forceNativeWebSearch: true } : {})
+    };
     try {
-      result = await input.transport.executeSegment({
-        mode: "open",
-        environment: input.environment,
-        model: input.start.binding.modelId,
-        prompt,
-        signal: input.host.signal,
-        ...(forceNativeWebSearch ? { forceNativeWebSearch: true } : {})
-      }, input.allowedToolNames);
+      const plan = !forceNativeWebSearch && input.environment.proposalPlan;
+      let offered: ResumeCheckpointSegmentResult | undefined;
+      const turn = plan && await plan.open(async (compactPrompt, proposalName) => {
+        dispatchedPrompt = compactPrompt;
+        offered = await input.transport.executeSegment({ ...base, mode: "open", prompt: compactPrompt }, [proposalName]);
+        return offered.turn;
+      });
+      if (offered && plan && turn && !offered.nativeWebSearch) {
+        proposal = { plan, fullContext: prompt };
+        result = { ...offered, turn };
+      } else if (offered) {
+        // Only a completed and parsed abstention can continue. A failed or
+        // ambiguous provider call propagates without retrying the request.
+        recordTransportSegmentSuccess(counters, input.transport, { ...offered, mode: "open" });
+        if (counters.segmentCount >= input.maxSegments) {
+          throw Object.assign(new Error("No checkpoint segment remains for a full response."), {
+            code: `MAX_${input.descriptor.errorPrefix}_SEGMENTS_EXCEEDED`
+          });
+        }
+        exchangeId = `${input.descriptor.cliName}-segment-2`;
+        dispatchedPrompt = prompt;
+        const continued = await input.transport.executeSegment({
+          ...base, mode: "resume", expectedSessionId: offered.sessionId, prompt
+        }, input.allowedToolNames);
+        if (continued.sessionId !== offered.sessionId) {
+          throw prefixedError(input.descriptor, "SESSION_MISMATCH", "The proposal and full checkpoint have different session IDs.");
+        }
+        result = { ...continued, ...(offered.nativeWebSearch && !continued.nativeWebSearch
+          ? { nativeWebSearch: offered.nativeWebSearch } : {}) };
+      } else {
+        result = await input.transport.executeSegment({ ...base, mode: "open", prompt }, input.allowedToolNames);
+      }
     } catch (error) {
       if (!isModelContractViolation(error)) throw error;
-      recordTransportSegmentFailure(counters, input.transport, error);
+      recordTransportSegmentFailure(counters, input.environment.workspaceNonce ? {} : input.transport, error);
       const failure = pendingOpenFailureFromError(
         error,
         `${input.descriptor.errorPrefix}_PROTOCOL_INVALID`,
@@ -722,15 +772,15 @@ class ResumeCheckpointSession implements AgentRunSession {
         maxSegments: input.maxSegments,
         isCheckpointHash: input.isCheckpointHash,
         lastInput: {
-          cursor: segmentCursor(input.environment, input.descriptor, "input", 1),
-          contentHash: hashText(prompt)
+          cursor: segmentCursor(input.environment, input.descriptor, "input", counters.segmentCount + 1),
+          contentHash: hashText(dispatchedPrompt)
         },
         lastOutput: {
-          cursor: segmentCursor(input.environment, input.descriptor, "output", 1),
+          cursor: segmentCursor(input.environment, input.descriptor, "output", counters.segmentCount + 1),
           contentHash: hashText(failure.message)
         },
         activeExchange: { exchangeId, stableCallKey: exchangeId, state: "ambiguous" },
-        segmentCount: 1,
+        segmentCount: counters.segmentCount + 1,
         firstUserFacingEvent: false,
         counters,
         forceNativeWebSearch,
@@ -738,7 +788,7 @@ class ResumeCheckpointSession implements AgentRunSession {
       });
     }
     recordTransportSegmentSuccess(counters, input.transport, {
-      mode: "open",
+      mode: counters.segmentCount ? "resume" : "open",
       sessionId: result.sessionId,
       ...(result.processSpawnCount !== undefined ? { processSpawnCount: result.processSpawnCount } : {}),
       ...(result.inferenceMs !== undefined ? { inferenceMs: result.inferenceMs } : {}),
@@ -757,12 +807,13 @@ class ResumeCheckpointSession implements AgentRunSession {
       maxSegments: input.maxSegments,
       isCheckpointHash: input.isCheckpointHash,
       pendingTurn: result.turn,
+      ...(proposal ? { proposal } : {}),
       lastInput: {
-        cursor: segmentCursor(input.environment, input.descriptor, "input", 1),
+        cursor: segmentCursor(input.environment, input.descriptor, "input", counters.segmentCount),
         contentHash: result.inputHash
       },
       lastOutput: {
-        cursor: segmentCursor(input.environment, input.descriptor, "output", 1),
+        cursor: segmentCursor(input.environment, input.descriptor, "output", counters.segmentCount),
         contentHash: result.outputHash
       },
       activeExchange: {
@@ -770,7 +821,7 @@ class ResumeCheckpointSession implements AgentRunSession {
         stableCallKey: exchangeId,
         state: "completed"
       },
-      segmentCount: 1,
+      segmentCount: counters.segmentCount,
       firstUserFacingEvent: false,
       counters,
       forceNativeWebSearch,
@@ -948,6 +999,13 @@ class ResumeCheckpointSession implements AgentRunSession {
         if (this.#abortController.signal.aborted) return;
         let turn = this.#pendingTurn;
         this.#pendingTurn = null;
+        if (!turn && this.#proposal && this.#pendingDelta?.type === "tool_results") {
+          // Revalidate the live revision and the exact prior receipt after
+          // the supervisor checkpoint. Local projections are not model calls.
+          turn = await this.#proposal.plan.next(this.#pendingDelta.results) ?? null;
+          if (this.#closed || this.#terminal || this.#abortController.signal.aborted) return;
+          if (turn) this.#pendingDelta = null;
+        }
         if (!turn) {
           const delta = this.#pendingDelta;
           if (!delta) {
@@ -969,19 +1027,21 @@ class ResumeCheckpointSession implements AgentRunSession {
           const exchangeId = `${d.cliName}-segment-${nextSegment}`;
           this.#activeExchange = { exchangeId, stableCallKey: exchangeId, state: "in_flight" };
           try {
+            const prompt = this.#proposal
+              ? canonicalJson({ originalTask: JSON.parse(this.#proposal.fullContext), delta, constraints: SHARED_RESUME_CONSTRAINTS })
+              : buildResumePrompt(d, delta);
+            this.#proposal = undefined;
             const result = await this.#transport.executeSegment({
               mode: "resume",
               environment: this.#environment,
               model: this.#binding.modelId,
-              prompt: buildResumePrompt(d, delta),
+              prompt,
               expectedSessionId: this.#binding.externalSessionId!,
               signal: this.#abortController.signal,
               ...(this.#forceNativeWebSearch ? { forceNativeWebSearch: true } : {})
             }, this.#allowedToolNames);
             if (result.sessionId !== this.#binding.externalSessionId) {
-              const mismatch = prefixedError(d, "SESSION_MISMATCH", `${d.cliLabel} resume returned a different opaque session ID.`);
-              recordTransportSegmentFailure(this.#counters, this.#transport, mismatch);
-              throw mismatch;
+              throw prefixedError(d, "SESSION_MISMATCH", `${d.cliLabel} resume returned a different opaque session ID.`);
             }
             recordTransportSegmentSuccess(this.#counters, this.#transport, {
               mode: "resume",
@@ -1005,7 +1065,7 @@ class ResumeCheckpointSession implements AgentRunSession {
             this.#pendingNativeWebSearch = result.nativeWebSearch;
             turn = result.turn;
           } catch (error) {
-            recordTransportSegmentFailure(this.#counters, this.#transport, error);
+            recordTransportSegmentFailure(this.#counters, this.#environment.workspaceNonce ? {} : this.#transport, error);
             this.#activeExchange = { exchangeId, stableCallKey: exchangeId, state: "ambiguous" };
             const code = errorCode(error, `${d.errorPrefix}_PROCESS_FAILED`);
             if (code === "SECURITY_BOUNDARY_BREACH") this.#terminal = true;
@@ -1052,6 +1112,7 @@ class ResumeCheckpointSession implements AgentRunSession {
             messageId: turn.assistantMessage.messageId,
             text: turn.assistantMessage.text
           };
+          if (this.#closed || this.#terminal || this.#abortController.signal.aborted) return;
         }
 
         if (turn.action.type === "final") {
@@ -1086,6 +1147,9 @@ class ResumeCheckpointSession implements AgentRunSession {
           return;
         }
 
+        if (turn.action.batch.calls.some(call => !this.#allowedToolNames.includes(call.toolName))) {
+          throw prefixedError(d, "TOOL_NOT_ALLOWED", "Checkpoint requested a tool outside the admitted catalog.");
+        }
         const execution = await this.#executeBatch(turn.action.batch);
         if (execution.pause === "waiting_user") {
           const decision = evaluateWaitingUserAskPayload({
@@ -1141,6 +1205,17 @@ class ResumeCheckpointSession implements AgentRunSession {
           results: execution.results
         };
         yield { type: "checkpoint_requested", reason: `${d.sessionSlug}_action_batch_completed` };
+        if (this.#closed || this.#terminal || this.#abortController.signal.aborted) return;
+        if (this.#finishReceipt && execution.verifiedFinalText) {
+          this.#terminal = true;
+          yield {
+            type: "final",
+            messageId: `${d.cliName}-final-${hashText(this.#finishReceipt.receiptId).slice(7, 31)}`,
+            finishReceiptId: this.#finishReceipt.receiptId,
+            text: execution.verifiedFinalText
+          };
+          return;
+        }
         if (execution.pause === "waiting_approval") {
           this.#paused = true;
           return;
@@ -1155,7 +1230,9 @@ class ResumeCheckpointSession implements AgentRunSession {
     results: readonly VdtGatewayToolResult[];
     pause: "waiting_user" | "waiting_approval" | null;
     pausedCall: VdtGatewayToolCall | null;
+    verifiedFinalText: string | undefined;
   }> {
+    let verifiedFinalText: string | undefined;
     const d = this.#descriptor;
     const results: VdtGatewayToolResult[] = [];
     let pause: "waiting_user" | "waiting_approval" | null = null;
@@ -1207,6 +1284,9 @@ class ResumeCheckpointSession implements AgentRunSession {
             state: "verified",
             receiptHash: payload.receiptHash
           };
+          if (this.#proposal && result.resultCode === "FINISH_VERIFIED" && typeof payload.verifiedFinalText === "string"
+            && payload.verifiedFinalText.trim() && Buffer.byteLength(payload.verifiedFinalText, "utf8") <= 8_000
+            && !payload.verifiedFinalText.includes("\0")) verifiedFinalText = payload.verifiedFinalText;
         }
       }
       if (result.status === "waiting_user" || result.status === "waiting_approval") {
@@ -1217,7 +1297,7 @@ class ResumeCheckpointSession implements AgentRunSession {
       if (result.status === "failed") break;
     }
     this.#activeToolCall = null;
-    return { results: Object.freeze(results), pause, pausedCall };
+    return { results: Object.freeze(results), pause, pausedCall, verifiedFinalText };
   }
 }
 
@@ -1286,9 +1366,13 @@ export class ResumeCheckpointEngine implements ExternalCliAgentEngine {
     const checkpoint = agentEngineCheckpointSchema.parse(checkpointInput);
     const binding = assertBinding(await this.#options.resolveBinding(checkpoint), this.capability, this.#descriptor);
     assertCheckpointBinding(checkpoint, binding, this.#descriptor);
+    // Only a fixed-length token can select an alternate cwd. Its identity is
+    // hashed with the durable binding and checked before any model exchange.
+    const workspaceNonce = checkpoint.lastConfirmedInput?.cursor.match(/:warm-([a-f0-9]{32}):input:\d+$/u)?.[1];
     const environment = await this.#options.sessionEnvironmentFactory({
       binding: structuredClone(binding),
       recovery: true,
+      ...(workspaceNonce ? { workspaceNonce } : {}),
       signal: host.signal
     });
     try {

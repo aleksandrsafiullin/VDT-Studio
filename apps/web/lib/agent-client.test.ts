@@ -1,8 +1,38 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAgentClient } from "./agent-client";
+import { expectedStartRunId } from "./agent-start-ticket";
 import { clearSupportErrors, readSupportErrors } from "./support-error-events";
 
 afterEach(() => { vi.unstubAllGlobals(); clearSupportErrors(); });
+
+it.each(["lost", "truncated", "gateway"] as const)("reconciles a %s start response without a second POST", async failure => {
+  const fetcher = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      if (failure === "lost") throw new TypeError("Lost response");
+      return new Response("{", { status: failure === "truncated" ? 200 : 502 });
+    }
+    const runId = await expectedStartRunId(new Headers(init?.headers).get("x-vdt-start-id")!);
+    return Response.json({ ok: true, runId, snapshot: { runId } });
+  });
+  const dispatched = vi.fn();
+  const response = await createAgentClient(fetcher).startRun({
+    mode: "generate_vdt", input: { rootKpi: "Output" }, executionBindingId: "test_binding"
+  }, dispatched);
+  const [post, check] = fetcher.mock.calls;
+  const ticket = dispatched.mock.calls[0]![0];
+  expect(response.runId).toBe(await expectedStartRunId(ticket.id));
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(post![1]?.headers).toMatchObject({ "x-vdt-start-id": ticket.id });
+  expect(check).toEqual(["/api/agent/runs", expect.objectContaining({
+    cache: "no-store", headers: { "x-vdt-start-id": ticket.id, "x-vdt-start-hash": ticket.hash }
+  })]);
+  expect(check![1]?.body).toBeUndefined();
+});
+
+it("does not attach a different run even if the lookup response is internally consistent", async () => {
+  const client = createAgentClient(async () => Response.json({ ok: true, runId: "other", snapshot: { runId: "other" } }));
+  await expect(client.recoverStart({ id: crypto.randomUUID(), hash: "a".repeat(64) })).rejects.toThrow("could not be confirmed");
+});
 
 it("records only a known recovery code for diagnostics while preserving the request error", async () => {
   const fetcher = vi.fn(async () => Response.json({ error: { code: "MODEL_AGENT_OWNER_ALIVE", message: "Private owner data /Users/person/profile" } }, { status: 409 }));

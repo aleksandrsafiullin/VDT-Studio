@@ -26,7 +26,7 @@ export {
   type ResearchProviderEnv,
   type ResearchProviderResolverOptions
 } from "./research-providers";
-export { researchProviderStatus } from "./research-tools";
+export { createSearchWebTool, researchProviderStatus } from "./research-tools";
 export type { ResearchProvider, ResearchPurpose, ResearchSearchResult, ResearchSourceDocument } from "./research-tools";
 
 export interface DefaultToolRegistryOptions {

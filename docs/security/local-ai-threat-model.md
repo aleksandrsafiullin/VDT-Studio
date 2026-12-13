@@ -1,5 +1,36 @@
 # Local AI And Data Threat Model
 
+## Review and release-check boundaries
+
+Review evidence can contain the current user request, business context,
+corrections and project facts. Send it only through the selected connection.
+The separate request has no Gateway, approval or search authority. Treat
+review output as untrusted data. Reject malformed replies and stale results.
+The local recovery proof binds the exact request to one start identifier.
+A manual GitHub update check shares normal network metadata with GitHub.
+It sends no project, chat, local credentials or installation ID. The host
+uses a fixed repository, bounds pages, bytes and time, and refuses redirects.
+The app offers a release link and does not run an installer.
+
+## Warm CLI processes on trusted development hosts
+
+The same-origin selection endpoint accepts an existing Claude or Codex
+binding ID or null. It cannot set credentials, arguments, model strings,
+workspace paths or prompts. A standby has no user task. Checkout is
+exclusive. The host rechecks environment values and file metadata before
+handoff. File metadata cannot attest to every operating-system login change.
+
+The Claude stream disables tools, hooks, slash commands, Chrome and foreign
+MCP servers. Codex disables native tools and requires the returned read-only
+sandbox, no approvals, no environments and no inherited instructions. It
+uses a temporary auth link and a separate VDT session store. A private
+rollout may outlive a worker to support recovery. A hard host crash can
+leave temporary files behind. Claude still uses the trusted login home.
+No hard credential or platform isolation claim follows from process reuse.
+Unexpected tool activity, mismatched identities and ambiguous exchanges
+stop dispatch. [ADR-017](../adr/ADR-017-prestarted-cli-sessions.md) records
+the remaining limitations.
+
 ## Apple AI and speech preview
 
 The macOS host admits fixed, canonical helper paths from the sealed application
@@ -48,6 +79,17 @@ tokens; mismatched versions cannot establish process death. No request,
 environment-provided identity or legacy PID is promoted into trusted evidence.
 The failed owner-less installed run remains eligible only for saved-copy
 continuation. Mac/Linux retain their original failed-probe caching behavior.
+
+## Bounded baseline edits
+
+Direct OpenAI and Ollama can receive the user's instruction, current
+numbers, identifiers, labels, units and goal for an eligible proposal.
+Use an approved provider for that data. A model response grants no write
+authority. For groups, only the live host resolves the exact input list
+and verbatim evidence against the current builder revision. One validated
+group uses the existing mutation pipeline. A deferred response cannot
+expand a recognized single edit to an unrelated node or scenario. Stale
+or incomplete proposals cannot continue the compact sequence.
 
 ## Loopback model admission
 
@@ -269,13 +311,15 @@ this encoding. If normal and compact writes both fail, no new request is sent.
 
 ## Automatic chat starters
 
-Opening a VDT in an empty conversation with a connected model sends a bounded
-tree summary through that selected connection. It contains KPI names, types,
-formula excerpts, tree links and coverage flags. It excludes underlying file
-rows, source contents and chat history. Tree fields are model data. The result
-contains three editable chat drafts. The application dispatches no tool calls
-and makes no graph changes. Packaged Cursor uses the selected managed profile and
-its qualified process isolation.
+The editor derives drafts locally. Opening a VDT, selecting or hovering a KPI
+does not send its graph for generation. Availability and capability checks can
+contact the selected vendor. New model-backed suggestions require an explicit
+request. The separate one-shot starter API retains its own input contract.
+
+Only a bounded, filtered list from the previous answer can accompany an explicit
+reference to an option in the same supported binding. The text is untrusted
+and excluded from user evidence. No attachment, credentials or session token
+are transferred by the option projection.
 
 ## Smart KPI bounded preparation (partial product integration)
 
@@ -347,7 +391,7 @@ The host derives file ownership from the admitted run and validates immutable re
 
 The portable VDT JSON browser import bounds the file to 4 MiB and 32 nested levels. Before review and submission, the client detaches external source definitions, mappings and file catalog references from the model and its named versions. The user confirms creation of a new VDT in the active workspace. The creation endpoint retains its server-side model validation and workspace revision checks.
 
-An explicitly admitted OpenAI research session retains its key only inside a provider closure in trusted-local process memory for at most one hour (timer plus lazy expiry), with fixed Responses endpoint, `store:false`, required search and cited-result checks. No env/file key writes or public key projection are introduced. Explicit environment research configuration takes precedence. This is not hosted multi-user credential authorization. Codex private output-schema files contain only the public wire contract/allowlisted tool names, use owner-only creation and are removed after child completion. Serialized arguments still face canonical validation. Shell feature disabling and schema framing do not establish hard native tool isolation.
+Direct OpenAI research uses the same private credential as the owning one-use binding. Search authorization is checked per call for the matching run and expires one hour after admission. The credential can remain in process memory for normal model execution until the binding is released. No process-wide last-key fallback exists. Off on a submitted instruction aborts active Gateway search and prevents new calls. This cannot recall previously transmitted requests or change CLI-native network permissions. Explicit environment research configuration takes precedence. This is not hosted multi-user credential authorization. Codex private output-schema files contain only the public wire contract/allowlisted tool names, use owner-only creation and are removed after child completion. Serialized arguments still face canonical validation. Shell feature disabling and schema framing do not establish hard native tool isolation.
 
 
 Last reviewed against the working tree: **2026-07-24**.

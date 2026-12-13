@@ -1,5 +1,8 @@
+import { createHash } from "node:crypto";
+import { validStartHash, validStartId } from "@/lib/agent-start-ticket";
 import { isAdaptiveReasoningOffer } from "./adaptive-reasoning";
 import { AppleTransportError } from "@vdt-studio/local-runner/apple-foundation-models";
+import { CLAUDE_CHECKPOINT_AUTH_EXPIRED, errorCodeOf } from "@vdt-studio/model-bridge/node";
 import { isCurrentHarnessSession } from "./harness-session-bindings";
 import {
   agentStartRequestSchema,
@@ -37,17 +40,46 @@ import { openAgentRunPersistenceDatabase } from "./persistence";
 import { bindStartConversation, presentConversation } from "./conversation-context";
 import { compactPublicAgentSnapshot } from "./public-snapshot";
 import { pinAvailableSkill, resolveVdtSkill } from "@vdt-studio/vdt-agent";
-import { requireVdt } from "../../skills/service";
+import { preliminarySkillContext, requireStoredVdtScope } from "../../skills/service";
 import { bindUserInstructions } from "./personalisation";
 import { isOpenAiSessionBinding, openAiSessionBindings } from "./byok-bindings";
 import {
   PublicSupervisorRunError,
+  compactSupervisorAwareSnapshot,
   externalCliDisplayName,
   startExternalCliAgentRun,
   startStructuredModelAgentRun
 } from "./supervisor-runtime";
 
+// Only live admissions occupy memory. The durable run and its private
+// request hash are the authority for replays, including after a restart.
+const admitting = new Map<string, Promise<Response>>();
+const startRunId = (id: string) => "start_" + createHash("sha256").update("vdt-agent-start-v1:" + id).digest("hex").slice(0, 32);
+
+async function recoverStart(runId: string, hash: string): Promise<Response> {
+  try {
+    if (!agentRuntime.store.has(runId)) return jsonError("No accepted start was found.", 404, "START_NOT_FOUND");
+    if (agentRuntime.store.getState(runId).startRequestHash !== hash) {
+      return jsonError("This start ID belongs to a different request.", 409, "START_MISMATCH");
+    }
+    const snapshot = await compactSupervisorAwareSnapshot(agentRuntime.store.getSnapshot(runId));
+    return Response.json({ ok: true, runId, snapshot: presentConversation(snapshot) }, { headers: { "cache-control": "no-store" } });
+  } catch {
+    return jsonError("Could not check the submitted request.", 503, "START_LOOKUP_FAILED");
+  }
+}
+
 export async function GET(request: Request) {
+  const id = request.headers.get("x-vdt-start-id");
+  if (id !== null) {
+    const hash = request.headers.get("x-vdt-start-hash");
+    if (!resolveTrustedStorageWriteMode() || !validStartId(id) || !validStartHash(hash)) {
+      return jsonError("Invalid start receipt.", 400, "START_INVALID");
+    }
+    const runId = startRunId(id);
+    await admitting.get(runId)?.catch(() => undefined);
+    return recoverStart(runId, hash);
+  }
   await ensureServerManagedExecutionBindings();
   if (request.headers.get("x-vdt-skip-packaged-cursor-discovery") !== "1") await refreshPackagedCursorConnection();
   const bindings = agentExecutionBindingRegistry.summaries()
@@ -79,9 +111,36 @@ export async function POST(request: Request) {
     ));
   }
 
-  let raw: unknown;
+  const id = request.headers.get("x-vdt-start-id");
+  if (id === null) return admitStart(request);
+  if (!validStartId(id)) return jsonError("Invalid start ID.", 400, "START_INVALID");
+  const runId = startRunId(id);
+  const pending = admitting.get(runId);
+  if (pending) {
+    await pending.catch(() => undefined);
+    return replayStart(request, id, runId);
+  }
+  if (admitting.size >= 128) return jsonError("Too many pending starts.", 503, "START_BUSY");
+  const admission = admitStart(request, { id, runId });
+  admitting.set(runId, admission);
+  try { return await admission; }
+  finally { admitting.delete(runId); }
+}
+
+function requestHash(id: string, body: string) {
+  return createHash("sha256").update(id + "\n" + body).digest("hex");
+}
+
+async function replayStart(request: Request, id: string, runId: string) {
+  return recoverStart(runId, requestHash(id, await request.text()));
+}
+
+async function admitStart(request: Request, receipt?: { id: string; runId: string }) {
+  let raw: unknown, hash: string | undefined;
   try {
-    raw = await request.json();
+    const body = await request.text();
+    raw = JSON.parse(body);
+    if (receipt) hash = requestHash(receipt.id, body);
   } catch {
     return jsonError("Request body must be valid JSON.");
   }
@@ -92,6 +151,7 @@ export async function POST(request: Request) {
     return jsonError(issue ? formatZodIssue(issue) : "Invalid agent start request.");
   }
 
+  if (receipt && hash && agentRuntime.store.has(receipt.runId)) return recoverStart(receipt.runId, hash);
   await ensureServerManagedExecutionBindings();
   if ("executionBindingId" in parsed.data && parsed.data.executionBindingId.startsWith("cursor_desktop_")) {
     await refreshPackagedCursorConnection();
@@ -108,6 +168,7 @@ export async function POST(request: Request) {
   let resolved: ReturnType<typeof resolveAgentStartRequest>;
   try {
     resolved = resolveAgentStartRequest(parsed.data as VdtAgentPublicStartRequest);
+    if (receipt && hash) agentRuntime.store.bindStart(resolved.request, receipt.runId, hash);
     if ((resolved.request.outcome || resolved.request.outcomeSelection) && (!resolved.binding
       || (!isStructuredModelExecutionBinding(resolved.binding) && !isExternalCliExecutionBinding(resolved.binding)))) {
       return jsonError(
@@ -117,7 +178,9 @@ export async function POST(request: Request) {
       );
     }
     const workspace = resolved.request.workspace;
-    if (workspace?.vdtId) requireVdt(workspace.projectId, workspace.vdtId);
+    const projectScope = workspace?.vdtId
+      ? requireStoredVdtScope(workspace.projectId, workspace.vdtId).project
+      : workspace ?? {};
     if (workspace?.vdtId) {
       const database = openAgentRunPersistenceDatabase(process.cwd());
       try {
@@ -140,9 +203,14 @@ export async function POST(request: Request) {
         resolved.request.input.skillSelection = pin;
       }
     } else {
+      const { input } = resolved.request;
       const { pin } = await resolveVdtSkill({
         ...(workspace?.vdtId ? { projectId: workspace.projectId, vdtId: workspace.vdtId } : {}),
-        rootKpi: resolved.request.input.rootKpi ?? resolved.request.input.prompt ?? "Value driver tree"
+        rootKpi: input.rootKpi ?? input.prompt ?? "Value driver tree",
+        context: preliminarySkillContext(projectScope, {
+          industry: input.industry?.trim() || input.project?.industry,
+          businessContext: input.businessContext?.trim() || input.project?.businessContext
+        })
       });
       resolved.request.input.skillSelection = pin;
     }
@@ -209,6 +277,9 @@ export async function POST(request: Request) {
       });
       return Response.json({ ok: true, runId: snapshot.runId, snapshot: presentConversation(snapshot) });
     } catch (error) {
+      if (resolved.binding.capability.backendId === "claude_subscription" && errorCodeOf(error) === CLAUDE_CHECKPOINT_AUTH_EXPIRED.code) {
+        return jsonError(CLAUDE_CHECKPOINT_AUTH_EXPIRED.message, 401, "AUTHENTICATION_REQUIRED");
+      }
       if (error instanceof PublicSupervisorRunError) {
         return jsonError(error.message, error.status, error.code);
       }

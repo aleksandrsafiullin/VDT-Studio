@@ -44,6 +44,48 @@ describe("probeCodexAuth", () => {
     });
     expect(result.status).toBe("ready");
     expect(result.authSummary).toMatch(/authenticated/i);
+    expect(result.authSummary).toMatch(/unknown/i);
+    expect(result.authSummary).not.toMatch(/ChatGPT|subscription/i);
+  });
+
+  it.each([
+    ['{"loggedIn":true,"authMode":"apikey"}', "API key"],
+    ['{"logged_in":true,"auth_method":"api_key"}', "API key"],
+    ['{"status":"authenticated","auth_mode":"ChatGPT"}', "ChatGPT"],
+    ['{"authenticated":true,"authMethod":"other"}', "unknown"],
+    ['{"loggedIn":true,"authMode":"chatgpt","auth_method":"api_key"}', "unknown"],
+    ["Logged in", "unknown"]
+  ])("only names an explicitly reported sign-in method for %s", async (stdout, expected) => {
+    const result = await probeCodexAuth("/usr/bin/codex", { execFileImpl: async () => ({ stdout, stderr: "" }) });
+    expect(result.status).toBe("ready");
+    expect(result.authSummary).toContain(expected);
+    expect(result.authSummary).not.toMatch(/subscription/i);
+  });
+
+  it("recognizes API key login on stderr without echoing credential details", async () => {
+    const result = await probeCodexAuth("/usr/bin/codex", {
+      execFileImpl: mockExec({
+        "/usr/bin/codex login status --json": new Error("unexpected argument '--json' found"),
+        "/usr/bin/codex login status": { stdout: "", stderr: "Logged in using an API key - private-fixture-value" }
+      })
+    });
+    expect(result.status).toBe("ready");
+    expect(result.authSummary).toContain("API key");
+    expect(result.authSummary).not.toMatch(/ChatGPT|subscription/i);
+    expect(JSON.stringify(result)).not.toContain("private-fixture-value");
+  });
+
+  it("keeps unknown and failed status diagnostics free of account details", async () => {
+    for (const response of [
+      { stdout: '{"authMode":"chatgpt","account":"private-fixture-value"}', stderr: "" },
+      Object.assign(new Error("login required"), { stderr: "Not logged in as private-fixture-value", code: 1 })
+    ]) {
+      const result = await probeCodexAuth("/usr/bin/codex", {
+        execFileImpl: mockExec({ "/usr/bin/codex login status --json": response })
+      });
+      expect(result.status).not.toBe("ready");
+      expect(JSON.stringify(result)).not.toContain("private-fixture-value");
+    }
   });
 
   it.each(["", "{}", '{"status":"unknown"}', '{"authenticated":"unknown"}'])("does not mark unrecognized status output as ready: %s", async (stdout) => {
@@ -71,6 +113,8 @@ describe("probeCodexAuth", () => {
       })
     });
     expect(result.status).toBe("ready");
+    expect(result.authSummary).toContain("ChatGPT");
+    expect(result.authSummary).not.toMatch(/subscription/i);
   });
 
   it("retries status with fast service tier for legacy default config files", async () => {
@@ -104,6 +148,7 @@ describe("probeCodexAuth", () => {
     };
     const result = await probeCodexAuth("/usr/bin/codex", { execFileImpl });
     expect(result.status).toBe("ready");
+    expect(result.authSummary).toMatch(/unknown/i);
     expect(execCalls.some((args) => args[0] === "exec" && args.includes("--ephemeral"))).toBe(true);
     expect(execCalls.some((args) => args[0] === "exec" && args.includes("--ignore-rules"))).toBe(true);
     expect(execCalls.some((args) => args[0] === "exec" && args.includes("--model"))).toBe(false);

@@ -4,6 +4,7 @@ import { APPLE_NATIVE_PROVIDER_ID, packagedAppleNativePort, revalidateAppleNativ
 import { AppleNativeTurnTransport, type AppleNativeStage } from "./apple-native-turn";
 import { boundedMeasuredFacts, guide as appleStructuralGuide, repairFormulaGuide } from "./apple-native-structural-guide";
 import { assertAnalyticalAdmission, hostExecutionAdmission, type ExecutionMode } from "./execution-binding-admission";
+import { bindRunResearch } from "./session-research";
 import { formatAiPersonalisation, PERSONALISATION_PROMPT_RULE, type AiPersonalisation } from "@vdt-studio/vdt-core";
 import { resolveTrustedStorageWriteMode } from "../../vdt/storage-write-adapter";
 import { consumeVoiceAnswerProof, packagedVoiceAnswerRevision, verifyPackagedVoiceAnswerSession } from "@/lib/voice-answer-proof-host";
@@ -35,9 +36,11 @@ import {
   NATIVE_WEB_SEARCH_EVENT_CODE,
   CHECKPOINT_RESPONSE_ENVELOPE_PROMPT_RULE,
   CHECKPOINT_ACTION_BATCH_CONTRACT_PROMPT_RULE,
+  CHECKPOINT_CONTROL_CALL_PROMPT_RULE,
   CHECKPOINT_FINISH_ORDER_PROMPT_RULE,
   agentQuestionSchema,
   applyPendingMutationProposal,
+  previewPendingMutation,
   collectLiteralUserQuantities,
   constructionFinishEvidence,
   constructionSourceFacts,
@@ -68,6 +71,8 @@ import {
   type VdtAgentRunState,
   type VdtAgentStartRequest
 } from "@vdt-studio/vdt-agent-runtime";
+import { matchesLiteralPreview, reviewIdentity, reviewPacket, SemanticReviewer, type ReviewCall } from "./semantic-review";
+import { appleReview, cliReview, providerReview } from "./semantic-review-provider";
 import { createAiProvider } from "@/lib/ai-route-provider";
 import { compactPublicAgentSnapshot } from "./public-snapshot";
 import type { PublicAgentRunSnapshot } from "./public-snapshot";
@@ -83,7 +88,7 @@ import {
   modelAgentToolCatalogHash
 } from "./model-agent-tool-catalog";
 import { writeCanaryMetricsSidecarAtTerminal } from "./canary-metrics-sidecar";
-import { authoritativeAgentRunProjectId } from "./persistence";
+import { authoritativeAgentRunProjectId, reviewedProjectHash } from "./persistence";
 import { matchesCliSessionBinding } from "./cli-session-model-binding";
 import { isLocalModelAgentBackend } from "./local-model-bindings";
 import { createLocalModelAgentProvider } from "./local-model-provider";
@@ -102,10 +107,17 @@ import {
   structuralRelationshipQuestion
 } from "./structural-relationship-question";
 import { pendingEditorHandoffFinalText } from "./editor-handoff-tools";
+import { canGroupInputs, matchesQuickEditWrite, readQuickEditScope, resolveInputEdits } from "./quick-edit-scope";
+import { quickEditGroup } from "./quick-edit-group";
+import { QuickEditPlan, UPDATE_INPUTS, type QuickEditPlanScope } from "./ollama-quick-edit";
+import { quickEditCandidate, quickEditNeedsCalculation } from "./quick-edit-candidate";
+import { focusedBaselineEdit, workspaceCompletionBlocker } from "./workspace-completion";
 import { excelScenarioRequestPrompt, namedVersionWorkbookDelivery, requestedVersionRestoreId, requestedWorkbookDeliveryScenarioId, verifyRequestedExcelDelivery } from "./workspace-operation-tools";
 import {
   agentExecutionBindingRegistry,
   agentRuntime,
+  boundCliReview,
+  hasCliEditPlan,
   createAgentSupervisorPersistence,
   createAgentSupervisorReadPersistence,
   hasBoundWorkbookExport,
@@ -163,7 +175,7 @@ export function buildOpenAiNativeActionPrompt(actionPrompt = MODEL_AGENT_SYSTEM_
     .replace("use user.ask", "return the question action");
   return [
     prompt,
-    "For tool calls use action.type=action_batch with action.batch.calls. A question uses the separate action.type=question. approval.request, user.request_approval and run.request_finish must each be the only call in action.batch.calls. If user.ask is offered as a tool, call it alone as well. Observe a tool's result before requesting approval or finish.",
+    `For tool calls use action.type=action_batch with action.batch.calls. A question uses the separate action.type=question. ${CHECKPOINT_CONTROL_CALL_PROMPT_RULE} Observe a tool's result before requesting approval or finish.`,
     ...(prompt.includes(AGENT_OUTCOME_PROMPT_RULE) ? [] : [AGENT_OUTCOME_PROMPT_RULE]),
     "Read the pinned outcome from originalBrief.outcome or brief.outcome. For structural_model, leave unavailable measurements blank and report them after verification. Ask a separate question when an unresolved process relationship materially changes the formula. Clarify the relationship before choosing the formula. Do not pause the structural result to collect measurements the user says are unavailable."
   ].join("\n");
@@ -206,7 +218,9 @@ type SupervisorEventSubscriber = (event: AgentRunEventV2) => void;
 
 interface ActiveSupervisorRun {
   supervisor: VdtRunSupervisor;
+  readonly research?: ReturnType<typeof bindRunResearch> | undefined;
   readonly persistence: AgentSupervisorPersistence;
+  reviewer?: SemanticReviewer | undefined;
   readonly bindingDefinition: AgentExecutionBindingDefinition;
   readonly subscribers: Set<SupervisorEventSubscriber>;
   questionSetId: string | null;
@@ -225,6 +239,10 @@ const supervisorGlobal = globalThis as typeof globalThis & {
 const activeRuns = supervisorGlobal.__vdtActiveSupervisorRuns ?? new Map<string, ActiveSupervisorRun>();
 if (process.env.NODE_ENV !== "production") {
   supervisorGlobal.__vdtActiveSupervisorRuns = activeRuns;
+}
+
+export function activeResearchStatus(runId: string) {
+  return activeRuns.get(runId)?.research?.status() ?? { providerConfigured: false, providerId: "noop" };
 }
 
 export class PublicSupervisorRunError extends Error {
@@ -263,6 +281,7 @@ export async function startStructuredModelAgentRun(input: {
       request,
       bindingDefinition,
       appleSkillScope,
+      reviewCall: appleReview(apple),
       engineFactory: (_initialContext, runId) => new StructuredInProductModelAgentEngine({
         capability: bindingDefinition.capability,
         emitAssistantMessages: false,
@@ -282,6 +301,15 @@ export async function startStructuredModelAgentRun(input: {
     request,
     bindingDefinition,
     ollamaSkillGap,
+    reviewCall: bindingDefinition.modelEngineAdapter.providerId === "mock" ? undefined
+      : providerReview(bindingDefinition.modelId, () => {
+        const adapter = bindingDefinition.modelEngineAdapter;
+        if (isLocalModelAgentBackend(adapter.providerId)) {
+          const route = agentExecutionBindingRegistry.revalidateLocalRoute(bindingDefinition);
+          return createLocalModelAgentProvider(bindingDefinition, undefined, route, undefined, undefined, true);
+        }
+        return createStructuredModelProvider(bindingDefinition, requestUrl, "");
+      }),
     engineFactory: (initialContextDelta, runId) => {
       const provider = createStructuredModelProvider(bindingDefinition, requestUrl, runId);
       const requireDerivedRoot = requiresDerivedRootForRun(request);
@@ -336,7 +364,9 @@ export async function startStructuredModelAgentRun(input: {
           () => agentRuntime.store.getState(runId).request.input.personalisation ?? {},
           () => agentRuntime.store.getState(runId).chatMessages.filter((message) => message.role === "user" && message.kind === "instruction").at(-1)?.text,
           () => agentRuntime.store.getState(runId).request,
-          ollamaSkillGap
+          ollamaSkillGap,
+          usesOpenAiNativeTurns(bindingDefinition) && canGroupInputs(request)
+            ? () => readQuickEditScope(agentRuntime.store.getState(runId)) : undefined
         )
       });
     }
@@ -370,8 +400,11 @@ export async function startExternalCliAgentRun(input: {
       409
     );
   }
+  const isolatedReview = input.request.options?.reviewComplexChanges
+    ? boundCliReview(input.engine, input.bindingDefinition.modelId) : undefined;
   return startSupervisorAgentRun({
     ...input,
+    reviewCall: isolatedReview && cliReview(isolatedReview),
     allowUnqualifiedExternalCanary: admittedCliCanary
   });
 }
@@ -380,6 +413,7 @@ async function startSupervisorAgentRun(input: {
   request: VdtAgentStartRequest;
   bindingDefinition: AgentExecutionBindingDefinition;
   engine?: AgentExecutionEngine | undefined;
+  reviewCall?: ReviewCall | undefined;
   engineFactory?: ((initialContext: Extract<ModelAgentTurnDelta, { type: "initial_context" }>, runId: string) => AgentExecutionEngine) | undefined;
   allowUnqualifiedExternalCanary?: boolean | undefined;
   appleSkillScope?: AppleSkillScope | undefined;
@@ -417,8 +451,23 @@ async function startSupervisorAgentRun(input: {
   if (!engine) {
     throw new PublicSupervisorRunError("AGENT_ENGINE_NOT_WIRED", "The selected execution engine is not wired on this host.", 409);
   }
+  const reviewer = request.options?.reviewComplexChanges && input.reviewCall
+    ? new SemanticReviewer(input.reviewCall, (stage, elapsedMs) => {
+      if (agentRuntime.store.getState(runId).abortController.signal.aborted) return;
+      if (stage === "started") agentRuntime.store.updatePublicStatus(runId, {
+        phase: "checking_model", message: "Checking the draft against your request..."
+      });
+      agentRuntime.store.appendEvent(runId, {
+        type: "graph_validation", title: "Reviewing proposed changes", message: "Semantic review " + stage,
+        metadata: { review: stage, elapsedMs }
+      });
+    }) : undefined;
+  const manualOnly = !reviewer && request.options?.reviewComplexChanges
+    && bindingDefinition.capability.executionProfile === "external_cli_agent";
   agentRuntime.store.updateRun(runId, {
     status: "running",
+    ...(manualOnly ? { request: { ...request, options: { ...request.options, autoApplyPatches: false } } } : {}),
+    ...(reviewer && requiresDerivedRootForRun(request) ? { treeReview: { status: "staged" as const } } : {}),
     phase: "classifying_request",
     builder,
     ...(!awaitingOutcome(request) && initialProject.graph.nodes.length > 0 ? { draftProject: initialProject } : {})
@@ -445,6 +494,12 @@ async function startSupervisorAgentRun(input: {
     });
   }
 
+  if (manualOnly && request.outcome !== "answer") {
+    agentRuntime.store.appendChatMessage(runId, {
+      role: "system", kind: "assistant_message",
+      text: "This connection cannot check changes in a separate session. Review each proposal before applying it."
+    });
+  }
   const binding = createSessionBinding(
     runId,
     request,
@@ -459,6 +514,8 @@ async function startSupervisorAgentRun(input: {
   const subscribers = new Set<SupervisorEventSubscriber>();
   const active: ActiveSupervisorRun = {
     supervisor: undefined as unknown as VdtRunSupervisor,
+    reviewer,
+    research: admission.research ? bindRunResearch(agentRuntime.tools, runId, bindingDefinition) : undefined,
     persistence,
     bindingDefinition,
     subscribers,
@@ -481,13 +538,17 @@ async function startSupervisorAgentRun(input: {
       }
     }
   });
+  const groupEnabled = !manualOnly && canAdmitInputBatch(request, bindingDefinition);
   const toolContext = () => {
     const pinned = agentRuntime.store.getState(runId).request;
     const ollamaStructural = pinned.outcome === "structural_model" && "modelEngineAdapter" in bindingDefinition
       && bindingDefinition.modelEngineAdapter?.providerId === "ollama";
-    return createToolContext(runId, !awaitingOutcome(pinned) && requiresDerivedRootForRun(pinned)
+    const context = createToolContext(runId, !awaitingOutcome(pinned) && requiresDerivedRootForRun(pinned)
       && (usesOpenAiNativeTurns(bindingDefinition) || ollamaStructural
         || input.appleSkillScope?.requiresPlannedOperands(agentRuntime.store.getState(runId))));
+    attachPreviewCheck(context, reviewer);
+    if (groupEnabled) context.resolveInputEdits = () => resolveInputEdits(agentRuntime.store.getState(runId));
+    return context;
   };
   const supervisor = new VdtRunSupervisor({
     engine,
@@ -496,11 +557,21 @@ async function startSupervisorAgentRun(input: {
     allowUnqualifiedExternalCanary: input.allowUnqualifiedExternalCanary,
     outbox,
     gateway: {
-      tools: input.appleSkillScope?.registry(agentRuntime.tools)
+      tools: active.research?.tools ?? input.appleSkillScope?.registry(agentRuntime.tools)
         ?? input.ollamaSkillGap?.registry(agentRuntime.tools) ?? agentRuntime.tools,
-      allowedTools: new Set(TARGET_MODEL_AGENT_TOOLS.filter(tool => admission.research || tool !== "research.search_web")),
+      allowedTools: new Set(TARGET_MODEL_AGENT_TOOLS.filter(tool => (admission.research || tool !== "research.search_web")
+        && (tool !== UPDATE_INPUTS || groupEnabled))),
       toolContext,
-      allowTool: allowTargetTool,
+      allowTool: (name, context, args) => {
+        if (!allowTargetTool(name, context)) return false;
+        // For literal baseline requests, "save" only commits the requested inputs.
+        // A deferred plan must not save an unrelated scenario or version.
+        if (name !== UPDATE_INPUTS && agentRuntime.tools.getSpec(name)?.mutatesProject) {
+          const scope = readQuickEditScope(context.store.getState(context.runId));
+          if (scope) return matchesQuickEditWrite(scope, name, args);
+        }
+        return true;
+      },
       revisionReconciliation: ({ expectedRevision, currentRevision, context }) => {
         const state = context.store.getState(context.runId);
         return {
@@ -559,14 +630,73 @@ async function startSupervisorAgentRun(input: {
           : {})
       });
       if (!verification.accepted) return verification;
+      if (request.mode === "continue_project" && request.workspace?.vdtId && outcome !== "answer") {
+        const incomplete = workspaceCompletionBlocker(excelScenarioRequestPrompt(current) ?? "", initialProject, project, current);
+        if (incomplete) return incomplete;
+      }
       const missingWorkbook = !request.outcomeSelection && !request.outcome && !request.artifactIntent
         ? namedExcelFinishBlocker(project.scenarios, excelScenarioRequestPrompt(current),
           current.workspaceRevision?.head.activeRevisionId, current.artifacts)
         : undefined;
       if (missingWorkbook) return missingWorkbook;
-      if ("modelEngineAdapter" in bindingDefinition && bindingDefinition.modelEngineAdapter?.providerId === "ollama") {
+      const isOllama = "modelEngineAdapter" in bindingDefinition && bindingDefinition.modelEngineAdapter?.providerId === "ollama";
+      if (!current.treeReview && (isOllama || ((hasCliEditPlan(runId) || usesOpenAiNativeTurns(bindingDefinition)) && canGroupInputs(request) && readQuickEditScope(current)))) {
         const instruction = current.chatMessages.filter(message => message.runId === runId
           && message.role === "user" && message.kind === "instruction").at(-1);
+        if (instruction?.text && instruction.text === request.input.prompt && request.mode === "continue_project"
+          && request.workspace?.vdtId && !request.artifactIntent && !Object.keys(current.answers).length
+          && !current.manualChanges.length && outcome !== "answer") {
+          const text = instruction.text;
+          const batch = quickEditGroup(text, initialProject, initialProject, request.input.activeScenarioId);
+          if (batch) {
+            const after = quickEditGroup(text, initialProject, project, request.input.activeScenarioId);
+            const missing = batch.edits.filter((entry, index) => after?.edits[index]?.current !== entry.requested)
+              .map(entry => ({ kind: "baseline", nodeId: entry.nodeId, value: entry.requested }));
+            if (missing.length || (batch.needsCalculation && !verification.calculation)) {
+              const items = missing.length ? missing : [{ kind: "calculation" }];
+              return { accepted: false, code: "WORKSPACE_EFFECTS_MISSING", payload: {
+                message: "Verify every requested input and the requested result before finishing.",
+                missing: items, missingCount: items.length
+              } };
+            }
+            const locale = resultLocale(text, request.input.personalisation?.userInstructions)
+              ?? (/[а-яё]/iu.test(text) ? "ru" : "en");
+            const lines = batch.edits.map(edit =>
+              [edit.name, edit.current, "→", edit.requested, edit.unit].filter(value => value !== undefined).join(" "));
+            const result = verification.calculation && summarizeVerifiedResult(project, verification.calculation);
+            if (result) lines.push(formatVerifiedResult(locale, result));
+            return { ...verification, payload: { ...verification.payload, verifiedFinalText: lines.join("\n\n") } };
+          }
+          const expected = quickEditCandidate(text, initialProject, initialProject, request.input.activeScenarioId);
+          const single = expected && quickEditCandidate(text, initialProject, project, request.input.activeScenarioId);
+          // Even when an incomplete or declined short plan returned to the
+          // full dialogue, finishing must still prove the requested input.
+          if (expected && (!single || single.current !== expected.requested)) {
+            return { accepted: false, code: "WORKSPACE_EFFECTS_MISSING", payload: {
+              message: "The requested baseline input is not verified. Inspect the target and clarify any conflicting change.",
+              missing: [{ kind: "baseline", nodeId: expected.nodeId, value: expected.requested }], missingCount: 1
+            } };
+          }
+          if (expected && quickEditNeedsCalculation(text) && !verification.calculation) {
+            return { accepted: false, code: "WORKSPACE_EFFECTS_MISSING", payload: {
+              message: "The requested result requires a verified calculation. Clarify the goal before finishing.",
+              missing: [{ kind: "calculation" }], missingCount: 1
+            } };
+          }
+          const edit = single;
+          const locale = resultLocale(text, request.input.personalisation?.userInstructions)
+            ?? (single && !request.input.personalisation?.userInstructions ? (/[а-яё]/iu.test(text) ? "ru" : "en") : undefined);
+          if (edit && edit.current === edit.requested && locale) {
+            const change = [edit.name, expected?.current, "→", edit.current, edit.unit].filter(value => value !== undefined).join(" ");
+            const result = verification.calculation && summarizeVerifiedResult(project, verification.calculation);
+            if (result || (single && outcome === "structural_model" && !quickEditNeedsCalculation(text))) {
+              return { ...verification, payload: {
+                ...verification.payload, verifiedFinalText: result ? [change, formatVerifiedResult(locale, result)].join("\n\n") : change
+              } };
+            }
+          }
+        }
+        if (!isOllama) return verification;
         const comparisonReceipts = supervisorState?.toolOperationReceipts;
         const hasSavedAnswerScope = outcome === "answer" && current.request.workspace?.expectedRevision !== undefined;
         const savedRevisionId = hasSavedAnswerScope
@@ -598,6 +728,28 @@ async function startSupervisorAgentRun(input: {
           message: "The requested KPI is the root. Put the verified expression on the root, retain its factors, and remove the redundant same-unit identity child before finishing."
         }
       };
+      if (current.treeReview?.status === "staged") {
+        if (!reviewer || !current.mutationProposals?.some(p => p.status === "applied")) {
+          return { accepted: false, code: "SEMANTIC_REVIEW_REQUIRED", payload: { message: "No reviewed changes to save." } };
+        }
+        const fingerprint = reviewedProjectHash(project);
+        const key = reviewIdentity(current, fingerprint);
+        const result = await reviewer.review(key, reviewPacket(current, project), current.abortController.signal);
+        const live = agentRuntime.store.getState(runId);
+        if (live.abortController.signal.aborted || activeRuns.get(runId) !== active
+          || reviewIdentity(live, reviewedProjectHash(builder.getProject())) !== key) {
+          return { accepted: false, code: "SEMANTIC_REVIEW_STALE", payload: { message: "The draft or instructions changed. Check the current state." } };
+        }
+        if (result.verdict !== "pass") return {
+          accepted: false, code: "SEMANTIC_REVIEW_" + result.verdict.toUpperCase(),
+          payload: { message: result.issue, next: result.verdict === "revise"
+            ? "Check this feedback against the user's request, correct the draft and request finish again."
+            : "Pause. Resolve the outstanding issue without claiming success or retrying unchanged." }
+        };
+        agentRuntime.store.updateRun(runId, {
+          treeReview: { status: "accepted", projectHash: fingerprint }, draftProject: project
+        });
+      }
       if (!verification.calculation || (!directOpenAiConstruction && !cursorLocale)) return verification;
       const verifiedResult = summarizeVerifiedResult(project, verification.calculation);
       return verifiedResult
@@ -736,7 +888,9 @@ export async function compactSupervisorAwareSnapshot(
     compact.pendingMutationProposal = undefined;
     compact.publicStatus = {
       phase: "retryable_error",
-      message: "This app no longer controls the run. End it to keep your saved draft, or close the other app if it still owns the run.",
+      message: snapshot.status === "recovery_required" && compact.retryableError?.message
+        ? compact.retryableError.message
+        : "This app no longer controls the run. End it to keep your saved draft, or close the other app if it still owns the run.",
       updatedAt: compact.updatedAt
     };
     compact.executionSummary = {
@@ -877,6 +1031,12 @@ export async function handleStructuredModelAgentMessage(
   if (!admission.research && message.type === "user_instruction" && message.researchMode === "on") {
     throw new PublicSupervisorRunError("BINDING_CAPABILITY_DENIED", "The pinned execution route does not permit web research.");
   }
+  // An answer or approval can withdraw search consent. It can never grant it.
+  const disableResearch = () => {
+    const { request } = agentRuntime.store.getState(runId);
+    agentRuntime.store.updateRun(runId, { request: { ...request, options: { ...request.options, researchMode: "off" } } });
+    active.research?.stopSearch();
+  };
   let input: AgentHumanInput;
   let inputCheckpointAlreadyDurable = false;
   if (message.type === "user_answer") {
@@ -922,6 +1082,7 @@ export async function handleStructuredModelAgentMessage(
       }
     }
     const answers = groundedAnswerRecord(current.answers, message.answers, message.structuredAnswers, current.pendingQuestions);
+    if (message.researchMode === "off") disableResearch();
     // Claim the live checkpoint synchronously, before durable submission or the
     // next model step. Typed and fenced answers share the same claim.
     active.questionSubmitting = true;
@@ -959,6 +1120,10 @@ export async function handleStructuredModelAgentMessage(
       );
     }
     const selectedNode = selectedKpiContext(state.builder!.getProject(), message.selectedNodeId ?? undefined);
+    const researchMode = admission.research ? message.researchMode : "off";
+    const researchContext = researchMode && researchMode !== state.request.options?.researchMode
+      ? `Current web search mode: ${researchMode}. This overrides the initial brief. Never search when the mode is off.`
+      : undefined;
     const scenarioContext = message.activeScenarioId !== undefined
       ? `Current editor scenario selection: ${JSON.stringify({ activeScenarioId: message.activeScenarioId })}`
       : undefined;
@@ -969,16 +1134,22 @@ export async function handleStructuredModelAgentMessage(
       message.personalisation ? formatAiPersonalisation(message.personalisation) : undefined,
       selectionContext,
       scenarioContext,
-      message.personalisation || selectionContext || scenarioContext ? `Current user request:\n${message.text}` : message.text
+      researchContext,
+      message.personalisation || selectionContext || scenarioContext || researchContext ? `Current user request:\n${message.text}` : message.text
     ].filter(Boolean).join("\n\n") };
     agentRuntime.store.updateRun(runId, {
-      request: { ...state.request, input: {
-        ...state.request.input,
-        selectedNodeId: message.selectedNodeId === null ? undefined : message.selectedNodeId ?? state.request.input.selectedNodeId,
-        ...(message.personalisation ? { personalisation: message.personalisation } : {}),
-        ...(message.activeScenarioId !== undefined ? { activeScenarioId: message.activeScenarioId ?? undefined } : {})
-      } }
+      request: {
+        ...state.request,
+        ...(researchMode ? { options: { ...state.request.options, researchMode } } : {}),
+        input: {
+          ...state.request.input,
+          selectedNodeId: message.selectedNodeId === null ? undefined : message.selectedNodeId ?? state.request.input.selectedNodeId,
+          ...(message.personalisation ? { personalisation: message.personalisation } : {}),
+          ...(message.activeScenarioId !== undefined ? { activeScenarioId: message.activeScenarioId ?? undefined } : {})
+        }
+      }
     });
+    if (researchMode === "off") active.research?.stopSearch();
     agentRuntime.store.appendChatMessage(runId, {
       role: "user",
       kind: "instruction",
@@ -1007,6 +1178,7 @@ export async function handleStructuredModelAgentMessage(
         "The approval refers to a proposal that is no longer pending."
       );
     }
+    if (message.researchMode === "off") disableResearch();
     const proposalId = message.proposalId ?? pendingProposal?.id;
     const proposal = proposalId
       ? pendingProposal?.id === proposalId
@@ -1035,6 +1207,23 @@ export async function handleStructuredModelAgentMessage(
         );
       }
       const context = createToolContext(runId);
+      attachPreviewCheck(context, active.reviewer);
+      if (active.reviewer && proposal.status === "proposed" && pendingProposal?.id === proposalId) {
+        const preview = previewPendingMutation(context, selectedChangeIds);
+        if (context.checkMutationPreview?.(preview) === "review") {
+          const key = reviewIdentity(state, preview.previewHash);
+          const result = await active.reviewer.review(key, reviewPacket(state, preview.previewProject, preview),
+            state.abortController.signal, proposalId);
+          if (result.verdict !== "pass") {
+            throw new PublicSupervisorRunError("SEMANTIC_REVIEW_" + result.verdict.toUpperCase(), result.issue);
+          }
+          const live = agentRuntime.store.getState(runId);
+          if (live.abortController.signal.aborted || activeRuns.get(runId) !== active
+            || live.pendingMutationProposal?.id !== proposalId || key !== reviewIdentity(live, preview.previewHash)) {
+            throw new PublicSupervisorRunError("SEMANTIC_REVIEW_STALE", "The proposal changed while checking it.");
+          }
+        }
+      }
       const controlCall = {
         externalCallId: stableApprovalOperationCallId(proposalId, selectedChangeIds),
         toolName: "control.apply_approved_proposal",
@@ -1474,6 +1663,7 @@ class AiProviderStructuredTurnTransport implements ModelAgentTurnTransport {
   private lastSourceReviewRevision: number | undefined;
   private readonly knowledge = new LocalModelKnowledge();
   private readonly openAiToolCatalog: unknown;
+  private readonly quickEdit = new QuickEditPlan();
 
   constructor(
     private readonly provider: AiProvider,
@@ -1492,7 +1682,8 @@ class AiProviderStructuredTurnTransport implements ModelAgentTurnTransport {
     private readonly personalisation?: (() => AiPersonalisation) | undefined,
     private readonly latestRequest?: (() => string | undefined) | undefined,
     private readonly currentRequest?: (() => VdtAgentStartRequest) | undefined,
-    private readonly ollamaSkillGap?: OllamaStructuralSkillGap | undefined
+    private readonly ollamaSkillGap?: OllamaStructuralSkillGap | undefined,
+    private readonly readQuickEdit?: (() => QuickEditPlanScope | undefined) | undefined
   ) {
     this.initialContextHash = initialContext?.contextHash ?? null;
     this.openAiToolCatalog = usesOpenAiNativeTurns(definition) ? initialContext?.context.tools : undefined;
@@ -1579,15 +1770,15 @@ class AiProviderStructuredTurnTransport implements ModelAgentTurnTransport {
       result.toolName === "run.request_finish" && (result.status === "succeeded" || result.status === "replayed"))?.payload : undefined;
     const finish = finishPayload && typeof finishPayload === "object" ? finishPayload as Record<string, unknown> : undefined;
     const finishReceiptId = typeof finish?.receiptId === "string" ? finish.receiptId : undefined;
-    const verifiedScenarioText = finish?.verifiedFinalText;
-    if (this.definition.modelEngineAdapter.providerId === "ollama" && finishReceiptId
-      && typeof verifiedScenarioText === "string") {
+    const verifiedWorkspaceText = finish?.verifiedFinalText;
+    if ((this.definition.modelEngineAdapter.providerId === "ollama" || this.readQuickEdit) && finishReceiptId
+      && typeof verifiedWorkspaceText === "string") {
       return this.confirmTurn(request, request.responseSchema.parse({
         turnId: request.exchangeId,
-        sessionState: "Reported the verified scenario comparison.",
+        sessionState: "Reported the verified workspace result.",
         assistantMessage: null,
         action: {
-          type: "final", messageId: `${request.exchangeId}:report`, finishReceiptId, text: verifiedScenarioText
+          type: "final", messageId: `${request.exchangeId}:report`, finishReceiptId, text: verifiedWorkspaceText
         }
       }));
     }
@@ -1603,6 +1794,31 @@ class AiProviderStructuredTurnTransport implements ModelAgentTurnTransport {
       admissionPending ? tool.name === PROPOSE_OUTCOME
         : tool.name !== PROPOSE_OUTCOME && (hostRequest?.outcome !== "answer"
           || !tool.mutatesProject && !["approval.request", "user.request_approval"].includes(tool.name))) : undefined;
+    if (this.readQuickEdit && activeCatalog && Array.isArray(this.openAiToolCatalog)
+      && !resolvingSkill && !observation?.constructingTree && observation?.projectReadyForFinish === true) {
+      const next = await this.quickEdit.next({
+        prompt: payload.userPrompt, read: this.readQuickEdit, ready: true, pendingAdmission: admissionPending,
+        signal: request.signal,
+        schema: {
+          admits: name => Array.isArray(this.openAiToolCatalog) && this.openAiToolCatalog.some(t => t.name === name),
+          availableToolNames: () => activeCatalog.map(t => t.name)
+        },
+        infer: async ({ systemPrompt, userPrompt, schema }) => {
+          // A strict OpenAI response requires an object at the root.
+          const wire = { type: "object", properties: { choice: { anyOf: schema.anyOf } },
+            required: ["choice"], additionalProperties: false };
+          const response = await this.provider.completeStructured<typeof payload.input, unknown>({
+            taskType: "agent_decision", model: this.definition.modelId, input: payload.input,
+            schema: wire, outputJsonSchema: wire, systemPrompt: systemPrompt + " Return your decision in choice.",
+            userPrompt, maxTokens: Math.min(this.definition.modelEngineAdapter.maxTokens ?? 2048, 2048),
+            temperature: this.definition.modelEngineAdapter.temperature ?? 0, signal: request.signal
+          });
+          const plan = z.object({ choice: z.unknown() }).strict().safeParse(response);
+          return plan.success ? plan.data.choice : undefined;
+        }
+      });
+      if (next) return this.confirmTurn(request, request.responseSchema.parse(next));
+    }
     const structuralGoal = brief?.outcome === "structural_model";
     if (this.openAiToolCatalog && structuralGoal && request.delta.type === "initial_context"
       && observation?.constructingTree && observation.needsStructure && observation.nodeCount === 1
@@ -1986,6 +2202,11 @@ function createStructuredModelProvider(
       let workbookScenarioId = request.artifactIntent?.scenarioId;
       const ollamaWorkspace = definition.modelEngineAdapter.providerId === "ollama" && !requireDerivedRoot;
       const workspacePrompt = ollamaWorkspace ? excelScenarioRequestPrompt(state) : undefined;
+      const focusedEdit = workspacePrompt && request.mode === "continue_project" && request.workspace?.vdtId
+        && workspacePrompt === request.input.prompt && !Object.keys(state.answers).length
+        && !request.artifactIntent && request.outcome !== "answer" && !state.manualChanges.length
+        && request.input.project && quickEditCandidate(workspacePrompt, request.input.project, project, request.input.activeScenarioId)
+        ? focusedBaselineEdit(workspacePrompt, request.input.project, project) : undefined;
       if (!workbookScenarioId && workspacePrompt && !request.outcomeSelection && !request.outcome) {
         try {
           workbookScenarioId = requestedWorkbookDeliveryScenarioId(project.scenarios, workspacePrompt);
@@ -2001,6 +2222,9 @@ function createStructuredModelProvider(
         : undefined;
       return {
         ...localModelWorkingContext(project, builder.getRevision(), requireDerivedRoot, requiresHierarchyForRun(request, project), request.outcome ?? finishReadinessPurpose(request.mode)),
+        ...(focusedEdit ? { focusedBaselineEdit: focusedEdit } : {}),
+        ...(ollamaWorkspace && !focusedEdit && !awaitingOutcome(request) && canGroupInputs(request)
+          && resolveInputEdits(state) ? { groupedBaselineEdit: "pending" } : {}),
         outcomeAdmissionPending: awaitingOutcome(request),
         ...(outcomeAdmissionInstruction ? {
           outcomeAdmissionInstruction: { id: outcomeAdmissionInstruction.id, text: outcomeAdmissionInstruction.text }
@@ -2021,7 +2245,8 @@ function createStructuredModelProvider(
       agentRuntime.store.appendEvent(runId, { type: "repair_started", title: "Adaptive model repair",
         message: "The selected Ollama model used its admitted higher setting for a checked plan repair.",
         metadata: { ...receipt } });
-    } : undefined);
+    } : undefined, definition.modelEngineAdapter.providerId === "ollama"
+      ? () => readQuickEditScope(agentRuntime.store.getState(runId)) : undefined);
   }
   const providerConfig = {
     ...(definition.modelEngineAdapter.providerConfig ?? {}),
@@ -2116,12 +2341,23 @@ function selectedKpiContext(project: VdtProject, nodeId: string | undefined) {
   return JSON.stringify(identity).length <= 2_000 ? identity : { id: node.id, contextTruncated: true };
 }
 
+function canAdmitInputBatch(request: VdtAgentStartRequest, definition: AgentExecutionBindingDefinition) {
+  const { project, prompt, activeScenarioId } = request.input;
+  const cli = process.env.VDT_CLI_QUICK_EDITS !== "false" && definition.capability.executionProfile === "external_cli_agent"
+    && ["codex-resume-checkpoint-v1", "claude-resume-checkpoint-v1"].includes(definition.capability.engineAdapterId);
+  return (cli || usesOpenAiNativeTurns(definition) || ("modelEngineAdapter" in definition && definition.modelEngineAdapter?.providerId === "ollama"))
+    && canGroupInputs(request) && !!project && !!prompt && !!quickEditGroup(prompt, project, project, activeScenarioId);
+}
+
 function createInitialContext(
   request: VdtAgentStartRequest,
   definition: AgentExecutionBindingDefinition,
   builder: VdtBuilderSession
 ): Readonly<Record<string, unknown>> {
   const project = builder.getProject();
+  // Local model adapters retain conversationContext under confirmedKnowledge.
+  // A past assistant answer is only a reference for interpreting this request.
+  const { unconfirmedAssistantOptions, ...conversationContext } = request.conversationContext ?? {};
   const research = hostExecutionAdmission(definition).research;
   const root = project.graph.nodes.find((node) => node.id === project.rootNodeId);
   const literalUserQuantities = definition.capability.executionProfile === "external_cli_agent"
@@ -2130,7 +2366,11 @@ function createInitialContext(
   return {
     personalisationPolicy: PERSONALISATION_PROMPT_RULE,
     ...(awaitingOutcome(request) ? { outcomeAdmissionPolicy: OUTCOME_ADMISSION_PROMPT } : {}),
-    ...(request.conversationContext ? { conversationContext: request.conversationContext } : {}),
+    ...(request.conversationContext ? { conversationContext } : {}),
+    ...(unconfirmedAssistantOptions ? { unconfirmedAssistantOptions } : {}),
+    ...(request.conversationId && (request.outcome === "answer" || awaitingOutcome(request)) ? {
+      optionFormat: "When asked to suggest alternatives, prefer one numbered list starting at 1. Put each option on its own line and keep it self-contained. Ask for clarification if a later reference is unclear."
+    } : {}),
     ...(request.skillResolution ? { skillResolutionPolicy: SKILL_RESOLUTION_PROMPT_RULE } : {}),
     selectedNode: selectedKpiContext(project, request.input.selectedNodeId),
     ...(literalUserQuantities?.quantities.length ? {
@@ -2172,6 +2412,7 @@ function createInitialContext(
     toolCatalogHash: definition.capability.toolCatalogHash,
     tools: currentModelAgentToolCatalog().filter(tool =>
       (tool.name !== PROPOSE_OUTCOME || awaitingOutcome(request))
+      && (tool.name !== UPDATE_INPUTS || canAdmitInputBatch(request, definition))
       && (request.outcome !== "answer" || !tool.mutatesProject
         && !["approval.request", "user.request_approval"].includes(tool.name))
       && (research || tool.name !== "research.search_web"))
@@ -2211,6 +2452,29 @@ function skillResolutionContext(state: VdtAgentRunState) {
   return { catalogBrowsed, catalogComplete, nextOffset, scopedSearchReviewed, candidateIds, reads,
     confirmationRequired: resolution.confirmationRequired,
     pendingMethod: resolution.pendingMethod };
+}
+
+function attachPreviewCheck(context: AgentToolContext, reviewer?: SemanticReviewer) {
+  context.checkMutationPreview = preview => {
+    const state = context.store.getState(context.runId);
+    if (state.abortController.signal.aborted || state.request.outcome === "answer") return "deny";
+    const scope = readQuickEditScope(state);
+    if (scope && !matchesLiteralPreview(scope, preview)) return "deny";
+    if (state.treeReview?.status === "accepted") return "deny";
+    if (preview.semanticReviewRequired && !reviewer) return "deny";
+    // Enrol an open-ended editor command before its first proposal. This
+    // includes several individually innocuous calls whose combined effect
+    // may be wrong. Export uses a separate, already-bound revision contract.
+    if (reviewer && !scope && !state.treeReview && preview.phase === "proposal"
+      && state.request.workspace?.expectedRevision && state.request.input.project
+      && !state.request.artifactIntent && !state.mutationProposals?.some(p => p.status === "applied")) {
+      context.store.updateRun(context.runId, { treeReview: { status: "staged" } });
+      return "allow";
+    }
+    if (!reviewer || state.treeReview?.status === "staged"
+      || (!preview.risk.requiresApproval && !preview.semanticReviewRequired)) return "allow";
+    return reviewer.allows(reviewIdentity(state, preview.previewHash)) ? "allow" : "review";
+  };
 }
 
 function createToolContext(runId: string, requirePlanOperands = false): AgentToolContext {
@@ -2691,6 +2955,7 @@ function allowTargetTool(toolName: string, context: AgentToolContext): boolean {
   const spec = canonical === "run.request_finish" ? undefined : agentRuntime.tools.getSpec(canonical);
   if (outcome === "answer" && canonical === "user.request_approval") return false;
   if ((outcome === "answer" || request.mode === "review_project") && spec?.mutatesProject) return false;
+  if (canonical === UPDATE_INPUTS) return !!context.resolveInputEdits?.();
   if (request.artifactIntent?.successorVersion && spec?.mutatesProject && canonical !== "version.edit") return false;
   if (request.mode !== "generate_vdt" && canonical === "vdt.create_draft") return false;
   return true;

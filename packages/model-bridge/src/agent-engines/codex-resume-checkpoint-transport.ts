@@ -1,5 +1,7 @@
 import { readdir, open, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
+import { codexCheckpointInstructions, CodexAppServer, createCodexCheckpointHome } from "./codex-app-server";
+import { parseCodexVersionOutput } from "../subscription-cli/codex/version";
 import { isCheckpointReasoningEffort, type ReasoningEffort } from "../subscription-cli/reasoning";
 import path from "node:path";
 import {
@@ -43,7 +45,7 @@ import {
   VDT_CHECKPOINT_TURN_PROTOCOL_VERSION
 } from "./persistent-cli-checkpoint-canaries";
 import type { CheckpointTurn } from "./checkpoint-turn";
-import type { ResumeCheckpointSegmentInput, ResumeCheckpointSegmentResult } from "./resume-checkpoint-engine-core";
+import type { ResumeCheckpointEnvironment, ResumeCheckpointSegmentInput, ResumeCheckpointSegmentResult } from "./resume-checkpoint-engine-core";
 import {
   extractSearchQuery,
   isForbiddenCodexNativeItemType,
@@ -111,6 +113,7 @@ function codexItemType(item: Record<string, unknown>): string | undefined {
 
 function parseCodexStreamOutput(input: {
   stdout: string;
+  disableNativeWebSearch: boolean;
   expectedSessionId?: string;
   maxBytes: number;
   maxLines: number;
@@ -170,6 +173,9 @@ function parseCodexStreamOutput(input: {
       if (isForbiddenCodexNativeItemType(type) || type === "mcp_tool_call") {
         throw checkpointTransportError("SECURITY_BOUNDARY_BREACH", `Codex attempted forbidden ${type ?? "foreign tool"}.`);
       }
+      if (input.disableNativeWebSearch && (type === "web_search" || type === "webSearch")) {
+        throw checkpointTransportError("SECURITY_BOUNDARY_BREACH", "Codex attempted web search during an isolated review.");
+      }
       if (type === "web_search") {
         webSearches.observe({
           id: typeof event.item.id === "string" ? event.item.id : undefined,
@@ -221,11 +227,24 @@ function parseCodexStreamOutput(input: {
   }
   const segmentDiagnosticSummary = summarizeCodexItemDiagnostics(itemDiagnostics);
   const nativeWebSearch = webSearches.snapshot();
-  let turn: CheckpointTurn;
+  const turn = parseCodexMessages(agentMessages, input.allowedToolNames);
+  return {
+    sessionId,
+    turn,
+    ...(segmentDiagnosticSummary ? { segmentDiagnosticSummary } : {}),
+    ...(nativeWebSearch ? { nativeWebSearch } : {})
+  };
+  } catch (error) {
+    attachSessionIdToError(error, sessionId);
+    attachNativeWebSearchToError(error, webSearches.snapshot());
+  }
+}
+
+function parseCodexMessages(agentMessages: string[], allowedToolNames: readonly string[]): CheckpointTurn {
   try {
-    turn = selectCheckpointTurnFromAgentMessages(agentMessages.map(decodeCodexCheckpointWire), {
+    return selectCheckpointTurnFromAgentMessages(agentMessages.map(decodeCodexCheckpointWire), {
       protocolVersion: VDT_CHECKPOINT_TURN_PROTOCOL_VERSION,
-      allowedToolNames: input.allowedToolNames,
+      allowedToolNames,
       errorPrefix: ERROR_PREFIX
     });
   } catch (error) {
@@ -238,16 +257,19 @@ function parseCodexStreamOutput(input: {
     }
     throw error;
   }
-  return {
-    sessionId,
-    turn,
-    ...(segmentDiagnosticSummary ? { segmentDiagnosticSummary } : {}),
-    ...(nativeWebSearch ? { nativeWebSearch } : {})
-  };
-  } catch (error) {
-    attachSessionIdToError(error, sessionId);
-    attachNativeWebSearchToError(error, webSearches.snapshot());
+}
+
+function assertModel(model: string): void {
+  if (!model.trim() || model.startsWith("-") || model.includes("\0") || model.length > 160) {
+    throw checkpointTransportError(`${ERROR_PREFIX}_CONFIGURATION_INVALID`, "Codex model is invalid.");
   }
+}
+
+interface WorkerLease {
+  worker: CodexAppServer;
+  ready: Promise<string>;
+  busy: boolean;
+  closing?: Promise<void>;
 }
 
 function buildCodexEnvironment(
@@ -287,6 +309,8 @@ export class CodexResumeCheckpointTransport {
   readonly #maxPromptBytes: number;
   readonly #maxLines: number;
   readonly #reasoningEffort: ReasoningEffort | undefined;
+  readonly #workers = new WeakMap<ResumeCheckpointEnvironment, WorkerLease>();
+  #workerSpawnCount = 0;
 
   constructor(options: CodexResumeCheckpointTransportOptions) {
     if (options.reasoningEffort !== undefined && !isCheckpointReasoningEffort(options.reasoningEffort)) {
@@ -309,24 +333,109 @@ export class CodexResumeCheckpointTransport {
   }
 
   get processSpawnCount(): number {
-    return this.#runner.processSpawnCount;
+    return this.#runner.processSpawnCount + this.#workerSpawnCount;
+  }
+
+  async warm(environment: ResumeCheckpointEnvironment, model: string): Promise<void> {
+    assertModel(model);
+    const version = parseCodexVersionOutput(this.validatedCliVersion);
+    if (!version?.semver || (version.major === 0 && (version.minor ?? 0) < 177)) {
+      throw checkpointTransportError(`${ERROR_PREFIX}_VERSION_UNSUPPORTED`, "Codex app-server requires the reviewed stdio checkpoint protocol.");
+    }
+    let lease = this.#workers.get(environment);
+    if (!lease) {
+      const credentials = (environment.credentialEnvironment ?? []).map(entry => ({ ...entry }));
+      const worker = new CodexAppServer({
+        executable: this.#executable, model, effort: this.#reasoningEffort, credentials,
+        maxLines: this.#maxLines, maxOutputBytes: this.#maxOutputBytes, timeoutMs: this.#timeoutMs,
+        onSpawn: () => { this.#workerSpawnCount++; }
+      });
+      const ready = (async () => {
+        const resolved = await assertPrivateCheckpointEnvironment(environment, true, ERROR_PREFIX, CLI_LABEL);
+        const env = buildCodexEnvironment(resolved.state, resolved.authHome, credentials);
+        await worker.start(resolved.workspace, resolved.state, resolved.authHome, env);
+        if ((await readdir(resolved.workspace)).length) {
+          throw checkpointTransportError("SECURITY_BOUNDARY_BREACH", "Codex wrote to the private workspace during initialization.");
+        }
+        return hashText(JSON.stringify([resolved, env]));
+      })();
+      lease = { worker, ready, busy: false };
+      this.#workers.set(environment, lease);
+    }
+    if (lease.worker.options.model !== model || lease.busy || lease.closing || (lease.worker.ready && !lease.worker.available)) {
+      throw checkpointTransportError(`${ERROR_PREFIX}_SESSION_INVALID`, "Codex checkpoint worker is already bound.");
+    }
+    try {
+      await lease.ready;
+      if (!this.isWarm(environment)) throw checkpointTransportError(`${ERROR_PREFIX}_PROCESS_FAILED`, "Codex checkpoint worker is unavailable.");
+    } catch (error) {
+      await this.release(environment);
+      throw error;
+    }
+  }
+
+  isWarm(environment: ResumeCheckpointEnvironment): boolean {
+    const lease = this.#workers.get(environment);
+    return Boolean(lease && !lease.busy && !lease.closing && lease.worker.available);
+  }
+
+  async reset(environment: ResumeCheckpointEnvironment): Promise<boolean> {
+    const lease = this.#workers.get(environment);
+    if (!lease || lease.busy || lease.closing) return false;
+    lease.busy = true;
+    try {
+      await assertPrivateCheckpointEnvironment(environment, false, ERROR_PREFIX, CLI_LABEL);
+      return await lease.worker.reset();
+    } catch {
+      await this.release(environment);
+      return false;
+    } finally {
+      lease.busy = false;
+    }
+  }
+
+  async release(environment: ResumeCheckpointEnvironment): Promise<void> {
+    const lease = this.#workers.get(environment);
+    if (!lease) return;
+    lease.worker.stop();
+    // Retain the closed lease as a weak tombstone. A stale resume must never
+    // silently dispatch through the one-shot runner after worker failure.
+    await (lease.closing ??= lease.ready.catch(() => undefined).then(() => lease.worker.dispose()));
   }
 
   async executeSegment(
     input: ResumeCheckpointSegmentInput,
     allowedToolNames: readonly string[]
   ): Promise<ResumeCheckpointSegmentResult> {
-    return this.#executeSegment(input, allowedToolNames, true);
+    const lease = this.#workers.get(input.environment);
+    if (input.isolatedReview && (lease || input.mode !== "open" || !input.disableNativeWebSearch || allowedToolNames.length !== 1)) {
+      throw checkpointTransportError("SECURITY_BOUNDARY_BREACH", "Codex review requires an isolated one-shot call with search disabled.");
+    }
+    if (!lease) return this.#executeSegment(input, allowedToolNames, !input.isolatedReview);
+    if (lease.closing || lease.busy || lease.worker.options.model !== input.model) {
+      throw checkpointTransportError(`${ERROR_PREFIX}_SESSION_MISMATCH`, "Codex checkpoint worker is unavailable for this session.");
+    }
+    lease.busy = true;
+    try {
+      return await this.#executeSegment(input, allowedToolNames, true, lease);
+    } catch (error) {
+      await this.release(input.environment);
+      throw error;
+    } finally {
+      lease.busy = false;
+    }
   }
 
   async #executeSegment(
     input: ResumeCheckpointSegmentInput,
     allowedToolNames: readonly string[],
-    allowEnvelopeRepair: boolean
+    allowEnvelopeRepair: boolean,
+    lease?: WorkerLease
   ): Promise<ResumeCheckpointSegmentResult> {
     input.signal.throwIfAborted();
-    if (!input.model.trim() || input.model.startsWith("-") || input.model.includes("\0") || input.model.length > 160) {
-      throw checkpointTransportError(`${ERROR_PREFIX}_CONFIGURATION_INVALID`, "Codex model is invalid.");
+    assertModel(input.model);
+    if (input.forceNativeWebSearch && input.disableNativeWebSearch) {
+      throw checkpointTransportError(`${ERROR_PREFIX}_CONFIGURATION_INVALID`, "Codex web search settings conflict.");
     }
     if (byteLength(input.prompt) > this.#maxPromptBytes || input.prompt.includes("\0")) {
       throw checkpointTransportError(`${ERROR_PREFIX}_PROMPT_TOO_LARGE`, "Codex checkpoint prompt is invalid or too large.");
@@ -336,85 +445,18 @@ export class CodexResumeCheckpointTransport {
     }
     if (input.mode === "resume") assertSessionId(input.expectedSessionId, "expectedSessionId", ERROR_PREFIX);
 
-    const resolved = await assertPrivateCheckpointEnvironment(input.environment, input.mode === "open", ERROR_PREFIX, CLI_LABEL);
+    const resolved = await assertPrivateCheckpointEnvironment(input.environment, !lease && input.mode === "open", ERROR_PREFIX, CLI_LABEL);
     const credentials = input.environment.credentialEnvironment ?? [];
+    if (input.isolatedReview && (!resolved.authHome || credentials.some(entry => ["OPENAI_API_KEY", "CODEX_API_KEY"].includes(entry.name)))) {
+      throw checkpointTransportError(`${ERROR_PREFIX}_UNSAFE_ENVIRONMENT`, "Codex review requires a verified subscription login.");
+    }
     const environment = buildCodexEnvironment(resolved.state, resolved.authHome, credentials);
-    const modelArgs = input.model === "auto" ? [] : ["--model", input.model];
-    const reasoningArgs = this.#reasoningEffort ? ["-c", `model_reasoning_effort=${JSON.stringify(this.#reasoningEffort)}`] : [];
-    const schemaPath = path.join(resolved.state, `checkpoint-response-${randomUUID()}.json`);
-    const args = withForcedCodexSearchFlag(input.mode === "open"
-      ? [
-        "exec",
-        "--json",
-        "--color",
-        "never",
-        "--skip-git-repo-check",
-        "--ignore-user-config",
-        "--output-schema", schemaPath,
-        "--sandbox",
-        "read-only",
-        "-c", "features.shell_tool=false",
-        "-c", "features.apply_patch_freeform=false",
-        "-c", 'developer_instructions="You are a VDT checkpoint agent. Follow the supplied output schema: call argsJson is a JSON-encoded object containing the chosen Gateway arguments (the host decodes it to canonical args). At most three calls per turn. Return the required JSON envelope. All file data and VDT operations go exclusively through the supplied action_batch gateway, never native shell, file, patch, MCP, or collaboration tools. Native web search is permitted for public research only. No native filesystem investigation is needed or authorized. The private working directory is intentionally empty."',
-        ...modelArgs,
-        ...reasoningArgs,
-        "-C",
-        resolved.workspace,
-        "-"
-      ]
-      : [
-        "exec",
-        "resume",
-        "--json",
-        "--skip-git-repo-check",
-        "--ignore-user-config",
-        "--output-schema", schemaPath,
-        "-c",
-        'sandbox_mode="read-only"',
-        "-c", "features.shell_tool=false",
-        "-c", "features.apply_patch_freeform=false",
-        "-c", 'developer_instructions="You are a VDT checkpoint agent. Follow the supplied output schema: call argsJson is a JSON-encoded object containing the chosen Gateway arguments (the host decodes it to canonical args). At most three calls per turn. Return the required JSON envelope. All file data and VDT operations go exclusively through the supplied action_batch gateway, never native shell, file, patch, MCP, or collaboration tools. Native web search is permitted for public research only. No native filesystem investigation is needed or authorized. The private working directory is intentionally empty."',
-        ...modelArgs,
-        ...reasoningArgs,
-        input.expectedSessionId!,
-        "-"
-      ], input.forceNativeWebSearch === true);
-    if (args.some((arg) => FORBIDDEN_ARGUMENTS.has(arg))) {
-      throw checkpointTransportError("SECURITY_BOUNDARY_BREACH", "Codex checkpoint arguments enabled a forbidden trust mode.");
+    if (lease && await lease.ready !== hashText(JSON.stringify([resolved, environment]))) {
+      throw checkpointTransportError("SECURITY_BOUNDARY_BREACH", "Codex checkpoint launch environment changed.");
     }
-    const schemaFile = await open(schemaPath, "wx", 0o600);
-    let spawned: Awaited<ReturnType<typeof invokeCountedCheckpointRunner<CheckpointProcessRequest, CheckpointProcessResult>>>;
-    try {
-      await schemaFile.writeFile(JSON.stringify(codexCheckpointOutputSchema(allowedToolNames)));
-      await schemaFile.close();
-      spawned = await invokeCountedCheckpointRunner(this.#runner, {
-      executable: this.#executable,
-      args: Object.freeze(args),
-      cwd: resolved.workspace,
-      environment,
-      stdin: input.prompt,
-      signal: input.signal,
-      timeoutMs: this.#timeoutMs,
-      maxOutputBytes: this.#maxOutputBytes
-      });
-    } finally {
-      await schemaFile.close();
-      await rm(schemaPath, { force: true });
-    }
-    const result = spawned.result;
-    if (containsCredentialLeak(`${result.stdout}\n${result.stderr}`, credentials)) {
-      throw checkpointTransportError("SECURITY_BOUNDARY_BREACH", "Codex checkpoint output exposed a server-owned credential.");
-    }
-    if (byteLength(result.stdout) > this.#maxOutputBytes || byteLength(result.stderr) > this.#maxOutputBytes) {
-      throw checkpointTransportError(`${ERROR_PREFIX}_OUTPUT_TOO_LARGE`, "Codex checkpoint process output exceeded its limit.");
-    }
-    if (result.exitCode !== 0 || result.signal !== null) {
-      throw checkpointTransportError(
-        `${ERROR_PREFIX}_PROCESS_FAILED`,
-        sanitizeProcessMessage(result.stderr, "Codex checkpoint process failed before a valid terminal result."),
-        { exitCode: result.exitCode, signal: result.signal }
-      );
-    }
+    const spawned = lease
+      ? await lease.worker.segment(input, resolved.workspace, allowedToolNames)
+      : await this.#executeCold(input, allowedToolNames, resolved, environment, credentials);
     if ((await readdir(resolved.workspace)).length > 0) {
       throw checkpointTransportError(
         "SECURITY_BOUNDARY_BREACH",
@@ -423,16 +465,29 @@ export class CodexResumeCheckpointTransport {
     }
     let parsed: ReturnType<typeof parseCodexStreamOutput>;
     try {
-      parsed = parseCodexStreamOutput({
-      stdout: result.stdout,
-      ...(input.expectedSessionId !== undefined ? { expectedSessionId: input.expectedSessionId } : {}),
-      maxBytes: this.#maxOutputBytes,
-      maxLines: this.#maxLines,
-      allowedToolNames,
-      exitCode: result.exitCode,
-      signal: result.signal
-      });
+      if ("messages" in spawned) {
+        parsed = {
+          sessionId: spawned.sessionId,
+          turn: parseCodexMessages(spawned.messages, allowedToolNames),
+          ...(spawned.nativeWebSearch ? { nativeWebSearch: spawned.nativeWebSearch } : {})
+        };
+      } else {
+        parsed = parseCodexStreamOutput({
+          stdout: spawned.result.stdout,
+          disableNativeWebSearch: input.disableNativeWebSearch === true,
+          ...(input.expectedSessionId !== undefined ? { expectedSessionId: input.expectedSessionId } : {}),
+          maxBytes: this.#maxOutputBytes,
+          maxLines: this.#maxLines,
+          allowedToolNames,
+          exitCode: spawned.result.exitCode,
+          signal: spawned.result.signal
+        });
+      }
     } catch (error) {
+      if ("messages" in spawned) {
+        attachSessionIdToError(error, spawned.sessionId);
+        if (spawned.nativeWebSearch && error instanceof Error) Object.assign(error, { nativeWebSearch: spawned.nativeWebSearch });
+      }
       const sessionId = sessionIdFromError(error);
       if (!allowEnvelopeRepair || !sessionId || typeof error !== "object" || error === null
         || !("checkpointEnvelopeRepairable" in error) || error.checkpointEnvelopeRepairable !== true) throw error;
@@ -448,7 +503,7 @@ export class CodexResumeCheckpointTransport {
           finalRule: "Use final only after run.request_finish returned a verified finishReceiptId; cite that exact receipt. The example shows shape, not selected tool arguments.",
           allowedToolNames
         })
-      }, allowedToolNames, false);
+      }, allowedToolNames, false, lease);
       const firstSearch=nativeWebSearchFromError(error);
       return Object.freeze({
         ...repaired,
@@ -471,6 +526,121 @@ export class CodexResumeCheckpointTransport {
       ...(parsed.segmentDiagnosticSummary ? { segmentDiagnosticSummary: parsed.segmentDiagnosticSummary } : {}),
       ...(parsed.nativeWebSearch ? { nativeWebSearch: parsed.nativeWebSearch } : {})
     });
+  }
+
+  async #executeCold(
+    input: ResumeCheckpointSegmentInput,
+    allowedToolNames: readonly string[],
+    resolved: { workspace: string; state: string; authHome?: string },
+    environment: Readonly<Record<string, string>>,
+    credentials: readonly CheckpointCredentialEnvironmentEntry[]
+  ) {
+    const modelArgs = input.model === "auto" ? [] : ["--model", input.model];
+    const reasoningArgs = this.#reasoningEffort ? ["-c", `model_reasoning_effort=${JSON.stringify(this.#reasoningEffort)}`] : [];
+    const policyArgs = [
+      "-c", "features.shell_tool=false",
+      "-c", "features.apply_patch_freeform=false",
+      ...(input.disableNativeWebSearch ? ["-c", 'web_search="disabled"'] : []),
+      "-c", `developer_instructions=${JSON.stringify(codexCheckpointInstructions(input.disableNativeWebSearch))}`
+    ];
+    const schemaPath = path.join(resolved.state, `checkpoint-response-${randomUUID()}.json`);
+    const args = withForcedCodexSearchFlag(input.mode === "open"
+      ? [
+        "exec",
+        "--json",
+        "--color",
+        "never",
+        "--skip-git-repo-check",
+        "--ignore-user-config",
+        "--output-schema", schemaPath,
+        "--sandbox",
+        "read-only",
+        ...policyArgs,
+        ...modelArgs,
+        ...reasoningArgs,
+        "-C",
+        resolved.workspace,
+        "-"
+      ]
+      : [
+        "exec",
+        "resume",
+        "--json",
+        "--skip-git-repo-check",
+        "--ignore-user-config",
+        "--output-schema", schemaPath,
+        "-c",
+        'sandbox_mode="read-only"',
+        ...policyArgs,
+        ...modelArgs,
+        ...reasoningArgs,
+        input.expectedSessionId!,
+        "-"
+      ], input.forceNativeWebSearch === true);
+    if (args.some((arg) => FORBIDDEN_ARGUMENTS.has(arg))) {
+      throw checkpointTransportError("SECURITY_BOUNDARY_BREACH", "Codex checkpoint arguments enabled a forbidden trust mode.");
+    }
+    // Only the host's isolated reviewer can opt out of durable threads.
+    const launchArgs = input.isolatedReview
+      ? ["exec", "--ephemeral", "--ignore-rules", "-c", "project_doc_max_bytes=0", ...args.slice(1)]
+      : args;
+    const schemaFile = await open(schemaPath, "wx", 0o600);
+    let spawned: Awaited<ReturnType<typeof invokeCountedCheckpointRunner<CheckpointProcessRequest, CheckpointProcessResult>>>;
+    try {
+      await schemaFile.writeFile(JSON.stringify(codexCheckpointOutputSchema(allowedToolNames)));
+      await schemaFile.close();
+      const home = input.isolatedReview || (input.mode === "resume" && input.environment.workspaceNonce)
+        ? await createCodexCheckpointHome(resolved.state, resolved.authHome, environment, input.mode === "resume")
+        : undefined;
+      try {
+        const request = {
+          executable: this.#executable,
+          args: Object.freeze(launchArgs),
+          cwd: resolved.workspace,
+          environment: home?.environment ?? environment,
+          stdin: input.prompt,
+          signal: input.signal,
+          timeoutMs: this.#timeoutMs,
+          maxOutputBytes: this.#maxOutputBytes
+        };
+        let statusSpawns = 0;
+        if (input.isolatedReview) {
+          // Check the login through the CLI in the very same private home.
+          // Never read auth files, forward the evidence to the probe or expose status text.
+          const status = await invokeCountedCheckpointRunner(this.#runner, {
+            ...request, args: ["login", "status"], stdin: "", timeoutMs: Math.min(this.#timeoutMs, 10_000)
+          });
+          const { exitCode, signal, stdout, stderr } = status.result;
+          if (exitCode !== 0 || signal !== null || !/^Logged in using ChatGPT$/iu.test(`${stdout}\n${stderr}`.trim())) {
+            throw checkpointTransportError(`${ERROR_PREFIX}_UNSAFE_ENVIRONMENT`, "Codex review requires a verified ChatGPT login.");
+          }
+          statusSpawns = status.processSpawnCount;
+          input.signal.throwIfAborted();
+        }
+        spawned = await invokeCountedCheckpointRunner(this.#runner, request);
+        spawned.processSpawnCount += statusSpawns;
+      } finally {
+        await home?.dispose();
+      }
+    } finally {
+      await schemaFile.close();
+      await rm(schemaPath, { force: true });
+    }
+    const result = spawned.result;
+    if (containsCredentialLeak(`${result.stdout}\n${result.stderr}`, credentials)) {
+      throw checkpointTransportError("SECURITY_BOUNDARY_BREACH", "Codex checkpoint output exposed a server-owned credential.");
+    }
+    if (byteLength(result.stdout) > this.#maxOutputBytes || byteLength(result.stderr) > this.#maxOutputBytes) {
+      throw checkpointTransportError(`${ERROR_PREFIX}_OUTPUT_TOO_LARGE`, "Codex checkpoint process output exceeded its limit.");
+    }
+    if (result.exitCode !== 0 || result.signal !== null) {
+      throw checkpointTransportError(
+        `${ERROR_PREFIX}_PROCESS_FAILED`,
+        sanitizeProcessMessage(result.stderr, "Codex checkpoint process failed before a valid terminal result."),
+        { exitCode: result.exitCode, signal: result.signal }
+      );
+    }
+    return spawned;
   }
 }
 

@@ -8,8 +8,9 @@ import { Button } from "@/components/ui/button";
 import { DataImportAttachmentButton } from "@/components/data-import/data-import-attachment-button";
 import { Field, SelectInput, TextArea, TextInput } from "@/components/ui/field";
 import { Panel, PanelCollapseTab, PanelToggleButton } from "@/components/ui/panel";
-import { isAppleAnalyticalChoice } from "@/lib/apple-first-launch";
-import { hasByokFieldErrors, validateByokSettings } from "@/lib/byok-validation";
+import { appleIsExpected, appleRecoveryMessage, isAppleAnalyticalChoice } from "@/lib/apple-first-launch";
+import { validateByokSettings } from "@/lib/byok-validation";
+import { composerReply } from "./agent-question-form";
 import type { CliRequestReadiness } from "@/lib/cli-readiness";
 import { formatExecutionModeSummary } from "@/lib/format-execution-summary";
 import { resolveExecutionSettings } from "@/lib/execution-mode-resolver";
@@ -29,7 +30,8 @@ import { dialogueDestination, heardQuestion, spokenAnswer, type DialogueDestinat
 import { createLocalNotificationSynthesis } from "@/lib/local-notification-synthesis";
 import { createOpenAiNotificationSynthesis } from "@/lib/openai-notification-synthesis";
 import { openAiSpeechCredentialTarget } from "@/lib/openai-byok-speech-client";
-import { resolveVdtAppMode } from "@/lib/app-mode";
+import { hasLocalAiUi, resolveVdtAppMode } from "@/lib/app-mode";
+import { HOSTED_WEB_LOCAL_AI_MESSAGE } from "@/lib/ai-execution-client";
 import type { VoiceSynthesis } from "@/lib/voice-notification-queue";
 import { selectedSpeechAnalytics, speechAnalyticsConnectionKey } from "@/lib/speech-client";
 import type { SpeechSelection } from "@vdt-studio/local-runner/speech-catalog";
@@ -221,7 +223,7 @@ export function SetupRail({ starterPrompts, voiceSynthesis = null }: {
   const voiceFocusAfterToggle = useRef<"start" | "end" | null>(null);
   const activityScrollRef = useRef<HTMLElement>(null);
   const followConversationRef = useRef(true);
-  const [researchMode, setResearchMode] = useState<ResearchMode>("auto");
+  const [researchChoice, setResearchChoice] = useState<{ scope: object; mode: ResearchMode }>();
   const [researchStatus, setResearchStatus] = useState<ResearchStatus | undefined>();
   const brief = useVdtStudioStore((state) => state.brief);
   const executionSettings = useVdtStudioStore((state) => state.executionSettings);
@@ -229,6 +231,9 @@ export function SetupRail({ starterPrompts, voiceSynthesis = null }: {
   const cliDetectionError = useVdtStudioStore((state) => selectedCliScanStatus(state).detectionError);
   const isRescanningClis = useVdtStudioStore((state) => selectedCliScanStatus(state).isScanning);
   const isGenerating = useVdtStudioStore((state) => state.isGenerating);
+  const startPhase = useVdtStudioStore(state => state.agentStartPending?.phase);
+  const waitingForCleanup = useVdtStudioStore(state => Boolean(state.pendingIncomingKpiRestart
+    && state.pendingIncomingKpiRestart.runId === state.generateActivity?.runId));
   const generateActivity = useVdtStudioStore((state) => state.generateActivity);
   const agentChatHistory = useVdtStudioStore((state) => state.agentChatHistory);
   const activeVdtId = useVdtStudioStore((state) => state.workspace.activeVdtId);
@@ -280,21 +285,24 @@ export function SetupRail({ starterPrompts, voiceSynthesis = null }: {
   const toggleLeftPanel = useVdtStudioStore((state) => state.toggleLeftPanel);
   const applePreview = useVdtStudioStore(state => state.appleNativePreview?.settings === state.executionSettings
     ? state.appleNativePreview.binding : undefined);
+  const appleLaunch = useVdtStudioStore(state => state.appleFirstLaunch);
+  const expectsApple = appleIsExpected(executionSettings.analyticalSourceChoice, appleLaunch);
   const executionSummary = formatExecutionModeSummary(executionSettings);
   const resolvedExecution = resolveExecutionSettings(executionSettings);
-  const canRunDeepenAction = resolvedExecution.providerId !== "mock";
-  const byokValidationBlocked = executionSettings.executionMode === "byok" &&
-    hasByokFieldErrors(validateByokSettings(executionSettings));
+  const validation = executionSettings.executionMode === "byok" ? validateByokSettings(executionSettings) : {};
+  const byokError = Object.values(validation)[0];
   const cliReadiness = useCliChatReadiness(executionSettings, cliDetectionAgents, {
     isScanning: isRescanningClis,
     detectionError: cliDetectionError
   });
-  const canUseConfiguredRuntime = Boolean(applePreview) || (
-    canRunDeepenAction && !byokValidationBlocked && (cliReadiness?.canExecute ?? true)
-  );
+  const requiresDesktop = !hasLocalAiUi() && (executionSettings.executionMode === "local_cli" || expectsApple);
+  const canUseConfiguredRuntime = Boolean(applePreview) || (!expectsApple && !requiresDesktop
+    && resolvedExecution.providerId !== "mock" && !byokError && (cliReadiness?.canExecute ?? true));
   const providerCheck = useProviderConnectionCheck();
   const currentProviderCheck = providerCheck.key === providerConnectionKey(executionSettings) && providerCheck.state ? providerCheck : undefined;
-  const { state: executionReadinessState, label: executionReadinessLabel, message: executionReadinessMessage } = !cliReadiness && currentProviderCheck
+  const { state: executionReadinessState, label: executionReadinessLabel, message: executionReadinessMessage } = requiresDesktop
+    ? { state: "warning" as const, label: "Desktop required", message: HOSTED_WEB_LOCAL_AI_MESSAGE }
+    : !cliReadiness && !byokError && currentProviderCheck
     ? { state: currentProviderCheck.state!, label: currentProviderCheck.state === "ready" ? "Connected" : currentProviderCheck.state === "checking" ? "Connecting…" : "Connection needs attention", message: currentProviderCheck.message ?? "Checking provider access." }
     : describeComposerReadiness(cliReadiness, canUseConfiguredRuntime);
   const pendingChangeCount = pendingChangeSet
@@ -308,16 +316,41 @@ export function SetupRail({ starterPrompts, voiceSynthesis = null }: {
     : 0;
   const canContinueCurrentAgentRun = generateActivity?.status === "running" ||
     generateActivity?.status === "needs_user_input";
+  const activeRun = generateActivity?.runtimeAgentRun;
+  const pinnedExecution = canContinueCurrentAgentRun ? activeRun?.executionSummary : undefined;
+  const reply = composerReply(generateActivity, instructionText);
+  const connectionNotice = applePreview || canContinueCurrentAgentRun ? undefined
+    : requiresDesktop ? HOSTED_WEB_LOCAL_AI_MESSAGE
+    : expectsApple ? (appleLaunch?.status === "checking" ? "Checking Apple on-device access…" : appleRecoveryMessage(appleLaunch))
+    : validation.apiKey ? "This model needs an API key. You can still edit the tree manually."
+    : byokError ?? (!canUseConfiguredRuntime || executionReadinessState === "warning" ? executionReadinessMessage : undefined);
+  const stopping = startPhase === "stopping" || (canContinueCurrentAgentRun && generateActivity?.cancelRequested === true);
   const canSendTypedInstruction =
+    !startPhase && !stopping && !waitingForCleanup &&
     !voice.active &&
     instructionText.trim().length > 0 &&
-    canUseConfiguredRuntime &&
+    (reply ? Boolean(reply.payload) : canUseConfiguredRuntime) &&
     (!isGenerating || Boolean(generateActivity));
-  const canStartNewChat = Boolean(generateActivity);
+  const canStartNewChat = Boolean(generateActivity) && !startPhase;
   const hasRetryableError = Boolean(generateActivity?.retryableError);
-  const modelLabel = applePreview ? "Apple on-device preview" : executionSummary.secondary ?? executionSummary.primary;
-  const canStopResponse = generateActivity?.status === "running" && !instructionText.trim() && !voice.active;
-  const activeRun = generateActivity?.runtimeAgentRun;
+  const modelLabel = pinnedExecution?.modelId || (applePreview ? "Apple on-device preview" : executionSummary.secondary ?? executionSummary.primary);
+  const canStopResponse = Boolean(startPhase) ||
+    (generateActivity?.status === "running" && (stopping || waitingForCleanup || (!instructionText.trim() && !voice.active)));
+  const openProviderSettings = () => {
+    setSettingsSection("execution");
+    setConfirmSpeechDownload(false);
+    setSettingsOpen(true);
+  };
+  // Keep search consent local even if a different account uses the same endpoint and model.
+  const researchScope = useMemo(() => ({
+    draftScope, mode: executionSettings.executionMode, applePreview: Boolean(applePreview)
+  }), [draftScope, executionSettings, applePreview]);
+  const appleResearchOff = pinnedExecution ? pinnedExecution.backendId === "apple_foundation_models" : Boolean(applePreview || expectsApple);
+  const researchMode = appleResearchOff ? "off"
+    : researchChoice?.scope === researchScope ? researchChoice.mode
+    : researchChoice ? "off"
+    : canContinueCurrentAgentRun ? activeRun?.request.options?.researchMode ?? "auto" : "auto";
+  const interactionResearch = researchMode === "off" ? "off" : undefined;
   const outcomeLocked = canContinueCurrentAgentRun || generateActivity?.status === "recovery_required";
   const canCheckAdaptive = Boolean(activeProjectId && activeVdtId && !applePreview && !outcomeLocked
     && resolvedExecution.providerId === "local_runner" && resolvedExecution.providerConfig?.backendId === "ollama"
@@ -480,10 +513,9 @@ export function SetupRail({ starterPrompts, voiceSynthesis = null }: {
         return true;
       }
       if (destination.kind !== "answer" || !capture.recognitionProof) return false;
-      await useVdtStudioStore.getState().sendAgentAnswers([spokenAnswer(destination, text)], {
+      return useVdtStudioStore.getState().sendAgentAnswers([spokenAnswer(destination, text)], {
         runId: destination.runId, checkpoint: heardQuestion(destination, { ...capture, recognitionProof: capture.recognitionProof })
-      });
-      return !useVdtStudioStore.getState().agentError;
+      }, interactionResearch);
     },
     preserve: text => setInstructionText(previous => previous ? `${previous}
 ${text}` : text),
@@ -680,7 +712,8 @@ ${text}` : text),
   useEffect(() => {
     const scroll = activityScrollRef.current;
     if (scroll && followConversationRef.current && !historyOpen) scroll.scrollTop = scroll.scrollHeight;
-  }, [generateActivity?.runId, latestChatMessage?.id, latestChatMessage?.text, generateActivity?.publicStatus?.message, verifiedProject, historyOpen, voiceAnswer?.questionEventId]);
+  }, [generateActivity?.runId, latestChatMessage?.id, latestChatMessage?.text, generateActivity?.publicStatus?.message,
+    activeRun?.workspaceRevision?.head.activeRevisionId, verifiedProject, historyOpen, voiceAnswer?.questionEventId]);
 
   useEffect(() => {
     const el = instructionInputRef.current;
@@ -689,27 +722,33 @@ ${text}` : text),
     el.style.height = `${el.scrollHeight}px`;
   }, [instructionText]);
 
+  const researchRunId = canContinueCurrentAgentRun ? generateActivity?.runId : undefined;
   useEffect(() => {
-    let cancelled = false;
-    void fetch("/api/agent/research/status")
+    const controller = new AbortController();
+    const query = researchRunId ? `?runId=${encodeURIComponent(researchRunId)}` : "";
+    setResearchStatus(undefined);
+    void fetch(`/api/agent/research/status${query}`, { signal: controller.signal, cache: "no-store" })
       .then(async (response) => {
         if (!response.ok) throw new Error("Research status could not be loaded.");
         return await response.json() as ResearchStatus;
       })
       .then((status) => {
-        if (!cancelled) setResearchStatus(status);
+        if (!controller.signal.aborted) setResearchStatus(status);
       })
       .catch(() => {
-        if (!cancelled) setResearchStatus({ providerConfigured: false, providerId: "noop", checkFailed: true });
+        if (!controller.signal.aborted) setResearchStatus({ providerConfigured: false, providerId: "noop", checkFailed: true });
       });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    return () => controller.abort();
+  }, [researchRunId]);
 
   async function submitAgentInstruction(spoken?: string, spokenContinuation?: boolean): Promise<boolean> {
+    const live = useVdtStudioStore.getState();
+    if (live.agentStartPending || stopping || waitingForCleanup || live.workspace.activeProjectId !== activeProjectId
+      || live.workspace.activeVdtId !== activeVdtId || live.generateActivity?.runId !== generateActivity?.runId
+      || live.generateActivity?.runtimeAgentRun !== generateActivity?.runtimeAgentRun
+      || live.executionSettings !== executionSettings) return false;
     const text = (spoken ?? instructionText).trim();
-    if (spoken === undefined ? !canSendInstruction : !text || !canUseConfiguredRuntime || voice.active) return false;
+    if (spoken === undefined ? !canSendInstruction : !text || !canUseConfiguredRuntime || voice.active || Boolean(reply)) return false;
     followConversationRef.current = true;
     if (!(spokenContinuation ?? canContinueCurrentAgentRun)) {
       if (spoken === undefined && adaptiveRequested && (!canCheckAdaptive || !adaptiveScopeIsCurrent())) return false;
@@ -844,6 +883,7 @@ ${text}` : text),
                         <button
                           type="button"
                           key={entry.runId}
+                          disabled={Boolean(startPhase)}
                           className={clsx(styles.historyItem, active && styles.historyItemActive)}
                           onClick={() => {
                             const opened = openAgentChat(entry.runId);
@@ -868,18 +908,22 @@ ${text}` : text),
               </section>
             ) : null}
 
-            {!generateActivity && !historyOpen && starterPrompts ? (
+            {!generateActivity && !historyOpen && !instructionText && !voice.active && !dialogue.active && starterPrompts ? (
               <div className={styles.emptyState} data-testid="agent-chat-empty">
                 <span className={styles.welcomeMark}><Sparkles size={22} strokeWidth={1.5} aria-hidden="true" /></span>
-                <p className={styles.emptyEyebrow}>A little clarity goes a long way</p>
-                <h3>What would you like<br />to explore?</h3>
-                <p className={styles.emptyDescription}>Turn your questions and data into<br />a clearer picture of what drives results.</p>
+                {/^[А-ЯЁ]/u.test(starterPrompts[0]) ? <>
+                  <h3>С чего начнём?</h3>
+                  <p className={styles.emptyDescription}>Выберите подсказку и при желании измените её перед отправкой.</p>
+                </> : <>
+                  <h3>What would you like<br />to explore?</h3>
+                  <p className={styles.emptyDescription}>Choose a prompt and edit it before sending.</p>
+                </>}
                 <div className={styles.suggestions} aria-live="polite" data-testid="agent-chat-starters">
                   {starterPrompts.map((prompt) => (
                     <button type="button" key={prompt} onClick={() => {
                       voice.onManualEdit();
                       abandonSpokenDraft();
-                      setInstructionText(prompt.trim());
+                      setInstructionText(previous => previous || prompt.trim());
                       instructionInputRef.current?.focus();
                     }}>
                       <span>{prompt.trim()}</span><ArrowUpRight size={14} aria-hidden="true" />
@@ -897,13 +941,14 @@ ${text}` : text),
                 cancelInToolbar={canStopResponse}
                 questionVoice={voiceAnswer ? { target: voiceAnswer, control: dialogueControls, onManualAnswer: abandonSpokenDraft } : undefined}
                 onSavedCopy={hasSavedCopySource ? () => void continueFromSavedCopy() : undefined}
-                onAnswer={(answers) => void sendAgentAnswers(answers)}
+                onAnswer={(answers) => void sendAgentAnswers(answers, undefined, interactionResearch)}
                 onContinueRun={() => void continueAgentRun()}
                 onApproval={(approved, selectedChangeIds, proposalId) => void sendAgentApproval(
                   approved,
                   selectedChangeIds,
                   proposalId,
-                  visualApproval?.proposalId === proposalId ? visualApproval : undefined
+                  visualApproval?.proposalId === proposalId ? visualApproval : undefined,
+                  interactionResearch
                 )}
               />
             ) : null}
@@ -939,8 +984,8 @@ ${text}` : text),
               </div>
             ) : null}
 
-            {aiError ? (
-              <div className="mt-3 flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm leading-5 text-red-700">
+            {aiError && !(generateActivity?.publicStatus?.phase === "waiting_user" && generateActivity.publicStatus.message.includes(aiError)) ? (
+              <div role="alert" className="mt-3 flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm leading-5 text-red-700">
                 <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>{aiError}</span>
               </div>
@@ -1003,8 +1048,9 @@ ${text}` : text),
             className={clsx("max-h-[min(40vh,20rem)]", styles.input)}
             value={instructionText}
             onChange={(event) => { voice.onManualEdit(); abandonSpokenDraft(); setInstructionText(event.target.value); }}
-            placeholder="Ask anything about your model…"
+            placeholder={reply?.kind === "answer" ? "Answer the current question…" : "Ask anything about your model…"}
             aria-label="Message VDT Agent"
+            aria-describedby={!startPhase && !stopping && (reply || connectionNotice) ? "agent-composer-notice" : undefined}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
@@ -1013,10 +1059,10 @@ ${text}` : text),
             }}
             data-testid="agent-instruction-input"
           />
-          <label className="flex items-center gap-2 px-2 pb-1 text-xs text-muted">
+          <label className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 px-2 pb-1 text-xs text-muted">
             <span className="shrink-0">Chat outcome</span>
-            <SelectInput className="h-7 max-w-40 py-0 text-xs"
-              disabled={outcomeLocked || isGenerating}
+            <SelectInput className="h-8 min-w-[8.5rem] flex-1 !px-1.5 !py-0 !text-xs"
+              disabled={outcomeLocked || isGenerating || Boolean(startPhase)}
               value={outcomeLocked ? activeRun?.request.outcome ?? "" : chatOutcome}
               onChange={(event) => setChatOutcome(event.target.value as ChatOutcome | "")}
               data-testid="agent-chat-outcome">
@@ -1076,7 +1122,8 @@ ${text}` : text),
                   </div>
                 ) : null}
               </div>
-              <WebSearchControl mode={researchMode} status={researchStatus} onChange={setResearchMode} />
+              <WebSearchControl mode={researchMode} status={researchStatus} appleOff={appleResearchOff}
+                onChange={mode => setResearchChoice({ scope: researchScope, mode })} />
               {!dialogue.enabled ? <Button
                 ref={dictationButtonRef}
                 type="button"
@@ -1166,14 +1213,17 @@ ${text}` : text),
               ) : null}
             </div>
             <div className={styles.composerActions}>
-              <ComposerModelPicker modelLabel={modelLabel} providerLabel={applePreview ? "Apple Foundation Models" : executionSummary.primary}
-                readiness={applePreview ? { state: "ready", label: "Preview", message: `On-device · ${applePreview.appleIdentity?.locale ?? ""}` }
+              <ComposerModelPicker modelLabel={modelLabel}
+                providerLabel={pinnedExecution ? generateActivity!.providerLabel : applePreview ? "Apple Foundation Models" : executionSummary.primary}
+                readiness={pinnedExecution ? { state: "checking", label: "Current run", message: "This run keeps its original model and connection." }
+                  : applePreview ? { state: "ready", label: "Preview", message: `On-device · ${applePreview.appleIdentity?.locale ?? ""}` }
                   : { state: executionReadinessState, label: executionReadinessLabel, message: executionReadinessMessage }}
-                locked={canContinueCurrentAgentRun}
-                onOpenSettings={() => { setSettingsSection("execution"); setConfirmSpeechDownload(false); setSettingsOpen(true); }} />
+                locked={canContinueCurrentAgentRun || Boolean(startPhase)}
+                onOpenSettings={openProviderSettings} />
               {canStopResponse ? (
-                <button type="button" className={styles.sendButton} aria-label="Stop response" title="Stop response" disabled={!generateActivity.canCancel || generateActivity.cancelRequested} onClick={cancelGenerate} data-testid="agent-stop-response">
-                  {generateActivity.cancelRequested ? <LoaderCircle size={16} className="animate-spin" /> : <Square size={12} fill="currentColor" />}
+                <button type="button" className={styles.sendButton} aria-label="Stop response" title="Stop response"
+                  disabled={stopping || (!startPhase && !generateActivity?.canCancel)} onClick={cancelGenerate} data-testid="agent-stop-response">
+                  {stopping ? <LoaderCircle size={16} className="animate-spin" /> : <Square size={12} fill="currentColor" />}
                 </button>
               ) : (
               <Button
@@ -1183,21 +1233,35 @@ ${text}` : text),
                 variant="ghost"
                 icon={<ArrowUp size={19} strokeWidth={2} />}
                 disabled={!canSendInstruction}
-                aria-label="Send message"
-                title="Send message"
+                aria-label={reply?.kind === "answer" ? "Send typed answer" : "Send message"}
+                title={reply?.hint ?? connectionNotice ?? "Send message"}
                 data-testid="agent-send-instruction"
               />
               )}
             </div>
           </div>
         </form>
-        <p className={styles.composerHint}>Enter to send <span>·</span> Shift + Enter for a new line</p>
+        {startPhase || stopping ? (
+          <p className="mt-2 flex items-center justify-center gap-2 text-xs text-muted" role="status" data-testid="agent-start-status">
+            <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />
+            {stopping ? "Stopping response…" : startPhase === "starting" ? "Starting response…" : "Checking model access…"}
+          </p>
+        ) : reply ? (
+          <p role="status" id="agent-composer-notice" className="mt-2 text-center text-xs text-muted">{reply.hint}</p>
+        ) : connectionNotice ? (
+          <p role="status" id="agent-composer-notice" className="mt-2 break-words text-center text-xs leading-5 text-muted">
+            {connectionNotice}{" "}
+            <button type="button" className="font-medium text-ink underline" onClick={openProviderSettings}
+              aria-haspopup="dialog" data-testid="agent-connect-provider">Choose a connection</button>
+          </p>
+        ) : <p className={styles.composerHint}>Enter to send <span>·</span> Shift + Enter for a new line</p>}
         </div>
       </div>
       <SettingsModal
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
         initialSection={settingsSection}
+        triggerRef={instructionInputRef}
         confirmSpeechDownload={confirmSpeechDownload}
         hideTrigger
       />

@@ -7,6 +7,7 @@ import { listVersions, MAX_VERSION_SNAPSHOTS } from "@vdt-studio/vdt-core";
 import { Button } from "@/components/ui/button";
 import { canUndoVersionRestore, useVdtStudioStore } from "./vdt-store";
 import { VdtComparisonPanel } from "./vdt-comparison-panel";
+import { AgentCommandUndo } from "./agent-command-undo";
 import { formatVersionDate, versionDisplayName } from "./version-presentation";
 
 export function VersionHistoryPanel() {
@@ -126,6 +127,7 @@ export function VersionHistoryPanel() {
           <section className="min-h-0 min-w-0 flex-1 overflow-y-auto p-4 sm:p-6" aria-label="Comparison with the current tree">
             <div className="space-y-5">
               {open ? undoFeedback : null}
+              {open ? <AgentCommandUndo /> : null}
               {notice ? <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs leading-5 text-graphite" role="status">{notice}</p> : null}
               {error ? <p className="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-800" role="alert">{error}</p> : null}
               {editing ? <form className="rounded-xl border border-blue-200 bg-blue-50/30 p-4" onSubmit={(event) => {

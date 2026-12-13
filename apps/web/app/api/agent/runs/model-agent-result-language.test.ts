@@ -17,6 +17,9 @@ it("formats the verified KPI name, value and unit in the selected locale", () =>
     name: "Чистая выручка", value: 4900, unit: "USD", formula: "gross - refunds",
     drivers: [], driverCount: 0, estimateCount: 0, additionalEstimates: [], additionalEstimateCount: 0
   };
+  expect(formatVerifiedResult("ru", { ...result, value: 240 * 0.96 })).toContain("230,4 USD");
+  expect(formatVerifiedResult("en", { ...result, value: 0.1 + 0.2 })).toContain("0.3 USD");
+  expect(formatVerifiedResult("en", { ...result, value: 0.123456789123456 })).toContain("0.123456789123456 USD");
   expect(formatVerifiedResult("ru", result)).toMatch(/Итог расчёта «Чистая выручка» — 4\s900 USD\./u);
   expect(formatVerifiedResult("en", { ...result, name: "Net revenue" }))
     .toContain("The calculated result for “Net revenue” is 4,900 USD.");

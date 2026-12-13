@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { arch, cpus, platform, totalmem } from "node:os";
 import { expect, test } from "@playwright/test";
-import { createSmartBrowserFixture, openSmartPanel, positionSmartRailAtEdge } from "./smart-kpi-fixture";
+import { createSmartBrowserFixture, openSmartPanel, positionSmartRailAtEdge, prepareSmartPanel } from "./smart-kpi-fixture";
 
 // Keep canvas snapshots out of timed renders while retaining action traces.
 test.use({ trace: { mode: "retain-on-failure", snapshots: false, screenshots: false, sources: false } });
@@ -19,7 +19,7 @@ test.describe("Smart KPI warm cache timing", () => {
           measurement: "Read-only route readiness before warmup and thirty timed activations" };
         expect(coldStatus.ok()).toBe(true);
         fixture.setPreparationPhase("warmup");
-        let panel = await openSmartPanel(page); await expect(panel.getByTestId("smart-kpi-add-selected")).toBeEnabled(); await page.keyboard.press("Escape");
+        let panel = await prepareSmartPanel(page); await expect(panel.getByTestId("smart-kpi-add-selected")).toBeEnabled(); await page.keyboard.press("Escape");
         const targetRequests = () => fixture.calls.filter(context => context.targetNodeId === fixture.targetNodeId);
         expect(targetRequests().at(-1)?.selectedSkill).toBeDefined();
         const beforeReload = targetRequests().length;

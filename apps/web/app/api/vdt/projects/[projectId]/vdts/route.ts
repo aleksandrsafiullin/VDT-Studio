@@ -1,5 +1,6 @@
 import { VdtStorageError } from "@vdt-studio/storage";
 import { resolveVdtSkill } from "@vdt-studio/vdt-agent";
+import { preliminarySkillContext } from "../../../../skills/service";
 import {
   buildStoredProjectSummary,
   jsonError,
@@ -94,7 +95,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
     const summary = buildStoredProjectSummary(database, project);
     // Skill preselection is independent of the graph commit. A library failure
     // must not turn a successfully committed creation into a failed response.
-    try { await resolveVdtSkill({ projectId: project.id, vdtId: result.vdt.id, rootKpi: result.vdt.rootKpi ?? result.vdt.name }); }
+    try {
+      await resolveVdtSkill({
+        projectId: project.id, vdtId: result.vdt.id, rootKpi: result.vdt.rootKpi ?? result.vdt.name,
+        context: preliminarySkillContext(project, body.project)
+      });
+    }
     catch { /* Context retries selection on open and surfaces library errors. */ }
     return Response.json({
       schemaVersion: "create_vdt_with_initial_http_response.v1",

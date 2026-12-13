@@ -54,27 +54,46 @@ function controlled() {
   });
   return { calls, prepare, maxConcurrent: () => maxConcurrent, resolve: (i: number, id = `proposal_${i}`) => { const call = calls[i]!; call.result.resolve(proposal(call.context, call.execution, id)); } };
 }
-function create(options: ConstructorParameters<typeof SmartKpiScheduler>[0]): SmartKpiScheduler {
-  const scheduler = new SmartKpiScheduler({ cache: new SmartKpiCache({ storage: null, now: () => now }), now: () => now, ...options }); schedulers.push(scheduler); return scheduler;
+function create(options: ConstructorParameters<typeof SmartKpiScheduler>[0], background = true): SmartKpiScheduler {
+  // Exercise the bounded prefetch algorithm with explicitly authorised fixture
+  // transports. The editor supplies no permission, including for local proxies.
+  const scheduler = new SmartKpiScheduler({ cache: new SmartKpiCache({ storage: null, now: () => now }), now: () => now,
+    ...(background ? { allowBackgroundPreparation: () => true } : {}), ...options });
+  schedulers.push(scheduler);
+  return scheduler;
 }
 
 describe("Smart KPI bounded scheduling", () => {
-  it("keeps Smart KPI preparations queued until chat starters settle", async () => {
-    const transport = controlled();
-    const scheduler = create({ prepare: transport.prepare });
-    scheduler.setChatStartersPending(true);
-    await scheduler.setWorkspace(workspace(1));
-    await scheduler.request("child_0", { priority: "visible" });
-    await scheduler.retry(fixtureTarget);
-    await scheduler.whenSettled();
+  it.each([
+    ["api", "openai_compatible"], ["cli", "codex_subscription"],
+    ["local_model", "ollama"], ["local_model", "apple_foundation_models"]
+  ] as const)("requires explicit preparation on a cold %s/%s connection by default", async (mode, backendId) => {
+    const transport = controlled(), scheduler = create({ prepare: transport.prepare }, false);
+    const owner = workspace(1), selected = { ...execution, mode, backendId };
+    await scheduler.setWorkspace({ ...owner, execution: selected });
+    await scheduler.prewarm(fixtureTarget, ["child_0"]);
+    await scheduler.prepareImmediateChildren(owner.project.rootNodeId);
+    await scheduler.request(fixtureTarget, { priority: "hover" });
+    expect(scheduler.freezeDisplay(fixtureTarget).state.status).toBe("idle");
+    expect(scheduler.diagnostics()).toMatchObject({ started: 0, queued: 0, speculativeAttempts: 0 });
     expect(transport.prepare).not.toHaveBeenCalled();
 
-    scheduler.setChatStartersPending(false);
+    await scheduler.retry(fixtureTarget);
     await vi.waitFor(() => expect(transport.calls[0]?.context.targetNodeId).toBe(fixtureTarget));
+    expect(transport.calls[0]?.execution).toEqual(selected);
     transport.resolve(0);
-    await vi.waitFor(() => expect(transport.calls[1]?.context.targetNodeId).toBe("child_0"));
-    transport.resolve(1);
     await scheduler.whenSettled();
+    expect(scheduler.getSnapshot(fixtureTarget)).toMatchObject({ canApply: true, state: { status: "ready" } });
+    scheduler.releaseDisplay(fixtureTarget);
+    await scheduler.prewarm(fixtureTarget, ["child_0"]);
+    expect(scheduler.getSnapshot(fixtureTarget).state).toMatchObject({ status: "ready", source: "cache" });
+    const changed = structuredClone(owner);
+    changed.project.businessContext = "Changed process boundary";
+    await scheduler.setWorkspace({ ...changed, execution: selected });
+    await scheduler.prewarm(fixtureTarget, ["child_0"]);
+    await scheduler.whenSettled();
+    expect(transport.prepare).toHaveBeenCalledOnce();
+    expect(scheduler.diagnostics()).toMatchObject({ started: 1, queued: 0, speculativeAttempts: 0 });
   });
 
   it("reserves the Apple inference lane for explicit Smart preparation", async () => {
@@ -508,9 +527,9 @@ describe("Smart KPI bounded scheduling", () => {
     const w = workspace(), prepare = vi.fn(async () => undefined), cache = new SmartKpiCache({ storage: null, now: () => now });
     const context = await buildKpiSuggestionContext(w.project, { workspaceId: w.workspaceId, vdtId: w.vdtId, targetNodeId: fixtureTarget, period: w.period });
     await cache.put({ context, execution }, proposal(context));
-    const s = create({ cache, prepare }); await s.setWorkspace(w); await s.request(fixtureTarget); expect(s.getSnapshot(fixtureTarget).state).toMatchObject({ status: "ready", source: "cache" });
+    const s = create({ cache, prepare }, false); await s.setWorkspace(w); await s.request(fixtureTarget); expect(s.getSnapshot(fixtureTarget).state).toMatchObject({ status: "ready", source: "cache" });
     const withoutExecution = { ...w }; delete withoutExecution.execution;
-    const recipe = create({ prepare, library: local }); await recipe.setWorkspace({ ...withoutExecution, workspaceId: `${w.workspaceId}_recipe` });
+    const recipe = create({ prepare, library: local }, false); await recipe.setWorkspace({ ...withoutExecution, workspaceId: `${w.workspaceId}_recipe` });
     await recipe.request(fixtureTarget); expect(recipe.getSnapshot(fixtureTarget).state).toMatchObject({ status: "ready", source: "library" }); expect(prepare).not.toHaveBeenCalled();
   });
 

@@ -1,5 +1,27 @@
 # AI And Agent Harness
 
+## Independent review in the editor
+
+The editor requests semantic review on compatible bindings. The provider
+receives a fresh structured request with the user's facts, affected objects,
+their local context and computed effects. The model can pass, request
+revision or identify a missing decision. The host validates the reply, allows
+one correction for the same draft group and rejects incomplete or stale
+results. The limits are 48 KiB of evidence per request, 45 seconds per
+review and eight distinct calls per run. These calls count against the
+configured provider. [Scope](implementation/AI_FIRST_DELIVERY_2026-12-13.md).
+
+## One proposal for a saved baseline
+
+A selected warm CLI can send one short proposal with a model-authored
+opening sentence. The internal proposal name is absent from the executable
+catalog. The host checks the requested numbers, quotes and identities, then
+projects separate calls for outcome admission when required, a single
+mutation and finish. Each transition consumes a matching Gateway result.
+Changes to the instruction, revision or approval state invalidate the plan.
+The verified calculation and saved quantities supply the final text.
+See [the session contract](AGENTIC_VDT_RUNTIME_SPEC.md#prestarted-checkpoint-transport).
+
 ## Host execution admission
 
 For a managed analytical run, the host pins the resolved mode, provider,
@@ -435,12 +457,70 @@ session fence is unchanged. An already aborted controller with a failed event
 write is closed before the same binding/epoch is verified and the terminal fact
 is retried through fresh persistence. A durable final cannot use this exception.
 
-Ordinary structured Cancel requests the bounded terminal cleanup receipt and
-retains a scoped stop marker across errors/reload. Errors restore the button and
-keep status subscriptions; confirmed completion clears pending questions, keeps
-the edited graph and fences late callbacks. A late response cannot alter another
-VDT/run. This is a cancellation repair, not controller-loss recovery or the full
-ADR-005 lease/heartbeat/takeover coordinator.
+Ordinary Stop remains available during binding and start. When the POST has
+already left the browser, cancellation uses its returned ID and waits for
+terminal cleanup. Failed browser persistence keeps a page-local stop marker
+and still allows the POST to cancel. The stricter incoming handoff still
+requires a durable marker. An interrupted run keeps its recorded retry cause
+after controller release. An actual controller loss has a separate notice.
+
+## Workspace continuation
+
+A direct reference to a previous option may include two to six numbered items
+from the immediately preceding successful answer in the same conversation,
+project, tree and supported binding. Each item is limited to 320 characters and
+the source to 2400. User decisions and questions have priority within 8192 bytes.
+The host supplies `unconfirmedAssistantOptions` separately from evidence and
+confirmed knowledge. One-use API bindings, Apple and mutable defaults are
+excluded. The model must resolve ambiguity with the user.
+
+In continued work, the Supervisor checks a conservative subset of explicit
+English and Russian requests against the current graph, saved scenarios and
+new version snapshots before issuing a finish receipt. Missing items return
+`WORKSPACE_EFFECTS_MISSING`. General intent and units still require review.
+Ollama can request `vdt.update_node` on an already calculable graph. A focused
+baseline edit can use a smaller tool set after resolving an explicit unique
+target and matching old value. Conversions, ambiguous digit grouping and
+unrecognised follow-up actions keep the standard dialogue. A later user
+answer or manual change disables the extra check against the opening text
+so it cannot override a correction. Existing approval, revision and normal
+finish checks still apply.
+
+### One-call input proposals for Ollama and direct OpenAI
+
+`quick-edit-candidate.ts` checks literal English and Russian edits on a saved
+tree. It requires an exact, unique, populated input with a compatible unit.
+A main comparison on the canvas may remain selected when the target has no
+override. Explicit baseline scope is required with a conflicting scenario.
+Saved user instructions, unanswered questions, a pending method, unconfirmed
+options and intervening user actions keep the full conversation available.
+
+`ollama-quick-edit.ts` sends the original request and only the relevant input
+ID, label, current number and unit, plus a pinned outcome when present.
+The compact response offers one scoped key, `set:<id>` for an edit or
+`report:<id>` for a calculated result, and an alternative `defer` branch.
+The eligible key reflects the literal request or existing goal. The model
+must supply the target value itself. The host compares that number with
+the original request. A defer, an ambiguous plan, wrong ID,
+wrong number, missing current readiness or failed consistency check does not
+authorize the edit. If automatic admission needs a calculated result, a
+structure-only proposal is rejected even on the normal path. An accepted
+edit carries an exact single-quantity excerpt for independent source validation.
+If the model defers, automatic workspace turns still receive the original
+brief. A focused retry requires the source excerpt for the new number.
+A structural finish reports the change without an unverified root calculation.
+The calculated response comes from the engine. The model's configured reasoning
+setting, approval policy and cancellation signal remain in force.
+
+`quick-edit-group.ts` accepts two or three distinct absolute assignments with
+unambiguous evidence. The shared plan uses `set` or `report` and an ordered
+array. A rejected element invalidates the proposal. Direct OpenAI wraps the
+choice in a strict object and uses only the admitted official endpoint.
+The batch tool requires live host resolution and automatic application.
+One combined mutation preserves the per-input source excerpts. On defer,
+the Gateway also checks single-input tool arguments for the exact target,
+value and user excerpt. Unrelated scenario and version writes are forbidden
+while the instruction still identifies the edit.
 
 ## Smart one-completion preparation
 
@@ -451,7 +531,7 @@ transport. Native session state and attachments stay within their own existing
 boundaries. The latest user request and current graph remain authoritative.
 See [ADR-015](adr/ADR-015-ai-first-workspace-operations.md#conversation-and-decisions).
 
-The chat-starter task uses `suggest_chat_starters` / `suggest-chat-starters-v1` for a read-only one-shot request. The validator accepts exactly three distinct short prompts. It creates no conversation, tool action or graph proposal.
+The compatibility chat-starter contract retains its three-prompt validator. The editor generates starters locally and requires explicit Prepare, Retry or Refresh before a new model-backed Suggested KPI request.
 
 `suggest_incoming_kpis` / `suggest-incoming-kpis-v1` is registered through core,
 harness, model bridge, HTTP runner and desktop sidecar completions. It bypasses
@@ -579,7 +659,14 @@ Initial catalog descriptions are bounded to 88 characters to keep the full typed
 
 The shared Supervisor catalog exposes five retained-file `data.*` tools; see `DATA_INGESTION.md` for complete-data aggregation and guarded input materialization. Local/API working context retains bounded successful source/query results and citation observations across intervening schema/graph reads. Source evidence is explicitly untrusted and separate from literal user quantities. Native local output schemas constrain dataset/table/column and empty-input IDs to successful Gateway observations; they do not choose metrics, formulas or values. An empty-tree progress hint encourages construction after skill discovery while existing failure/no-progress limits remain active. OpenAI-compatible agent turns retain the immutable opening plus three recent confirmed request/response pairs; older pairs are evicted. Ollama retains its smaller initial/last-response context. Neither path accumulates unbounded history.
 
-An explicitly enabled OpenAI binding admission may establish a one-hour process-memory research session with the already supplied key. Configured Brave/Tavily or an explicit research provider setting takes precedence. OpenAI research uses fixed Responses API HTTPS, `store:false`, required `web_search` and actual completed search/citation evidence. Uncited prose is rejected. Keys are never included in public summaries, environment writes or persisted run evidence. Research mode `off` still blocks at the Gateway. This is local-only and not a new hosted credential service.
+Explicit Direct OpenAI admission gives only its own run search access for up to one hour from admission. Configured Brave/Tavily or an explicit research provider setting takes precedence. OpenAI research uses fixed Responses API HTTPS, `store:false`, required `web_search` and actual completed search/citation evidence. Uncited prose is rejected. Keys are never included in public summaries, environment writes or persisted run evidence. Research mode `off` still blocks at the Gateway. This is local-only and not a new hosted credential service.
+
+Claude Code checkpoint execution consumes bounded stream JSON. After the
+initial session and working directory are verified, same-session thinking
+token updates, command-list notifications and rate-limit events may precede
+the result. They carry no instruction or action authority. A notification
+cannot open a session or supply the terminal turn. See the
+[Claude checkpoint contract](provider-compatibility.md#claude-checkpoint-session--unverified).
 
 Codex checkpoint execution pins `--search` before `exec`, disables the native shell feature, and uses a private temporary strict `--output-schema` on open/resume. Its wire calls serialize model-authored arguments as `argsJson`; transport decoding precedes the unchanged canonical checkpoint/Gateway validators. Calls are bounded to three on this wire. One same-session envelope repair is allowed only after an otherwise complete valid stream; native tool violations, ambiguity, process/stream failures and authority checks remain fail-closed. Temporary schema files are removed after the child exits. These controls do not upgrade unverified CLI isolation or certification.
 
@@ -662,7 +749,7 @@ API / UI
 `model_agent` uses `InProductModelAgentEngine` and structured HTTP/local turns.
 The frontend distinguishes Local models from subscription CLIs despite their shared internal local_cli mode. Trusted-local web/desktop hosts admit immutable Ollama/LM Studio/vLLM Model Agent bindings from their fixed-endpoint server catalogs (up to 100 valid model IDs per backend, plus the equivalent untagged alias for an installed Ollama :latest model). Catalogs refresh at most once per ten seconds on binding requests, including after an empty catalog or installation. Hosted mode, production-build evaluation and VDT_LOCAL_MODEL_AGENT_ENABLED=false disable this admission. Browser Settings cannot provision bindings. Starts require an exact backend/model match and use the existing Supervisor/Gateway without a runner/API/default fallback. Native packaging, model quality and performance remain unqualified; provider certification is unchanged.
 
-The model-facing catalog preserves Zod types, enums and required fields. The catalog test bounds its serialized size below 47,500 characters. Local transports retain the immutable brief and catalog, the last confirmed reply and the new semantic-checkpoint delta per run. Ollama uses native `/api/chat`, a 16,384-token context and native JSON-schema format. With reasoning Off, the Model Agent allows up to 4,096 predicted tokens for the compact JSON action. Each response can carry up to three tool calls and 512 characters of semantic state. Private thinking frames maintain stream liveness and are discarded by the action parser. Native decoding caps construction openings at 500 characters. Existing-workspace turns display verified tool progress, questions and the final result.
+The model-facing catalog preserves Zod types, enums and required fields. The catalog test bounds its serialized size below 50,000 UTF-8 bytes. Local transports retain the immutable brief and catalog, the last confirmed reply and the new semantic-checkpoint delta per run. Ollama uses native `/api/chat`, a 16,384-token context and native JSON-schema format. With reasoning Off, the Model Agent allows up to 4,096 predicted tokens for the compact JSON action. Each response can carry up to three tool calls and 512 characters of semantic state. Private thinking frames maintain stream liveness and are discarded by the action parser. Native decoding caps construction openings at 500 characters. Existing-workspace turns display verified tool progress, questions and the final result.
 
 For Automatic, Ollama uses a small native schema that offers only an outcome
 proposal or a required question. It selects an excerpt ID from the current
@@ -1200,7 +1287,7 @@ pnpm desktop:sidecar:verify
 
 ## Research
 
-`research.search_web` supports Brave or Tavily when configured by environment. It returns bounded search results with title, URL, source, snippet and retrieval time. Research policy is included in agent context and can be changed during a run.
+The host registry can supply Brave or Tavily. A private Direct OpenAI research provider is bound to the matching one-use binding and run. The unscoped status endpoint reports host availability. `GET /api/agent/research/status?runId=…` reports the active run. Sending an instruction with Off interrupts the current Gateway search and prevents further calls. Native CLI search is controlled separately.
 
 Session agents (Supervisor `model_agent` and every `external_cli_agent` checkpoint CLI) must not stall when those keys are missing. `research.search_web` returns `RESEARCH_PROVIDER_NOT_CONFIGURED` as a visible tool refusal, structured feedback maps that code to `research_required` and suggests `user.ask`, and the agent must ask the user or state an explicit assumption instead of retrying the same search. The setup rail shows amber with a tooltip when research mode is on/auto and `GET /api/agent/research/status` reports `providerConfigured: false`. There is no default API key and no silent no-op success.
 

@@ -11,7 +11,11 @@ const NUMBER_WORD = [...CARDINALS.keys(), ...(
 ).split(" ")].join("|");
 const WORD = String.raw`(?:${NUMBER_WORD})(?![\p{L}\p{N}])`;
 const CARDINAL = String.raw`(?<![\p{L}\p{N}-])(?:(?:minus|negative|минус)[ \t]+)?${WORD}(?:[ \t-]+(?:(?:and|point|и|целая|целых)[ \t]+)?${WORD})*(?:[ \t]+(?:and a half|с половиной)(?!\p{L}))?(?!-)`;
-const LITERAL_NUMBER = new RegExp(String.raw`([-+]?\d+(?:[.,]\d+)?(?:[eE][-+]?\d+)?)|${CARDINAL}`, "giu");
+// Match all triads together, preserving the exact source offsets. Do not
+// combine columns or lines of a pasted table into a single number.
+const GROUPED_INTEGER = /[1-9]\d{0,2}(?:[ \u00a0\u2009\u202f]\d{3})+(?!\d)/u;
+const LITERAL_NUMBER = new RegExp(String.raw`([-+]?(?:${GROUPED_INTEGER.source}|\d+)(?:[.,]\d+)?(?:[eE][-+]?\d+)?)|${CARDINAL}`, "giu");
+const GROUP_SEPARATOR = /[ \u00a0\u2009\u202f]/gu;
 const COUNT_WORD = String.raw`items?|units?|products?|pieces?|records?|recordings?|manuscripts?|documents?|товар(?:а|ов)?|единиц(?:а|у|ы)?|штук(?:а|у|и)?|запис(?:ь|и|ей)|рукопис(?:ь|и|ей)|документ(?:а|ов)?`;
 const SOURCE_COUNT = new RegExp(String.raw`^\s*(?:${COUNT_WORD})(?![\p{L}\p{N}]|\s*(?:\/|per\b|за\s))`, "iu");
 const COUNT_ALIAS = new RegExp(String.raw`(^|\/)\s*(?:${COUNT_WORD})\s*(?=\/|$)`, "giu");
@@ -60,7 +64,7 @@ function explicitCycleRateUnit(before: string, after: string): string | undefine
 export function literalUserNumberSpans(text: string): Array<{ start: number; end: number; value: number | undefined }> {
   return [...text.matchAll(LITERAL_NUMBER)].map((match) => {
     const token = match[0];
-    const value = match[1] ? Number(token.replace(",", ".")) : CARDINALS.get(token.toLowerCase());
+    const value = match[1] ? Number(token.replace(GROUP_SEPARATOR, "").replace(",", ".")) : CARDINALS.get(token.toLowerCase());
     return { start: match.index!, end: match.index! + token.length, value };
   });
 }
@@ -105,6 +109,9 @@ export function collectLiteralUserQuantities(sources: readonly unknown[], curren
 /** Retain an explicit percentage, duration or per-item rate without changing its value.
  * A generic "dollar" only inherits USD from the selected brief. */
 export function explicitQuotedInputUnit(quote: string, currencyContext?: string, includeSimpleUnits = false): string | undefined {
+  // Unit recognition also accepts a leading currency, e.g. "USD 1 500 per unit".
+  // Only normalize inside numeric tokens. Keep source evidence verbatim.
+  quote = quote.replace(LITERAL_NUMBER, (token, digits) => digits ? token.replace(GROUP_SEPARATOR, "") : token);
   if (/\d+(?:[.,]\d+)?\s*(?:%|percent(?:age)?|процент(?:а|ов)?)(?![\p{L}\p{N}]|\s*(?:\/|per\b|за\s))/iu.test(quote)) return "%";
   const match = quote.match(/\d+(?:[.,]\d+)?\s*(USD|EUR|GBP|KZT|RUB|CAD|AUD|JPY|CNY|CHF|US dollars?|dollars?|доллар(?:а|ов)?(?:\s+США)?|евро|тенге|рубл(?:ь|я|ей))(?:\s*\/\s*|\s+(?:per|за|for each)\s+)(?:(?:one|each|один|одну|каждый|каждую)\s+)?(?:items?|units?|products?|pieces?|товар(?:а|ов)?|единиц(?:а|у|ы)?|штук(?:а|у|и)?)(?=$|[\s,.!?;])/iu)
     ?? quote.match(/\b(USD|EUR|GBP|KZT|RUB|CAD|AUD|JPY|CNY|CHF)\s*\d+(?:[.,]\d+)?(?:\s*\/\s*|\s+(?:per|за|for each)\s+)(?:(?:one|each|один|одну|каждый|каждую)\s+)?(?:items?|units?|products?|pieces?|товар(?:а|ов)?|единиц(?:а|у|ы)?|штук(?:а|у|и)?)(?=$|[\s,.!?;])/iu);

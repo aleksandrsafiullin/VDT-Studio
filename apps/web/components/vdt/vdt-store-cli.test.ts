@@ -439,6 +439,29 @@ describe("vdt-store change-set workflow", () => {
     ]);
   });
 
+  it("aborts provider admission on Stop and ignores a late grant", async () => {
+    const fetchMock = vi.mocked(fetch);
+    let admit!: (response: Response) => void;
+    const delayed = new Promise<Response>(resolve => { admit = resolve; });
+    fetchMock.mockImplementation(async (url) => {
+      if (url === "/api/agent/bindings/provider") return delayed;
+      throw new Error("Unexpected start");
+    });
+    useVdtStudioStore.setState({ executionSettings: byokExecutionSettings() });
+    const pending = useVdtStudioStore.getState().startAgentRun("Add a driver");
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const signal = fetchMock.mock.calls[0]![1]?.signal;
+    useVdtStudioStore.getState().cancelGenerate();
+    expect(signal?.aborted).toBe(true);
+    admit(Response.json({ ok: true, binding: {
+      bindingId: "api_byok_session_test", executionProfile: "model_agent", backendId: "openai_compatible", modelId: "gpt-test"
+    } }));
+    await expect(pending).resolves.toBe(false);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(useVdtStudioStore.getState().agentError).toBeUndefined();
+    expect(useVdtStudioStore.getState().agentStartPending).toBeUndefined();
+  });
+
   it("startAgentRun stops when the trusted host rejects a custom BYOK endpoint", async () => {
     const fetchMock = mockAgentStartFetch("agent-run-unbound", agentExecutionBindingsGetResponse({ empty: true }),
       jsonResponse({ ok: false, error: "This custom endpoint must be configured on the trusted host before API chat can use it." }, 400));
@@ -498,10 +521,13 @@ describe("vdt-store change-set workflow", () => {
     expect(useVdtStudioStore.getState().isGenerating).toBe(false);
   });
 
-  it("direct OpenAI admits a session even when discovery has no API binding and keeps the key out of the run", async () => {
+  it("direct OpenAI skips catalog discovery, admits the session and keeps the key out of the run", async () => {
     const fetchMock = mockAgentStartFetch("agent-run-admitted", agentExecutionBindingsGetResponse({ empty: true }));
     useVdtStudioStore.setState({ executionSettings: byokExecutionSettings(), brief: { rootKpi: "Excavation", unit: "t", timePeriod: "Year" } });
     await expect(useVdtStudioStore.getState().startAgentRun("Build the draft")).resolves.toBe(true);
+    expect(fetchMock.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+      ["/api/agent/bindings/provider", "POST"], ["/api/agent/runs", "POST"]
+    ]);
     const body = parseAgentStartBody(fetchMock);
     expect(body.executionBindingId).toBe("api_byok_session_test");
     expect(body).not.toHaveProperty("providerConfig");
@@ -517,6 +543,9 @@ describe("vdt-store change-set workflow", () => {
       "Build through the bound Model Agent.",
       { executionBindingId: "model_agent_default" }
     );
+    expect(fetchMock.mock.calls.map(([url, init]) => [url, init?.method ?? "GET"])).toEqual([
+      ["/api/agent/runs", "GET"], ["/api/agent/runs", "POST"]
+    ]);
 
     const body = parseAgentStartBody(fetchMock) as ReturnType<typeof parseAgentStartBody> & {
       executionBindingId?: string;
@@ -984,7 +1013,78 @@ describe("vdt-store change-set workflow", () => {
     });
   });
 
-  it("sends structured answers from restored activity and marks the agent as reading immediately", async () => {
+  function pendingQuestion(kind: "text" | "number" = "text", overrides: Partial<VdtAgentRunSnapshot> = {}) {
+    const question = { id: "current", question: "Which value?", reason: "Set the input.", required: true, answerKind: kind };
+    const run = runtimeSnapshotFixture({
+      runId: "typed-answer", status: "needs_user_input", pendingQuestions: [question], completedAt: undefined, ...overrides
+    }) as VdtAgentRunSnapshot;
+    useVdtStudioStore.setState({
+      agentRun: run, activeAgentRunId: run.runId, isGenerating: true,
+      generateActivity: {
+        runId: run.runId, status: "needs_user_input", phase: "waiting_provider", phaseStartedAt: run.updatedAt,
+        startedAt: run.createdAt, updatedAt: run.updatedAt, providerId: "openai_compatible", providerLabel: "Test",
+        appMode: "development_web", canCancel: true, cancelRequested: false, runtimeAgentRun: run
+      }
+    });
+    return run;
+  }
+
+  it.each([["text", "примени второй", "примени второй"], ["number", "0", 0], ["number", "-1,25", -1.25]] as const)(
+    "routes typed %s reply %s through the live question and sends only the answer", async (kind, text, answer) => {
+      const run = pendingQuestion(kind);
+      const fetcher = vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ ok: true, snapshot: {
+        ...run, status: "running", pendingQuestions: undefined
+      } }));
+      const send = useVdtStudioStore.getState().sendAgentInstruction;
+      const first = send(text, "not-part-of-an-answer", "off");
+      await expect(send(text)).resolves.toBe(false);
+      await expect(first).resolves.toBe(true);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      const [url, init] = fetcher.mock.calls[0]!;
+      expect(url).toBe("/api/agent/runs/typed-answer/messages");
+      expect(JSON.parse(String(init?.body))).toEqual({
+        type: "user_answer", structuredAnswers: [{ questionId: "current", fields: { answer } }], researchMode: "off"
+      });
+    });
+
+  it("leaves a failed typed answer available for retry and refuses ambiguous values", async () => {
+    const run = pendingQuestion("number");
+    const fetcher = vi.mocked(fetch).mockRejectedValueOnce(new Error("Connection lost"))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, snapshot: { ...run, status: "running", pendingQuestions: undefined } }));
+    const send = useVdtStudioStore.getState().sendAgentInstruction;
+    for (const invalid of ["", " ", "1,2.3", "later"]) await expect(send(invalid)).resolves.toBe(false);
+    expect(fetcher).not.toHaveBeenCalled();
+    await expect(send("2,7")).resolves.toBe(false);
+    expect(useVdtStudioStore.getState().generateActivity?.status).toBe("needs_user_input");
+    await expect(send("2,7")).resolves.toBe(true);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher.mock.calls[0]![1]!.body).toBe(fetcher.mock.calls[1]![1]!.body);
+  });
+
+  it("never routes free text, including assent, as approval or an instruction during review", async () => {
+    const run = pendingQuestion("text", { status: "waiting_approval", pendingQuestions: undefined });
+    const fetcher = vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ ok: true, snapshot: { ...run, status: "running" } }));
+    const state = useVdtStudioStore.getState();
+    await expect(state.sendAgentInstruction("Approve")).resolves.toBe(false);
+    await expect(state.sendAgentInstruction("примени второй")).resolves.toBe(false);
+    expect(fetcher).not.toHaveBeenCalled();
+    await state.sendAgentApproval(true, ["change"], "proposal", undefined, "off");
+    expect(JSON.parse(String(fetcher.mock.calls[0]![1]!.body))).toEqual({
+      type: "approval", approved: true, selectedChangeIds: ["change"], proposalId: "proposal", researchMode: "off"
+    });
+  });
+
+  it("does not send an answer to another tree or guess which of several questions to answer", async () => {
+    const run = pendingQuestion();
+    pendingQuestion("text", { pendingQuestions: [run.pendingQuestions![0]!, { ...run.pendingQuestions![0]!, id: "other" }] });
+    const send = useVdtStudioStore.getState().sendAgentInstruction;
+    await expect(send("Use the first")).resolves.toBe(false);
+    pendingQuestion("text", { request: { ...run.request, workspace: { projectId: "old-project", vdtId: "old-tree" } } });
+    await expect(send("Use the first")).resolves.toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("sends structured answers from restored activity and marks the pending delivery immediately", async () => {
     const fetchMock = vi.mocked(fetch);
     let capturedMessageBody: unknown;
     let resolveMessage: ((response: Response) => void) | undefined;
@@ -1050,7 +1150,7 @@ describe("vdt-store change-set workflow", () => {
     });
     expect(useVdtStudioStore.getState().activeAgentRunId).toBe("agent-run-restored");
     expect(useVdtStudioStore.getState().generateActivity?.status).toBe("running");
-    expect(useVdtStudioStore.getState().generateActivity?.publicStatus?.message).toBe("Reading your answer...");
+    expect(useVdtStudioStore.getState().generateActivity?.publicStatus?.message).toBe("Sending your answer…");
 
     resolveMessage?.({
       ok: true,

@@ -88,7 +88,7 @@ export function researchProviderStatus(provider: ResearchProvider | undefined): 
   };
 }
 
-function createSearchWebTool(provider: ResearchProvider): AgentTool {
+export function createSearchWebTool(provider: ResearchProvider): AgentTool {
   return {
     name: "research.search_web",
     description: "Search configured research sources for process components, benchmarks, standards, regulations, or best practices.",

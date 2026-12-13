@@ -1,5 +1,6 @@
 import type { VdtStudioState } from "@/components/vdt/vdt-store";
 import type { VdtAppMode } from "./app-mode";
+import { desktopVersion } from "./desktop-updates";
 import { resolveExecutionSettings } from "./execution-mode-resolver";
 import { resolveSmartKpiSettings } from "./smart-kpi-settings";
 import { readSupportErrors, safeSupportCode } from "./support-error-events";
@@ -41,7 +42,7 @@ function timestamp(value: unknown): string | null {
 export function sanitizeSupportBuildInfo(value: unknown): SupportBuildInfo {
   const info = object(value);
   return {
-    version: typeof info.version === "string" && /^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]{1,40})?$/.test(info.version) ? info.version : null,
+    version: desktopVersion(info.version)?.text ?? null,
     commit: typeof info.commit === "string" && /^[a-f0-9]{40}$/i.test(info.commit) ? info.commit : null,
     dirty: typeof info.dirty === "boolean" ? info.dirty : null,
     builtAt: timestamp(info.builtAt),

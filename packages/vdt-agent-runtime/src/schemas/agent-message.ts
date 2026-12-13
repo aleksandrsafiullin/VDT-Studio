@@ -54,6 +54,7 @@ export type AgentProposalExpectation = z.infer<typeof agentProposalExpectationSc
 export const agentUserMessageSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("user_answer"),
+    researchMode: z.literal("off").optional(),
     expectedQuestion: agentQuestionExpectationSchema.optional(),
     answers: z.record(z.string(), answerValueSchema).optional(),
     structuredAnswers: z.array(agentAnswerPayloadSchema).max(20).optional()
@@ -80,6 +81,7 @@ export const agentUserMessageSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("approval"),
+    researchMode: z.literal("off").optional(),
     expectedProposal: agentProposalExpectationSchema.optional(),
     approved: z.boolean(),
     proposalId: z.string().trim().min(1).max(160).optional(),

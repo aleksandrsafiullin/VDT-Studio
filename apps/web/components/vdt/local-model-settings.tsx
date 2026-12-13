@@ -255,7 +255,7 @@ function AppleInferenceDiagnostic({ binding }: { binding: PublicAgentExecutionBi
         {status?.kind === "finished" && (
           <>
             <p>Apple inference verified. {status.receipt.result.value.toLocaleString(status.receipt.locale)} {status.receipt.result.unit}.</p>
-            <p>{status.receipt.identity.model} · {status.receipt.identity.profile} · macOS build {status.receipt.identity.osBuild} · {status.receipt.locale}</p>
+            <p>{status.receipt.identity.variant?.displayName ?? "Apple on-device"} · {status.receipt.locale} · {status.receipt.identity.osBuild}</p>
           </>
         )}
       </div>
@@ -272,6 +272,9 @@ export function LocalModelSettings() {
   const refreshApple = useVdtStudioStore(state => state.refreshAppleAnalyticalDefault);
   const appleExpected = appleIsExpected(executionSettings.analyticalSourceChoice, appleFirstLaunch);
   const appleChosen = isAppleAnalyticalChoice(executionSettings.analyticalSourceChoice);
+  const verifiedApple = appleChosen && appleFirstLaunch?.status === "ready" && appleNativePreview?.settings === executionSettings
+    ? appleNativePreview.binding : undefined;
+  const identity = verifiedApple?.appleIdentity;
   const appleSelectionPending = appleFirstLaunch?.status === "checking" && appleFirstLaunch.selectManually === true;
   const [appleAvailable, setAppleAvailable] = useState(false);
   useEffect(() => {
@@ -336,9 +339,15 @@ export function LocalModelSettings() {
           </div>
           {appleFirstLaunch?.status === "checking" ? <p role="status" className="text-xs text-muted">Checking Apple model availability…</p>
             : appleFirstLaunch?.status === "unavailable" ? <p role="status" className="text-xs text-amber-800">{appleRecoveryMessage(appleFirstLaunch)}</p>
-            : appleChosen ? <p className="text-xs text-muted">Uses the model verified by this desktop for new requests.</p> : null}
-          {appleAvailable && appleChosen && appleFirstLaunch?.status === "ready" && appleNativePreview?.settings === executionSettings
-            && <AppleInferenceDiagnostic key={appleNativePreview.binding.bindingId} binding={appleNativePreview.binding} />}
+            : identity ? <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-muted" data-testid="apple-model-identity">
+                {identity.variant?.displayName ?? "Apple system model"} · {identity.locale}
+                {identity.contextSize && ` · ${identity.contextSize.toLocaleString("en-US")} tokens of context`}
+              </p>
+              <Button size="sm" variant="secondary" onClick={() => void refreshApple()}>Check availability</Button>
+            </div> : <p className="text-xs text-muted">Checks Apple Intelligence and language support on this Mac before selection.</p>}
+          {appleAvailable && verifiedApple
+            && <AppleInferenceDiagnostic key={verifiedApple.bindingId} binding={verifiedApple} />}
         </article>
       )}
       {!appleExpected && <div className="flex flex-wrap justify-between gap-2 rounded-lg bg-slate-50 px-4 py-3 text-xs" data-testid="local-model-active-selection">

@@ -63,6 +63,7 @@ const agentStartRequestCommonShape = {
   }).optional(),
   options: z.object({
     autoApplyPatches: z.boolean().optional(),
+    reviewComplexChanges: z.boolean().optional(),
     askBeforeFirstPatch: z.boolean().optional(),
     maxSteps: z.number().int().min(1).max(60).optional(),
     maxAutoDepth: z.number().int().min(1).max(8).optional(),

@@ -97,6 +97,15 @@ describe("public structured Model Agent recovery boundary", () => {
 
     expect(snapshot.status).toBe("recovery_required");
     expect(snapshot.pendingQuestions).toBeUndefined();
+    expect(snapshot.publicStatus?.message).toContain("no longer controls");
+    const reason = "The model returned duplicate alternatives.";
+    const stopped = await compactSupervisorAwareSnapshot({
+      ...agentRuntime.store.getSnapshot(state.runId),
+      status: "recovery_required",
+      retryableError: { code: "RECOVERY_REQUIRED", message: reason, createdAt: boundAt, retryCount: 0 }
+    });
+    expect(stopped.publicStatus).toMatchObject({ phase: "retryable_error", message: reason });
+    expect(stopped.pendingQuestions).toBeUndefined();
     expect(snapshot.executionSummary).toMatchObject({
       sessionStatus: "recovery_required",
       recoveryStatus: "recovery_required",

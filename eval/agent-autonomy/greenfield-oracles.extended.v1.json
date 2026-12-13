@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "evaluator_only": true,
+  "cases": {
+    "retail-ru": {
+      "total": 37050,
+      "scope": "July net merchandise sales. Site (320 - 18) × 75 = 22,650 USD. Marketplace 14,400 USD is already net. Exclude third-party shipping.",
+      "probes": { "shipped": [320, 330, 37800], "returned": [18, 20, 36900], "price": [75, 80, 38560], "marketplace": [14400, 14000, 36650] },
+      "included": [900, 560]
+    },
+    "support-en": {
+      "total": 6,
+      "scope": "July contact-weighted duration. A shared change in one volume must propagate to both minutes and contact count. Equal-weighting the channel averages would produce 8 instead of 6.",
+      "probes": { "chats": [150, 100, 6.666666666666667], "chat minutes": [4, 6, 7.5], "calls": [50, 90, 7], "call minutes": [12, 16, 7] }
+    }
+  }
+}

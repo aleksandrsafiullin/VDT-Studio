@@ -55,12 +55,18 @@ describe("back-calculation tools", () => {
   it("returns the calculation diagnostics without using the stored value as a fallback", async () => {
     const project = cloneProject(productionVolumeProject);
     project.graph.nodes.find(node => node.id === setting.targetNodeId)!.formula = "calendar_time - planned_downtime - unplanned_downtime * 0";
-    const { run } = setup({ project, autoApplyPatches: true });
+    const { run, context, builder } = setup({ project, autoApplyPatches: true });
     expect(await run(setTool, { nodeId, setting })).toMatchObject({
-      ok: true, output: {
-        setting, baselineValue: null, sourceValue: 80, mutationProposal: { status: "applied" },
+      ok: true, output: { changed: false, mutationProposal: { status: "proposed" }, preview: {
+        setting, baselineValue: null, sourceValue: 80,
         diagnostics: expect.arrayContaining([expect.objectContaining({ type: "goal_seek_error" })])
-      }
+      } }
+    });
+    expect(builder.getProject()).toEqual(project);
+    expect(applyPendingMutationProposal(context).applied).toBe(true);
+    expect(await run(readTool, { nodeId })).toMatchObject({
+      ok: true, output: { setting, baselineValue: null, sourceValue: 80,
+        diagnostics: expect.arrayContaining([expect.objectContaining({ type: "goal_seek_error" })]) }
     });
   });
 });

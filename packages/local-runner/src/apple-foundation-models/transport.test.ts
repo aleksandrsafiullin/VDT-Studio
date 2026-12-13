@@ -7,10 +7,11 @@ import { AppleFoundationModelsTransport, type AppleCompletionRequest, type Apple
 
 const identity: AppleModelIdentity = {
   model: "SystemLanguageModel.default", osBuild: "Version 27.0.1 (Build Fixture)",
-  profile: "vdt-native-guided-v1", modelRevision: null
+  profile: "vdt-native-guided-v1", modelRevision: null,
+  variant: { id: "coreAdvanced3", displayName: "AFM 3 Core Advanced" }
 };
 const request: AppleCompletionRequest = {
-  locale: "en-US", expectedIdentity: identity,
+  locale: "en-US", expectedIdentity: identity, expectedContextSize: 8192,
   prompt: "Compute the fixed fixture.", maxOutputTokens: 100, timeoutMs: 5_000,
   schema: { kind: "object", fields: [{ name: "value", shape: { kind: "integer" } }] }
 };
@@ -27,7 +28,7 @@ async function fixture(body: string) {
     `fs.writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));`,
     'const packet = JSON.parse(fs.readFileSync(0, "utf8"));',
     `const identity = ${JSON.stringify(identity)};`,
-    'const reply = payload => process.stdout.write(JSON.stringify({ version: 1, id: packet.id, ...payload }) + "\\n");',
+    'const reply = payload => process.stdout.write(JSON.stringify({ version: 2, id: packet.id, ...payload }) + "\\n");',
     body
   ].join("\n");
   await writeFile(helperPath, script, { mode: 0o700 });
@@ -35,7 +36,7 @@ async function fixture(body: string) {
   return { helperPath, helperSha256, pidPath, transport: new AppleFoundationModelsTransport({ helperPath, helperSha256 }) };
 }
 
-const resultScript = 'reply({result:{identity, contextSize:8192, inputTokens:200, proposal:{value:2000}}});';
+const resultScript = 'reply({result:{identity, locale:packet.locale, contextSize:packet.expectedContextSize, inputTokens:200, proposal:{value:2000}}});';
 
 function validateRevenue(value: unknown): number {
   if (typeof value !== "object" || value === null || Object.keys(value).length !== 1
@@ -61,6 +62,35 @@ afterEach(async () => {
 });
 
 describe("private Apple Foundation Models helper", () => {
+  it("keeps legacy model identity when the variant API is absent and bounds the smaller context", async () => {
+    const { transport, pidPath } = await fixture('delete identity.variant; ' + resultScript);
+    const { variant: _variant, ...legacy } = identity;
+    const compact = { ...request, expectedIdentity: legacy, expectedContextSize: 4_096 };
+    await expect(transport.complete({ ...compact, maxOutputTokens: 1_025 }, validateRevenue))
+      .rejects.toMatchObject({ code: "context_exceeded" });
+    await expect(transport.complete({ ...compact, expectedContextSize: 16_384 }, validateRevenue))
+      .rejects.toMatchObject({ code: "unsupported_context" });
+    await expect(readFile(pidPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(transport.complete({ ...compact, maxOutputTokens: 1_024 }, validateRevenue))
+      .resolves.toMatchObject({ value: 2000, context: { contextSize: 4_096, reservedOutputTokens: 1_024 } });
+  });
+
+  it.each([
+    ['identity.variant.id = "core3";', "stale_identity"],
+    ['identity.variant.displayName = "Changed";', "stale_identity"],
+    ['delete identity.variant;', "stale_identity"],
+    ['identity.variant.id = "unknown";', "helper_protocol"],
+    ['identity.variant.displayName = "bad\\nlabel";', "helper_protocol"],
+    ['identity.variant.override = true;', "helper_protocol"],
+    ['packet.locale = "de-DE";', "helper_protocol"],
+    ['packet.expectedContextSize = 4096;', "stale_identity"]
+  ])("rejects invalid or changed model metadata before validation (%s)", async (change, code) => {
+    const { transport } = await fixture(change + resultScript);
+    const validate = vi.fn(validateRevenue);
+    await expect(transport.complete(request, validate)).rejects.toMatchObject({ code });
+    expect(validate).not.toHaveBeenCalled();
+  });
+
   it("discovers request-scoped capability and validates a correlated guided completion", async () => {
     const { transport } = await fixture(
       'if (packet.op === "capabilities") reply({result:{identity, contextSize:8192, locale:packet.locale, tokenBudgetVerified:true}});'
@@ -155,7 +185,8 @@ describe("private Apple Foundation Models helper", () => {
     ['reply({result:{}}); reply({result:{}});', "helper_protocol"],
     ['process.stdout.write("x".repeat(33 * 1024));', "helper_protocol"],
     ['process.exit(2);', "helper_exit"],
-    ['reply({result:{identity,contextSize:256,inputTokens:200,proposal:{value:2000}}});', "helper_protocol"]
+    ['reply({result:{identity,locale:packet.locale,contextSize:256,inputTokens:200,proposal:{value:2000}}});', "helper_protocol"],
+    ['reply({version:1,result:{}});', "helper_protocol"]
   ])("sanitizes and rejects a native failure, drift or malformed response", async (body, code) => {
     const { transport } = await fixture(body);
     await expect(transport.complete(request, validateRevenue)).rejects.toMatchObject({ code });

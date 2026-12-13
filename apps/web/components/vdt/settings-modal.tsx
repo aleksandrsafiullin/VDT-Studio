@@ -64,7 +64,7 @@ interface SettingsModalProps {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   initialSection?: SettingsSectionId;
-  triggerRef?: RefObject<HTMLButtonElement | null>;
+  triggerRef?: RefObject<HTMLElement | null>;
   hideTrigger?: boolean;
   confirmSpeechDownload?: boolean;
 }

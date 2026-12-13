@@ -1,10 +1,60 @@
 import { describe, expect, it } from "vitest";
 import { VdtBuilderSession, inspectDecompositionHierarchy, type VdtChangeSet } from "@vdt-studio/vdt-core";
-import { applyPendingMutationProposal, proposeAndMaybeApplyMutation } from "./mutation-pipeline";
+import { applyPendingMutationProposal, proposeAndMaybeApplyMutation, rejectPendingMutationProposal } from "./mutation-pipeline";
 import { AgentRunStore } from "./run-store";
 import type { AgentToolContext } from "./tool-registry";
 
 const timestamp = "2026-06-29T00:00:00.000Z";
+
+describe("deleting existing nodes with automatic patches", () => {
+  function deletionFixture() {
+    const { builder, context } = createMutationContext({ autoApplyPatches: true });
+    const root = builder.getProject().rootNodeId;
+    builder.addDriver({ parentNodeId: root, nodeId: "original", name: "Original", baselineValue: 1 });
+    const request = context.getRun().request;
+    context.updateRun({ request: { ...request, mode: "continue_project", input: { project: builder.getProject() } } });
+    applyLayer(context, root, [{ nodeId: "new", name: "New", baselineValue: 2 }]);
+    // Attaching a new branch to the original tree requires its own approval.
+    expect(context.getRun().pendingMutationProposal?.policy.requireApprovalForGraphStructure).toBe(true);
+    applyPendingMutationProposal(context);
+    const changes = changeSet("delete", []);
+    changes.deletions = ["original", "new"].map(nodeId => ({ id: "delete_" + nodeId, nodeId, cascadeEdges: true }));
+    const propose = (selectedChangeIds?: string[]) => proposeAndMaybeApplyMutation(context, {
+      title: "Delete drivers", summary: "Remove selected branches", changeSet: changes, selectedChangeIds
+    });
+    return { builder, context, propose };
+  }
+
+  it("leaves a mixed deletion and its edges untouched upon rejection", () => {
+    const { builder, context, propose } = deletionFixture();
+    const before = builder.getProject();
+    const revision = builder.getRevision();
+    expect(propose()).toMatchObject({ applied: false, proposal: { policy: { requireApprovalForDelete: true } } });
+    expect(context.getRun()).toMatchObject({
+      status: "waiting_approval",
+      pendingMutationProposal: { baseRevision: revision, selectedChangeIds: ["delete_original", "delete_new"] }
+    });
+    expect(builder.getProject()).toEqual(before);
+    rejectPendingMutationProposal(context, "Keep both drivers");
+    expect(builder.getRevision()).toBe(revision);
+    expect(builder.getProject()).toEqual(before);
+  });
+
+  it("only removes the original node after approval of the preview", () => {
+    const { builder, context, propose } = deletionFixture();
+    expect(propose(["delete_original"]).applied).toBe(false);
+    expect(applyPendingMutationProposal(context).applied).toBe(true);
+    expect(builder.getProject().graph.nodes.map(node => node.id)).toEqual(["production_volume", "new"]);
+    expect(builder.getProject().graph.edges.map(edge => edge.targetNodeId)).toEqual(["new"]);
+  });
+
+  it("can still remove only a node added in this run without a pause", () => {
+    const { builder, context, propose } = deletionFixture();
+    expect(propose(["delete_new"]).applied).toBe(true);
+    expect(context.getRun().pendingMutationProposal).toBeUndefined();
+    expect(builder.getProject().graph.nodes.map(node => node.id)).toEqual(["production_volume", "original"]);
+  });
+});
 
 describe("mutation pipeline progressive scope", () => {
   it("owns only the selected incoming plan delta in the saved mutation receipt", () => {

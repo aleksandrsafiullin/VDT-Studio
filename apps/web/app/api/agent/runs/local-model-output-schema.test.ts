@@ -359,10 +359,40 @@ describe("native local tool argument constraints", () => {
       "export.excel", "vdt.probe_factor", "scenario.edit", "vdt.add_driver", "vdt.update_node"];
     const tools = initialTools.map(name => ({ name, inputJsonSchema: addSchema }));
     const prompt = JSON.stringify({ delta: { type: "initial_context", context: { brief: { mode: "continue_project" }, tools } } });
-    expect(names(context.forPrompt(envelope, prompt, workspace))).toEqual(initialTools.slice(0, -3).sort());
+    // A valid existing tree can still require changes to an already populated input.
+    expect(names(context.forPrompt(envelope, prompt, workspace))).toEqual([...initialTools.slice(0, -3), "vdt.update_node"].sort());
     const discovery = JSON.stringify({ delta: { type: "tool_results", results: [{ toolName: "tools.describe", status: "succeeded",
       payload: { output: { tools: [...tools.slice(-3), { name: "vdt.create_draft", inputJsonSchema: addSchema }] } } }] } });
     expect(names(context.forPrompt(envelope, discovery, workspace))).toEqual(initialTools.sort());
+  });
+
+  it("keeps questions available while narrowing one baseline edit, then offers finish on the updated graph", () => {
+    const schema = new LocalModelOutputSchema();
+    const target = { nodeId: "metric", current: 1, requested: 2, quote: "to 2" };
+    const observation = { constructingTree: false, projectReadyForFinish: true, focusedBaselineEdit: target };
+    const tools = ["run.request_finish", "version.edit", "vdt.probe_factor", "vdt.update_node"].map(name => ({
+      name, inputJsonSchema: { type: "object", properties: { nodeId: { type: "string" }, patch: { type: "object" } } }
+    }));
+    const prompt = JSON.stringify({ delta: { type: "initial_context", context: { brief: { mode: "continue_project" }, tools } } });
+    const projected = schema.forPrompt(envelope, prompt, observation);
+    expect(names(projected)).toEqual(["vdt.update_node"]);
+    expect(actionsForFocus(projected)).toContain("question");
+    expect(calls(projected).maxItems).toBe(1);
+    expect(calls(projected).items.anyOf[0]?.properties.args).toMatchObject({ properties: {
+      nodeId: { const: "metric" }, patch: { required: ["baselineValue", "valueSource"], additionalProperties: false,
+        properties: { valueSource: { required: ["sourceTier", "note"], properties: {
+          note: { const: "to 2" }, sourceTier: { const: "user_input" }
+        } } }
+      }
+    } });
+    const next = JSON.stringify({ delta: { type: "tool_results", results: [] } });
+    expect(names(schema.forPrompt(envelope, next, { ...observation, focusedBaselineEdit: { ...target, current: 2 } })))
+      .toEqual(["run.request_finish"]);
+
+    function actionsForFocus(value: unknown) {
+      return (value as typeof envelope & { properties: { action: { anyOf: { properties: { type: { const: string } } }[] } } })
+        .properties.action.anyOf.map(action => action.properties.type.const);
+    }
   });
 
   it("lets the model choose a current parent but constrains every batch item to that same parent", () => {

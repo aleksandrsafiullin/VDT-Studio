@@ -11,6 +11,7 @@ import {
   AGENT_RESEARCH_PROVIDER_FAILED_PROMPT_RULE,
   AGENT_RESEARCH_UNCONFIGURED_PROMPT_RULE,
   CHECKPOINT_ACTION_BATCH_CONTRACT_PROMPT_RULE,
+  CHECKPOINT_CONTROL_CALL_PROMPT_RULE,
   CHECKPOINT_FINISH_ORDER_PROMPT_RULE
 } from "@vdt-studio/vdt-agent-runtime";
 import {
@@ -67,8 +68,8 @@ describe("OpenAI native action prompt", () => {
     const prompt = buildOpenAiNativeActionPrompt(phasePrompt);
     expect(prompt).toContain("action.batch.calls");
     expect(prompt).toContain("action.type=question");
-    expect(prompt).toContain("approval.request, user.request_approval and run.request_finish must each be the only call");
-    expect(prompt).toContain("If user.ask is offered as a tool, call it alone");
+    expect(prompt).toContain(CHECKPOINT_CONTROL_CALL_PROMPT_RULE);
+    expect(prompt).toContain("Wait for the result of skill.select");
     expect(prompt).not.toContain(CHECKPOINT_ACTION_BATCH_CONTRACT_PROMPT_RULE);
     expect(prompt).toContain(AGENT_OUTCOME_PROMPT_RULE);
     expect(prompt).toContain("leave unavailable measurements blank");

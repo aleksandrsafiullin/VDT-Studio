@@ -16,8 +16,48 @@ export interface OllamaAttemptUsage {
   readonly outputUnits: number | null;
 }
 
+/** One completed /api/chat stream, including any attempt that needs a larger budget. */
+export interface OllamaAttemptTiming {
+  readonly wallMs: number;
+  readonly totalDurationMs: number | null;
+  readonly loadDurationMs: number | null;
+  readonly promptEvalDurationMs: number | null;
+  readonly promptEvalCount: number | null;
+  readonly evalDurationMs: number | null;
+  readonly evalCount: number | null;
+  readonly numCtx: number;
+  readonly numPredict: number;
+  /** UTF-8 bytes of the serialized native format, including the "json" fallback. */
+  readonly schemaBytes: number;
+}
+
+type OllamaResponseMetrics = Omit<OllamaAttemptTiming, "schemaBytes" | "numCtx" | "numPredict" | "wallMs">;
+
 const reportedCount = (value: unknown) =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+
+function durationMs(value: unknown): number | null {
+  const nanoseconds = reportedCount(value);
+  return nanoseconds === undefined ? null : nanoseconds / 1_000_000;
+}
+
+async function emitTiming(
+  observe: (timing: OllamaAttemptTiming) => void,
+  request: OllamaAgentRequest,
+  metrics: OllamaResponseMetrics,
+  wallMs: number
+) {
+  try {
+    const { num_ctx: numCtx, num_predict: numPredict } = request.options;
+    if (!Number.isFinite(numCtx) || !Number.isFinite(numPredict)) return;
+    await observe({
+      ...metrics, wallMs, numCtx, numPredict,
+      schemaBytes: new TextEncoder().encode(JSON.stringify(request.format)).byteLength
+    });
+  } catch {
+    // A diagnostic sink cannot reject a completed response or trigger a retry.
+  }
+}
 
 export class OllamaContextBudgetError extends Error {
   readonly code = "LOCAL_CONTEXT_OVERFLOW";
@@ -42,6 +82,7 @@ export class OllamaProvider implements AiProvider {
     think?: boolean | string | undefined;
     resolveThink?: (() => boolean | string) | undefined;
     observeAttempt?: ((usage: OllamaAttemptUsage) => void) | undefined;
+    observeTiming?: ((timing: OllamaAttemptTiming) => void) | undefined;
     prepareAgentRequest?: (request: OllamaAgentRequest) => OllamaAgentRequest;
     localRoute?: { selection: LocalHttpSelection; resolve: ResolveOwnedLocalHttpRoute } | undefined;
   }) {}
@@ -78,6 +119,7 @@ export class OllamaProvider implements AiProvider {
     const timeoutMs = 480_000;
     const signal = prepared === request ? params.signal
       : AbortSignal.any(params.signal ? [params.signal, AbortSignal.timeout(timeoutMs)] : [AbortSignal.timeout(timeoutMs)]);
+    const { observeTiming } = this.config;
     for (;;) {
       let content = "";
       let done = false;
@@ -85,10 +127,14 @@ export class OllamaProvider implements AiProvider {
       let reportedPromptTokens: number | undefined;
       let reportedOutputTokens: number | undefined;
       let dispatched = false;
+      let startedAt = 0;
+      let wallMs = 0;
+      let metrics: OllamaResponseMetrics | undefined;
       await requestProviderNdjson({
         providerName: "Ollama",
-        fetch: this.config.observeAttempt ? (url, init) => {
+        fetch: this.config.observeAttempt || observeTiming ? (url, init) => {
           dispatched = true;
+          if (observeTiming) startedAt = performance.now();
           return fetcher(url, init);
         } : fetcher,
         url: `${baseUrl}/api/chat`,
@@ -104,6 +150,14 @@ export class OllamaProvider implements AiProvider {
           doneReason = chunk.done_reason;
           reportedPromptTokens = reportedCount(chunk.prompt_eval_count);
           reportedOutputTokens = reportedCount(chunk.eval_count);
+          if (observeTiming) metrics = {
+            totalDurationMs: durationMs(chunk.total_duration),
+            loadDurationMs: durationMs(chunk.load_duration),
+            promptEvalDurationMs: durationMs(chunk.prompt_eval_duration),
+            promptEvalCount: reportedPromptTokens ?? null,
+            evalDurationMs: durationMs(chunk.eval_duration),
+            evalCount: reportedOutputTokens ?? null
+          };
         },
         init: {
           method: "POST",
@@ -112,11 +166,13 @@ export class OllamaProvider implements AiProvider {
           body: JSON.stringify(prepared)
         }
       }).finally(() => {
+        if (observeTiming) wallMs = performance.now() - startedAt;
         if (dispatched) this.config.observeAttempt?.({
           inputUnits: reportedPromptTokens ?? null, outputUnits: reportedOutputTokens ?? null
         });
       });
       if (!done) throw new Error("Ollama response stream ended before completing a turn.");
+      if (observeTiming && metrics) void emitTiming(observeTiming, prepared, metrics, wallMs);
       const overflow = prepared !== request && reportedPromptTokens !== undefined
         && reportedPromptTokens + prepared.options.num_predict > prepared.options.num_ctx;
       if (doneReason === "length" || overflow) {

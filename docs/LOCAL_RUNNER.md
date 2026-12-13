@@ -1,5 +1,31 @@
 # Local Runner
 
+## Review transports and Apple identity
+
+The Claude Code and Codex development paths can open an isolated review
+session with no Gateway tools. Local providers stay on the selected route.
+The Apple preview exposes the actual model name when available. Bounded
+profiles cover 4,096 and 8,192 tokens, subject to the capability probe.
+The OS selects the variant. The smaller context has fixture evidence only. Automated review on the tested Apple model failed the paired formula checks and remains experimental.
+[Apple transport](implementation/APPLE_FOUNDATION_MODELS_TRANSPORT_2026-11-25.md).
+
+## Preparing a chat CLI
+
+On a trusted development launch with `VDT_CLI_SESSION_CANARY_ENABLED=true`,
+choose a connected Claude Code or Codex model. After hydration and exact
+binding discovery the client waits 200 ms for picker changes to settle.
+It posts `{"bindingId":"…"}` to `/api/agent/bindings/warm`. The server
+accepts local same-origin JSON up to 512 bytes. A null ID releases
+the standby. A successful prestart runs no inference and tests no quota.
+An edit waits up to 650 ms for an unfinished handshake before using the
+usual cold route. A failed dispatched turn is never silently resubmitted.
+
+Set `VDT_CLI_WARM_ENABLED=false` before starting the host to disable
+preparation, or `VDT_CLI_QUICK_EDITS=false` to retain warm processes and
+exercise the full checkpoint loop. These flags never enable production
+bindings. Suggested KPI, arbitrary commands and API-key routes are outside
+this pool. See [ADR-017](adr/ADR-017-prestarted-cli-sessions.md).
+
 ## Third-party model servers
 
 The host restricts the reviewed local HTTP compatibility adapters to
@@ -8,6 +34,24 @@ Settings identifies offline configuration as unverified for these adapters.
 Verified Local admission requires a host-owned transport and a model revision
 pin. The production runner has no such HTTP transport at this stage.
 See [ADR-016](adr/ADR-016-host-execution-admission.md).
+
+### Ollama timing diagnostics
+
+The saved-tree proposal for one to three existing inputs uses the admitted
+Ollama model, its existing reasoning policy and the standard context budget.
+Fixed, implicit Ollama starts combine binding selection and admission in one
+request. The server retains authority over the model and reasoning setting.
+For an isolated
+measurement set `VDT_LOCAL_MODEL_TIMING=1` on the server. Each completed
+stream emits one `vdt.local.timing` record with the stage, elapsed milliseconds,
+provider totals for loading, prompt evaluation and generation, token counts,
+window, prediction limit and schema size. Missing provider metrics are null.
+These records contain no excerpts, prompts, credentials or response text.
+Transport failures may have no record. No queue duration is inferred from
+the remainder. The editor records User Timing entries under `vdt.agent.`
+for `submit`, `catalog-request`, `catalog-response`, `admission-request`,
+`admission-response`, `start-post`, `start-response` and `first-saved-update`.
+Skipped requests have no marks. Measure browser rendering separately.
 
 ## Smart response requirements (2026-11-11)
 
@@ -92,7 +136,8 @@ is retained; instructions/hidden models are omitted.
 
 The trusted chat host admits an immutable binding per validated model/effort pair for Codex and Claude Code.
 The browser selects that ID, with no executable/argument/config authority. The
-Codex transport passes `-c model_reasoning_effort="<effort>"` on open and resume.
+Codex one-shot transport passes `-c model_reasoning_effort="<effort>"` on open
+and resume. The warm app-server pins the matching thread and turn effort.
 Claude Code uses the model’s SDK-advertised effort levels and passes `--effort`
 on open and resume. Default omits the effort flag. The client persists model/effort selection and requires an
 exact binding. These controls apply to new chat runs and remain locked for active
@@ -106,6 +151,28 @@ tokens; an unconfigured Ollama chat uses 4,096 for explicit Off and 8,192 for
 Default/On/named thinking. This does not download models or start a model server.
 Smart reasoning and native pipe contracts are unchanged; provider/native
 qualification remains separate.
+
+For an existing Enterprise account on Claude Code 2.1.323, start
+`claude auth login --claudeai --sso` in the host user's terminal and complete
+the browser flow. Verify the login with a test run through the selected
+Claude binding. The host retains the CLI profile. The VDT checkpoint parser
+requires the same session ID on interleaved informational events.
+On resume, Claude can correct a completed response that mixed a control
+call such as `skill.select` with another call. The host checks the entire
+stream first, discards the rejected batch and requests one correction in
+the same session with the same tools. The corrected turn passes through
+the normal checks. An ambiguous dispatch, an unsafe stream or an initial
+turn cannot trigger this correction.
+See [Claude checkpoint behavior](provider-compatibility.md#claude-checkpoint-session--unverified).
+
+Both one-shot and warm Claude checkpoints disable native tools, hooks,
+slash commands and inherited MCP servers. The Codex reviewer checks
+`login status` for a ChatGPT login in its private home before receiving
+the evidence. This confirms the sign-in method only. It then makes one
+`exec --ephemeral` call with `web_search="disabled"` and ignores user
+configuration, project instructions and rules. An unexpected search event
+or invalid response stops the review. There is no format retry or thread
+resume. Ordinary chat keeps its durable threads and research policy.
 
 Native Ollama new-tree runs expose validation/calculation/hierarchy checks
 directly when calculable and execute them before asking questions or requesting
@@ -140,6 +207,10 @@ bridge; it does not run Settings Test, sign in, start a model conversation or
 accept an executable from browser storage. Selection remains durable and live
 readiness remains session-only. Settings still performs full catalog discovery
 after a targeted startup check.
+
+The Codex status summary distinguishes ChatGPT, API key and unknown sign-in
+methods when the CLI supplies that information. It never echoes account details.
+A ready probe alone cannot establish a plan or billing source.
 
 Transient failures retry with 3/10/30/60-second backoff while visible. Healthy
 connections are reused without polling; window/network return or VDT entry
@@ -273,7 +344,7 @@ Subscription model choices are provider-owned. Codex and Cursor populate Setting
 
 Trusted-local web/desktop hosts admit immutable Ollama/LM Studio/vLLM Model Agent bindings from their fixed-endpoint server catalogs (up to 100 valid model IDs per backend, plus the equivalent untagged alias for an installed Ollama :latest model). Catalogs refresh at most once per ten seconds on binding requests, including after an empty catalog or installation. Hosted mode, production-build evaluation and VDT_LOCAL_MODEL_AGENT_ENABLED=false disable this admission. Browser Settings cannot provision bindings. Starts require an exact backend/model match and use the existing Supervisor/Gateway without a runner/API/default fallback. Native packaging, model quality and performance remain unqualified; provider certification is unchanged.
 
-The model-facing catalog preserves Zod types, enums and required fields. The full catalog has a 47,500-character regression bound. Local transports retain the immutable brief and the last confirmed reply with the current semantic-checkpoint delta. Ollama uses native `/api/chat`, a 16,384-token context and native JSON-schema format. Binding-specific reasoning and sampling control the request. Native actions are limited to three calls and 512 characters of semantic state. The first turn supplies an opening message. Later questions and the verified final retain their dedicated actions.
+The model-facing catalog preserves Zod types, enums and required fields. The full catalog is tested below 50,000 UTF-8 bytes. Local transports retain the immutable brief and the last confirmed reply with the current semantic-checkpoint delta. Ollama uses native `/api/chat`, a 16,384-token context and native JSON-schema format. Binding-specific reasoning and sampling control the request. Native actions are limited to three calls and 512 characters of semantic state. The first turn supplies an opening message. Later questions and the verified final retain their dedicated actions.
 
 Focused prompts show callable tool cards and the names available through read-only `tools.describe`. Existing models expose scenario, version, workbook and factor-probe operations directly. Other structural edits can be discovered explicitly. The structure outcome admits an early question about business relationships even with skill resolution pending. Skill receipts and hierarchy rules still gate construction and finish. The Gateway continues to verify each operation's arguments, provenance, scope and revisions.
 

@@ -1,5 +1,14 @@
 # Provider Compatibility
 
+## Scope of the December source checks
+
+The editor can request a separate review from a pinned structured provider,
+the Apple preview or a development Claude Code or Codex binding. A CLI
+without this capability needs human approval. The additional call can
+consume quota. Live construction results cover the specific connections and
+tasks in the [report](implementation/AI_FIRST_DELIVERY_2026-12-13.md). They
+do not change provider certification or enable a packaged CLI.
+
 ## Current desktop alpha qualification
 
 No real AI configuration is yet qualified for the current Mac or Windows
@@ -8,6 +17,23 @@ manifest describe only their named evidence, including historical host runs;
 they do not establish native per-platform acceptance. The deterministic mock
 is a fixture. Follow the [current acceptance matrix](implementation/OPEN_ALPHA_ACCEPTANCE_MATRIX_2026-11-13.md)
 for the pending installed live matrix.
+
+The [remediation experiment](implementation/AI_FIRST_REMEDIATION_2026-12-13.md)
+covers Ollama in Chrome and synthetic runs through Codex, Cursor, Claude
+and direct OpenAI. Direct OpenAI can use a single compact proposal on eligible
+edits. CLI subscriptions use separate transports. Claude Code may report
+signed in with an expired OAuth token. A confirmed expired login now returns
+HTTP 401 and asks the user to sign in again. The 13 December 2026 Enterprise
+SSO retest on macOS with Claude Code 2.1.323 reached a verified finish for
+single and three-input edits via the local Supervisor. Results were checked
+after reopening SQLite. See the experiment above for timings and limitations.
+The prestart experiment exercised Claude Code 2.1.323 and Codex CLI 0.177.1
+on macOS. Claude used streaming input and a fresh worker per run. Codex
+used one app-server process with separate threads. The Codex warm path
+requires the reviewed 0.177+ protocol and private-home links. Unsupported
+startup retains cold execution. Eligible baseline groups used a single
+inference and a single revision. See [ADR-017](adr/ADR-017-prestarted-cli-sessions.md).
+Certification and installed qualification remain unchanged.
 
 Direct OpenAI Model Agent and OpenAI-compatible compatibility runs use structured argument objects for
 closed builder schemas in the admitted tool catalog. The response schema
@@ -479,7 +505,7 @@ respective live, functional, recovery, security and benchmark gates.
 | Release status | **Alpha** |
 | Tested in CI | Fake backend (`fake-codex.cjs`) + adapter/parser fixtures; mocked e2e |
 | Maintainer live verification | **2026-08-26:** a real `agent-decision-v2` qualification attempt reached Codex CLI but returned `SCHEMA_INVALID` after 91,444 ms with zero schema-valid output bytes. Three-run certification remains pending. |
-| Auth modes | ChatGPT subscription sign-in (`codex login`); API-key mode is not used by VDT Studio |
+| Auth modes | Codex CLI reports ChatGPT, API key or unconfirmed authentication. Login alone does not establish plan coverage, billing or remaining allowance. |
 | OS sandbox | Codex CLI `--sandbox workspace-write` in a fresh temp cwd; no VDT OS-specific wrapper |
 | Platform matrix | **Alpha:** macOS, Linux, Windows when `codex` is on PATH and certified manifest flags apply; not supported until maintainer live and security gates pass |
 
@@ -535,7 +561,7 @@ The canary is not live-qualified. Opt-in maintainer live smoke
 (`pnpm live:cli-session:codex`) has since reached harness `full_success` with a
 calculable haulage tree. Functional demonstration is not isolation
 qualification: `qualification.status` remains `unverified` and the binding stays
-default-off. Claude has no equivalent live run — see
+default-off. For separate Claude saved-tree evidence see
 [CLI checkpoint session canaries](#cli-checkpoint-session-canaries).
 
 Codex still has a built-in command execution
@@ -571,7 +597,7 @@ no auditable citations; values must be written as `default_assumption` with
 | Release status | **Alpha** |
 | Tested in CI | Fake backend (`fake-claude.cjs`) + adapter/parser fixtures; mocked e2e |
 | Maintainer live verification | Date TBD — run `VDT_LIVE_CLAUDE=1 pnpm vitest run packages/local-runner/src/server/claude.live.test.ts` on a Claude-Pro-signed-in machine |
-| Auth modes | Claude Pro / subscription login (`claude login`) |
+| Auth modes | Claude subscription login. Claude Code 2.1.323 also supports Enterprise via `claude auth login --claudeai --sso`. |
 | OS sandbox | Not required in manifest — tools disabled via CLI flags |
 | Platform matrix | **Alpha:** macOS, Linux, Windows when `claude` is on PATH; not supported until maintainer live and security gates pass |
 
@@ -596,15 +622,12 @@ Auth/version detection (web UI): `claude auth status --json` when available; oth
 - Only the bounded task prompt and schema are sent to Claude Code
 - Local schema validation is authoritative
 
-The persistent Claude External candidate cannot reuse this compatibility flag
-set unchanged: `--disallowedTools *` blocks the strict VDT MCP as well as
-foreign tools. A typed checkpoint protocol canary now exists in
-`packages/model-bridge`; it combines `--tools ""`, `--strict-mcp-config`, one
-server-owned `vdt_gateway` configuration, an exact opaque `--resume` session
-ID and fail-closed stream parsing. Public engine ports still reject as
-unqualified; only injected fake-CLI diagnostics execute. That is **not** the
-same live posture as Codex or Cursor — see
-[CLI checkpoint session canaries](#cli-checkpoint-session-canaries).
+The compatibility adapter and the opt-in Claude checkpoint engine have
+different contracts. The latter runs with `--tools ""`, `--permission-mode
+dontAsk`, `--no-chrome` and verbose stream JSON. It resumes the exact
+previous session ID. VDT validates each turn before dispatching a domain
+operation through the Gateway. See [CLI checkpoint session canaries](#cli-checkpoint-session-canaries)
+for the separate qualification state.
 
 ### Not supported
 
@@ -625,8 +648,9 @@ an External-profile qualification record. This section does **not** change
 | `cursor_session_canary` | `cursor-agent` / `agent` | Demonstrated: opt-in harness reached `full_success` with a calculable haulage tree. Qualification remains `unverified`. |
 | `claude_session_canary` | `claude` | **Unverified.** Requires the `claude` CLI on PATH. Not validated on the maintainer machine as of 2026-09-13. No live run. Fake-runner unit tests only. |
 
-Do not treat the three rows as equal support. Codex and Cursor have been run
-end to end against real CLIs. Claude has not been run at all.
+The table is a historical September snapshot. The December Enterprise
+check above adds evidence for saved-tree edits using the real Claude CLI.
+Full construction, isolation and recovery qualification remain open.
 
 Registration (`register*SessionCanary` in the agent-runs runtime) returns
 `"absent"` when `detectSubscriptionCli` does not find the executable. For Claude
@@ -663,25 +687,23 @@ has no accepted entry.
 
 ### Claude checkpoint session — unverified
 
-- Requires the `claude` CLI on PATH and Claude Pro / subscription login.
-- Not validated on the maintainer machine as of **2026-09-13** (plan date for
-  the CLI checkpoint live-qualification work).
-- Engine coverage is fake-process-runner tests only
-  (`claude-resume-checkpoint-engine.test.ts`).
-- `claude-resume-checkpoint-transport.ts` sets `CLAUDE_CONFIG_DIR` to
-  `path.join(authHome, ".claude")` by analogy with the Codex auth-home isolation
-  fix. That mapping has **never** been checked against a real Claude CLI. The
-  code is left as is; do not document it as verified.
-- CLI flag interaction (`--bare`, explicit MCP configuration, MCP tool-name
-  encoding, structured stream events, resume persistence) is also not live
-  evidence. Arguments follow the official [Claude CLI
-  reference](https://code.claude.com/docs/en/cli-usage) and still need
-  pinned-version functional, recovery and adversarial qualification before any
-  engine can become available.
-- Promoting `qualification.status` or adding Claude live runs to required CI is
-  out of scope. Future qualification needs a dedicated host (or Linux/macOS
-  runner) with `claude` installed — not this plan.
-- No automatic backend/profile fallback exists.
+The December host check used Claude Code 2.1.323, a trusted signed-in home
+and the automatic model binding. The transport uses the trusted home for
+normal CLI configuration discovery. Without a trusted home, it sets
+`CLAUDE_CONFIG_DIR` to private state. Every resumed segment must report
+the original session ID and the private working directory. A successful
+`auth status` alone does not prove a working model connection.
+
+After initialization and before the terminal result, the parser ignores
+same-session `system/thinking_tokens`, `system/commands_changed` and
+unsubtyped `rate_limit_event` notifications. Their contents are never used
+as commands, authority or a model response. Unknown events, duplicate
+initialization, foreign session IDs and assistant tool calls remain errors.
+A successful terminal result and a valid VDT checkpoint turn are required.
+
+The probe covers synthetic edits on the development host. Full platform,
+recovery and adversarial qualification, required CI and provider promotion
+are separate decisions. There is no automatic backend or profile fallback.
 
 ## Alibaba Cloud Coding Plan (`openai_compatible` / BYOK preset)
 

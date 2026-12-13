@@ -1,12 +1,70 @@
 import { describe, expect, it } from "vitest";
-import type { MessageRecord } from "@vdt-studio/storage";
-import { agentStartRequestSchema } from "@vdt-studio/vdt-agent-runtime";
+import type { MessageRecord, VdtDatabase } from "@vdt-studio/storage";
+import { agentStartRequestSchema, type VdtAgentStartRequest } from "@vdt-studio/vdt-agent-runtime";
 import { confirmConversationDecisionProposal, CONFIRM_DECISION_OPTION } from "./conversation-context-decisions";
-import { deriveConversationContext } from "./conversation-context";
+import { bindStartConversation, deriveConversationContext } from "./conversation-context";
 
 function message(position: number, input: Pick<MessageRecord, "role" | "content" | "runContext">, agentRunId = "run_first"): MessageRecord {
   return { ...input, id: `message_${position}`, conversationId: "test", agentRunId, position, createdAt: "2026-11-24T00:00:00.000Z" };
 }
+
+function optionsContext(content: string, decisions: MessageRecord[] = [], overrides: Record<string, unknown> = {}) {
+  const workspace = { projectId: "project", vdtId: "vdt" };
+  const conversationId = "test";
+  const request: VdtAgentStartRequest = {
+    workspace, conversationId, providerId: "external_cli_agent", executionBindingId: "codex_session_canary",
+    mode: "continue_project", input: { prompt: "Примени второй вариант" }
+  };
+  const last = message(99, { role: "assistant", content, runContext: { kind: "final_report" } });
+  const database = {
+    getConversation: () => ({ ...workspace, id: conversationId }),
+    getVdtRevisionHead: () => null,
+    visitScopedConversationDecisionMessages: (_scope: unknown, visit: (item: MessageRecord) => void) => decisions.forEach(visit),
+    listScopedConversationMessages: () => [last],
+    getAgentRun: () => ({
+      id: last.agentRunId, ...workspace, conversationId, status: "succeeded", request: { ...request, outcome: "answer" },
+      publicSnapshot: { finalReport: content }, ...overrides
+    })
+  } as unknown as VdtDatabase;
+  bindStartConversation(database, request);
+  return request.conversationContext;
+}
+
+describe("unconfirmed assistant options", () => {
+  it.each([
+    "1. Alpha\n2. api_key = private",
+    "1. Alpha\n2. Beta\n3. https://private.example",
+    "1. Alpha\n2. ghp_0123456789abcdef",
+    "1. Alpha\n2. Пароль доступа — private",
+    "1. Alpha\n3. Gamma",
+    "1. Alpha\n2. Beta\n1. Gamma",
+    "1. Alpha\n2. Beta\nOther list:\n3. Gamma",
+    "1. Alpha\n2. " + "x ".repeat(161),
+    "Output means shipped tonnes."
+  ])("omits the whole unsafe or ambiguous answer %#", (answer) => {
+    expect(optionsContext(answer)).toBeUndefined();
+  });
+
+  it("rejects mismatched scope, failed runs and tampered messages", () => {
+    const answer = "1) Alpha\n2) Beta";
+    for (const mismatch of [
+      { projectId: "other" }, { vdtId: "other" }, { conversationId: "other" }, { status: "failed" },
+      { publicSnapshot: { finalReport: "Different answer" } }
+    ]) expect(optionsContext(answer, [], mismatch)).toBeUndefined();
+  });
+
+  it("discards suggestions before displacing user decisions from the 8 KiB projection", () => {
+    const messages = Array.from({ length: 8 }, (_, index) => message(index, {
+      role: "user", content: "Scope " + index + " = " + "量".repeat(390), runContext: { kind: "instruction" }
+    }));
+    const answer = "1) " + "量".repeat(300) + "\n2) " + "度".repeat(300);
+    expect(optionsContext(answer)?.unconfirmedAssistantOptions?.options).toHaveLength(2);
+    const context = optionsContext(answer, messages);
+    expect(context?.unconfirmedAssistantOptions).toBeUndefined();
+    expect(context?.decisions).toEqual(deriveConversationContext(messages)?.decisions);
+    expect(Buffer.byteLength(JSON.stringify(context))).toBeLessThanOrEqual(8_192);
+  });
+});
 
 describe("conversation context", () => {
   it("cites submitted answers and tracks later corrections and unresolved questions", () => {

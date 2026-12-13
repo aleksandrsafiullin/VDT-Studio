@@ -62,6 +62,7 @@ export class LocalModelKnowledge {
   private quantitiesTruncated = false;
   private brief: RecordValue | undefined;
   private conversationContext: RecordValue | undefined;
+  private assistantOptions: RecordValue | undefined;
   private receivedHumanInput = false;
   private readonly recentUserAnswers = new Map<string, UserAnswer>();
   private userAnswersTruncated = false;
@@ -120,6 +121,8 @@ export class LocalModelKnowledge {
   }
 
   originalBrief(): RecordValue | undefined { return this.brief; }
+  // Never include assistant suggestions in context(), which supplies confirmedKnowledge.
+  unconfirmedAssistantOptions(): RecordValue | undefined { return this.assistantOptions; }
   latestScopeInstruction(): string | undefined { return this.structuralScopeInstruction; }
   literalUserQuantities(): LiteralUserQuantity[] | undefined { return this.receivedHumanInput || this.quantitiesTruncated ? undefined : this.quantities; }
 
@@ -196,6 +199,7 @@ export class LocalModelKnowledge {
     const parsed = agentHumanInputSchema.safeParse(input);
     if (!parsed.success) return;
     this.receivedHumanInput = true;
+    if (parsed.data.type === "user_instruction") this.assistantOptions = undefined;
     if (this.structuralOutcome && parsed.data.type === "user_instruction") this.structuralScopeInstruction = parsed.data.text;
     if (this.structuralOutcome && !this.selectedSkillId && !this.gapReported
       && !isMethodDecision(parsed.data, this.methodQuestionId)) {
@@ -223,6 +227,7 @@ export class LocalModelKnowledge {
       if (this.initialized) return;
       this.initialized = true;
       if (record(delta.context.conversationContext)) this.conversationContext = structuredClone(delta.context.conversationContext);
+      if (record(delta.context.unconfirmedAssistantOptions)) this.assistantOptions = structuredClone(delta.context.unconfirmedAssistantOptions);
       for (const tool of delta.context.tools) if (record(tool) && typeof tool.name === "string") this.admitted.add(tool.name);
       if (record(delta.context.brief)) {
         this.brief = structuredClone(delta.context.brief);

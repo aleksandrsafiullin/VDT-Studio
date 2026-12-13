@@ -173,6 +173,83 @@ describe("SetupRail agent composer", () => {
     expect(listening).not.toContain(">Speak your answer</button>");
   });
 
+  it.each([
+    ["preparing", "Checking model access…"],
+    ["starting", "Starting response…"],
+    ["stopping", "Stopping response…"]
+  ] as const)("exposes a visible %s state and one Stop control before a run ID exists", (phase, message) => {
+    dialogueFixture.phase = "idle";
+    useVdtStudioStore.setState({ agentStartPending: { phase, controller: new AbortController() } });
+    const html = renderToStaticMarkup(<SetupRail />);
+    expect(html).toContain('role="status" data-testid="agent-start-status"');
+    expect(html).toContain(message);
+    const stop = html.match(/<button[^>]*data-testid="agent-stop-response"[^>]*>/g);
+    expect(stop).toHaveLength(1);
+    expect(stop![0]!.includes("disabled")).toBe(phase === "stopping");
+    expect(html).not.toContain('data-testid="agent-send-instruction"');
+  });
+
+  it("links directly to provider settings when a missing API key blocks sending", () => {
+    dialogueFixture.phase = "idle";
+    useVdtStudioStore.setState(state => ({ executionSettings: { ...state.executionSettings, apiKey: "" } }));
+    const html = renderToStaticMarkup(<SetupRail />);
+    expect(html).toContain("This model needs an API key. You can still edit the tree manually.");
+    expect(html).toContain('data-testid="agent-connect-provider">Choose a connection</button>');
+    expect(html).toContain('aria-describedby="agent-composer-notice"');
+    expect(html).not.toContain("Enter to send");
+  });
+
+  it.each([
+    ["authentication_required", "provider sign-in is required"],
+    ["not_installed", "is not installed"],
+    ["unavailable", "is currently unavailable"]
+  ] as const)("explains a selected CLI's %s state even when another connection is ready", (status, message) => {
+    dialogueFixture.phase = "idle";
+    useVdtStudioStore.setState(state => ({
+      executionSettings: { ...state.executionSettings, executionMode: "local_cli", localRunnerPresetId: "custom_cli_json",
+        runnerProviderId: "cli_stub", selectedCliAgentId: "codex" },
+      cliDetectionAgents: [
+        { id: "claude", installed: true, status: "ready", executable: "/bin/claude", version: "1", alias: "claude" },
+        { id: "codex", installed: status !== "not_installed", status, executable: null, version: null, alias: "codex" }
+      ]
+    }));
+    const html = renderToStaticMarkup(<SetupRail />);
+    expect(html).toContain(message);
+    expect(html).toContain('data-testid="agent-connect-provider"');
+    expect(html).not.toContain("Enter to send");
+    expect(useVdtStudioStore.getState().executionSettings.selectedCliAgentId).toBe("codex");
+  });
+
+  it("keeps the draft through an unsupported Apple locale, manual key setup and connection changes", async () => {
+    dialogueFixture.phase = "idle";
+    const { useScopedComposerDraft } = await import("./use-voice-dialogue");
+    const { workspace, project, executionSettings } = useVdtStudioStore.getState();
+    const scope = JSON.stringify([workspace.activeProjectId ?? null, workspace.activeVdtId ?? project.id]);
+    let update!: ReturnType<typeof useScopedComposerDraft>[1];
+    function Draft() { [, update] = useScopedComposerDraft(scope); return null; }
+    renderToStaticMarkup(<Draft />);
+    const render = () => renderToStaticMarkup(<SetupRail />);
+    try {
+      update("Review the current baseline");
+      useVdtStudioStore.setState({
+        executionSettings: { ...executionSettings, analyticalSourceChoice: "apple_manual" },
+        appleFirstLaunch: { status: "unavailable", firstLaunchDefaultEnabled: false, message: "Apple does not support ru-RU." }
+      });
+      const apple = render();
+      expect(apple).toContain("Apple does not support ru-RU.");
+      expect(apple).toContain("Review the current baseline");
+      expect(apple).toContain("Web search is off for Apple on-device");
+      expect(apple).toMatch(/<button[^>]* disabled=""[^>]*data-testid="agent-send-instruction"/);
+      useVdtStudioStore.setState({ executionSettings: { ...executionSettings, apiKey: "" } });
+      expect(render()).toContain("This model needs an API key.");
+      useVdtStudioStore.setState({ executionSettings });
+      const ready = render();
+      expect(ready).toContain("Review the current baseline");
+      expect(ready).not.toContain('data-testid="agent-connect-provider"');
+      expect(ready).not.toMatch(/<button[^>]* disabled=""[^>]*data-testid="agent-send-instruction"/);
+    } finally { update(""); }
+  });
+
   it("keeps a single active-run Stop control separate from the non-question Speak button", () => {
     const time = "2026-11-25T12:00:00.000Z";
     dialogueFixture.phase = "idle";
@@ -262,6 +339,25 @@ describe("SetupRail agent composer", () => {
     expect(html).toContain('tabular-nums">70</p>');
     expect(html).not.toContain("Missing measurement · needed for root");
     expect(useVdtStudioStore.getState().generateActivity?.runtimeAgentRun?.finishOutcome).toEqual(snapshot.finishOutcome);
+  });
+
+  it("keeps a typed draft out of reach of starter actions and hides them while listening", async () => {
+    const { useScopedComposerDraft } = await import("./use-voice-dialogue");
+    const { workspace, project } = useVdtStudioStore.getInitialState();
+    const draftScope = JSON.stringify([workspace.activeProjectId ?? null, workspace.activeVdtId ?? project.id]);
+    let update!: ReturnType<typeof useScopedComposerDraft>[1];
+    function Draft() { [, update] = useScopedComposerDraft(draftScope); return null; }
+    renderToStaticMarkup(<Draft />);
+    const render = () => renderToStaticMarkup(<SetupRail starterPrompts={["Проверь формулу.", "Разложи показатель.", "Каких данных не хватает?"]} />);
+    expect(render()).toContain("С чего начнём?");
+    try {
+      update("Keep this unfinished draft");
+      const html = render();
+      expect(html).toContain("Keep this unfinished draft");
+      expect(html).not.toContain('data-testid="agent-chat-starters"');
+    } finally { update(""); }
+    dialogueFixture.phase = "listening";
+    expect(render()).not.toContain('data-testid="agent-chat-starters"');
   });
 
   it("shows the welcome panel and the prepared prompts together", () => {

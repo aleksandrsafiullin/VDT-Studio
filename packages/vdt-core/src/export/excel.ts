@@ -4,6 +4,7 @@ import { calculateGraph } from "../formula/calculate";
 import { buildGoalSeekPlan } from "../formula/goal-seek";
 import { extractReferencesFromAst } from "../formula/evaluator";
 import { parseFormula } from "../formula/parser";
+import { getDecompositionContextGroupIds } from "../graph/decomposition";
 import { calculateScenarioGraph, getActiveScenarioOverrides } from "../scenario/scenario";
 import { rankScenarioInputNodes } from "../scenario/sensitivity";
 import type { GraphCalculationResult, VdtNode, VdtProject } from "../types";
@@ -260,7 +261,8 @@ function inheritsBaseline(reference: string, baselineCell: string) {
   // Other user formulas (even one equal to Baseline) are genuine own overrides.
   return `OR(ISBLANK(${reference}),IFERROR(_xlfn.FORMULATEXT(${reference}),"")="=${baselineCell}")`;
 }
-function sourceLookup(keyCell: string) {
+const REFERENCE_GROUP = "Reference group";
+function sourceLookup(keyCell: string, contextGroup = false) {
   const key = `'_Scenario Calc'!${keyCell}`;
   // Boolean equality avoids COUNTIF/MATCH criteria operators, wildcards and their
   // 255-character criteria limit. INDEX makes the boolean array work without CSE.
@@ -269,7 +271,8 @@ function sourceLookup(keyCell: string) {
   // The uniqueness guard below already proves that its only row is the matching row.
   const row = `IF(ROWS(SourceInputs[KPI])=1,1,MATCH(TRUE,INDEX(${equality},0),0))`;
   const lookup = `INDEX(SourceInputs[Value],${row})`;
-  return `IF(SUMPRODUCT(--(${equality}))=1,IF(ISBLANK(${lookup}),NA(),${numericLink(lookup)}),NA())`;
+  const blank = contextGroup ? `"${REFERENCE_GROUP}"` : "NA()";
+  return `IF(SUMPRODUCT(--(${equality}))=1,IF(ISBLANK(${lookup}),${blank},${numericLink(lookup)}),NA())`;
 }
 
 function variadicCall(name: "MIN" | "MAX" | "AND", args: string[]): string {
@@ -341,6 +344,7 @@ interface Cell {
   text?: string;
   number?: number;
   formula?: string;
+  cachedText?: string;
   error?: string;
   label?: string;
   style: number;
@@ -384,6 +388,7 @@ function cellXml(cell: Cell) {
   if (cell.text !== undefined) return `${start} t="inlineStr"><is><t xml:space="preserve">${xml(cell.text)}</t></is></c>`;
   const formula = cell.formula === undefined ? "" : `<f>${xml(cell.formula)}</f>`;
   if (cell.error) return `${start} t="e">${formula}<v>${xml(cell.error)}</v></c>`;
+  if (cell.cachedText !== undefined) return `${start} t="str">${formula}<v>${xml(cell.cachedText)}</v></c>`;
   return `${start}>${formula}${cell.number === undefined ? "" : `<v>${cell.number}</v>`}</c>`;
 }
 
@@ -502,7 +507,7 @@ function provenance(project: VdtProject, node: VdtNode) {
   return { source: [...new Set(sources)].join("; "), comment: comments.join("\n") };
 }
 
-function analysisSheets(project: VdtProject, mapping: ExcelWorkbookCells, options: ExcelExportOptions, baseline: GraphCalculationResult) {
+function analysisSheets(project: VdtProject, mapping: ExcelWorkbookCells, options: ExcelExportOptions, baseline: GraphCalculationResult, contextGroups: ReadonlySet<string>) {
   const selected = selectedScenario(project, options);
   const configured = new Map(selected ? getActiveScenarioOverrides(project, selected).map((item) => [item.nodeId, item.value]) : []);
   const selectedCalculation = selected ? calculateScenarioGraph(project, selected) : baseline;
@@ -604,6 +609,13 @@ function analysisSheets(project: VdtProject, mapping: ExcelWorkbookCells, option
     const cycles = formulaCycles(nodes, item.overrides);
     const resolve = (id: string) => mapping.scenario.calculation.nodeRows[id] ? address(item.column, mapping.scenario.calculation.nodeRows[id]!) : "#REF!";
     for (const node of nodes) {
+      // Context headings inherit the guarded Source lookup through the tree.
+      // Keep the text result out of arithmetic and never coerce it to zero.
+      if (contextGroups.has(node.id)) {
+        add(helpers, { row: mapping.scenario.calculation.nodeRows[node.id]!, column: item.column,
+          formula: `'VDT'!${mapping.tree[node.id]!.baselineCell}`, cachedText: REFERENCE_GROUP, label: node.name, style: 0 });
+        continue;
+      }
       let formula: string;
       if (node.status === "rejected" || cycles.has(node.id)) formula = "NA()";
       else {
@@ -646,6 +658,12 @@ export function exportProjectExcel(project: VdtProject, options: ExcelExportOpti
   const mapping = workbookMapping.tree;
   const selected = selectedScenario(project, options);
   const overrides = new Map(selected ? getActiveScenarioOverrides(project, selected).map((item) => [item.nodeId, item.value]) : []);
+  const contextGroups = getDecompositionContextGroupIds(project.graph, project.rootNodeId);
+  for (const node of project.graph.nodes) {
+    if (node.status === "rejected" || node.goalSeek || overrides.has(node.id) || workbookMapping.scenario.drivers[node.id]) {
+      contextGroups.delete(node.id);
+    }
+  }
   const baseline = calculateGraph(project);
   const potential = selected ? calculateScenarioGraph(project, selected) : baseline;
   const baselineCycles = formulaCycles(project.graph.nodes, new Map());
@@ -662,7 +680,12 @@ export function exportProjectExcel(project: VdtProject, options: ExcelExportOpti
   rowHeights.set(1, textHeight(project.name, totalWidth * 11 / 16, 22));
   rowHeights.set(2, textHeight(instructions, totalWidth));
   const notes: string[][] = [];
-  const numericCell = (node: VdtNode, isPotential: boolean): Pick<Cell, "number" | "formula" | "error"> => {
+  const valueCell = (node: VdtNode, isPotential: boolean): Pick<Cell, "number" | "formula" | "error" | "cachedText"> => {
+    if (contextGroups.has(node.id)) {
+      const formula = isPotential ? `'_Scenario Calc'!B${workbookMapping.scenario.calculation.nodeRows[node.id]}`
+        : sourceLookup(workbookMapping.source[node.id]!.keyCell, true);
+      return { formula, cachedText: REFERENCE_GROUP };
+    }
     const calculation = isPotential ? potential : baseline;
     const cached = cachedResult(calculation, node.id);
     if (isPotential) {
@@ -688,8 +711,8 @@ export function exportProjectExcel(project: VdtProject, options: ExcelExportOpti
     const coordinates = mapping[node.id]!;
     const title = `${node.name}${node.unit ? `\n[${node.unit}]` : ""}${node.goalSeek ? "\nBack-calculated" : ""}`;
     put({ column: coordinates.column, row: coordinates.headerRow, text: title, label: node.name, style: 1 });
-    put({ column: coordinates.column, row: coordinates.headerRow + 1, ...numericCell(node, false), label: node.name, style: 2 });
-    put({ column: coordinates.column, row: coordinates.headerRow + 2, ...numericCell(node, true), label: node.name, style: 3 });
+    put({ column: coordinates.column, row: coordinates.headerRow + 1, ...valueCell(node, false), label: node.name, style: 2 });
+    put({ column: coordinates.column, row: coordinates.headerRow + 2, ...valueCell(node, true), label: node.name, style: 3 });
     rowHeights.set(coordinates.headerRow, Math.max(rowHeights.get(coordinates.headerRow) ?? 44, textHeight(title, 32)));
     const issues = [...baseline.errors, ...potential.errors].filter((item) => item.nodeId === node.id).map((item) => item.message);
     if (baselineCycles.has(node.id) || potentialCycles.has(node.id)) issues.push("Circular formula dependency: unavailable; repair the model formula before exporting.");
@@ -742,6 +765,7 @@ export function exportProjectExcel(project: VdtProject, options: ExcelExportOpti
   ["Node ID", "KPI", "Base cell", "Potential cell", "VDT formula", "Editing / scenario", "Calculation issues"].forEach((text, i) => guideText(5, i + 1, text, 1));
   notes.forEach((row, i) => row.forEach((text, j) => guideText(i + 6, j + 1, text)));
   let noteRow = notes.length + 7;
+  if (contextGroups.size) guideText(noteRow++, 1, "Reference group identifies a heading with no measurement. Its children retain their own values. The label is never a numeric zero.");
   if (project.graph.nodes.some(node => node.goalSeek)) guideText(noteRow++, 1, "Back-calculated KPIs use an inverse formula in VDT Baseline to keep the configured actual output constant when independent Source inputs change. Edit Back-calculation target on Source (B3) to change that output directly in Excel. The inverse references this separate numeric input; the output KPI and its unit are shown beside it. Their Source Value is retained reference evidence, not the active input. Scenario Mode inherits the solved Base and applies scenario edits without recalibrating to the target. Empty or nonnumeric targets and unsupported or oversized inverses show #N/A. Workbook edits do not synchronize back to the application.");
   for (const note of visualNotes) guideText(noteRow++, 1, note);
   guideText(noteRow++, 1, "Scenario Mode uses the selected scenario (fallback: first saved scenario). No saved scenario starts an editable Baseline scenario. VDT Potential uses this same Scenario Mode calculation, regardless of which saved scenario is main in the application.");
@@ -759,7 +783,7 @@ export function exportProjectExcel(project: VdtProject, options: ExcelExportOpti
     }
   }
   const treeXml = sheetXml(cells, columns, rowHeights, widths, true);
-  const analysis = analysisSheets(project, workbookMapping, options, baseline);
+  const analysis = analysisSheets(project, workbookMapping, options, baseline, contextGroups);
   const sheetNames = ["VDT", "Guide", "Source", "Scenario Mode", "_Scenario Calc"];
   const visibleOrder = [3, 0, 2, 1, 4];
   const files: Record<string, string> = {

@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 import { calculateGraph } from "../../packages/vdt-core/src/formula/calculate";
 import { calculateScenarioGraph } from "../../packages/vdt-core/src/scenario/scenario";
-import { createSmartBrowserFixture, openSmartPanel, positionSmartRailAtEdge, readSmartBrowserProject, waitForSmartAddition } from "./smart-kpi-fixture";
+import { createSmartBrowserFixture, openSmartPanel, positionSmartRailAtEdge, prepareSmartPanel, readSmartBrowserProject, waitForSmartAddition } from "./smart-kpi-fixture";
 
 test.describe("Smart KPI same-hover integration", () => {
   test.beforeAll(async () => { await mkdir("output/smart-kpi-formula-mixed", { recursive: true }); });
@@ -10,7 +10,7 @@ test.describe("Smart KPI same-hover integration", () => {
     test.setTimeout(150_000);
     const fixture = await createSmartBrowserFixture(page, "formula");
     try {
-      const panel = await openSmartPanel(page); await expect(panel.getByLabel("QA component A", { exact: true })).toBeEnabled();
+      const panel = await prepareSmartPanel(page); await expect(panel.getByLabel("QA component A", { exact: true })).toBeEnabled();
       const root = page.locator('.react-flow__node[data-id="measured_output"]'), rail = root.getByTestId("node-incoming-actions");
       await expect(root.locator('.react-flow__handle.source')).toBeVisible();
       for (const id of ["node-add-manual-incoming-kpi", "node-smart-kpi-suggestions", "node-add-file-incoming-kpis"]) await expect(rail.getByTestId(id)).toBeVisible();
@@ -38,7 +38,7 @@ test.describe("Smart KPI same-hover integration", () => {
     test.setTimeout(150_000); const fixture = await createSmartBrowserFixture(page, "formula");
     try {
       await page.getByRole("button", { name: "Select Measured useful output", exact: true }).click();
-      const panel = await openSmartPanel(page); const availability = panel.getByLabel("QA component A", { exact: true }); await availability.uncheck();
+      const panel = await prepareSmartPanel(page); const availability = panel.getByLabel("QA component A", { exact: true }); await availability.uncheck();
       const bounds = (await panel.boundingBox())!; await page.mouse.move(bounds.x + 20, bounds.y + 20);
       await page.getByTestId("right-panel").getByLabel("Name", { exact: true }).fill("Changed QA semantic target");
       await expect(panel).toContainText("The KPI changed"); await expect(availability).not.toBeChecked(); await expect(panel.getByTestId("smart-kpi-add-selected")).toBeDisabled();
@@ -52,7 +52,7 @@ test.describe("Smart KPI same-hover integration", () => {
   test("@chromium formula Add saves once through real revisions, derives the target, retains source/scenario, reloads and Undo creates a revision", async ({ page }) => {
     test.setTimeout(180_000); const fixture = await createSmartBrowserFixture(page, "formula");
     try {
-      const panel = await openSmartPanel(page); await expect(panel.getByTestId("smart-kpi-add-selected")).toBeEnabled();
+      const panel = await prepareSmartPanel(page); await expect(panel.getByTestId("smart-kpi-add-selected")).toBeEnabled();
       await panel.getByRole("checkbox", { name: "Use estimates", exact: true }).uncheck();
       await panel.getByRole("textbox", { name: "Value for QA component A", exact: true }).fill("40");
       await expect(panel.getByTestId("incoming-kpi-balance")).toContainText("100 → 100");
@@ -99,7 +99,7 @@ test.describe("Smart KPI same-hover integration", () => {
           markReplayStarted(); await replayGate; await route.continue();
         }
       });
-      let panel = await openSmartPanel(page); await expect(panel.getByTestId("smart-kpi-add-selected")).toBeEnabled();
+      let panel = await prepareSmartPanel(page); await expect(panel.getByTestId("smart-kpi-add-selected")).toBeEnabled();
       await panel.getByTestId("smart-kpi-add-selected").click(); await expect(panel.getByTestId("smart-kpi-reconcile")).toBeEnabled();
       const committed = await (await page.request.get(`/api/vdt/vdts/${fixture.vdtId}`, { timeout: 60_000 })).json();
       expect(committed.revisions).toHaveLength(initial.revisions.length + 1);
@@ -121,7 +121,7 @@ test.describe("Smart KPI same-hover integration", () => {
   test("@chromium audited formula is the visible default with editable factors and honest missing data", async ({ page }) => {
     test.setTimeout(180_000); const fixture = await createSmartBrowserFixture(page, "recipe");
     try {
-      const panel = await openSmartPanel(page); await expect(panel.getByTestId("smart-kpi-add-selected")).toBeEnabled();
+      const panel = await prepareSmartPanel(page); await expect(panel.getByTestId("smart-kpi-add-selected")).toBeEnabled();
       await expect(panel.getByRole("radio", { name: "Add as context" })).toHaveCount(0);
       for (const name of ["Working time", "Productivity"]) {
         await expect(panel.getByRole("checkbox", { name, exact: true })).toBeChecked(); await expect(panel.getByRole("checkbox", { name, exact: true })).toBeEnabled();
@@ -156,8 +156,15 @@ test.describe("Smart KPI same-hover integration", () => {
         await positionSmartRailAtEdge(page);
         await page.locator('.react-flow__node[data-id="measured_output"]').getByTestId("node-smart-kpi-suggestions").click();
         const panel = page.getByTestId("smart-kpi-panel");
+        await expect(page.getByRole("button", { name: "Select Measured useful output", exact: true })).toHaveAttribute("aria-pressed", "true");
+        if (zoom === .68) {
+          await expect(panel.getByRole("button", { name: "Prepare", exact: true })).toBeInViewport();
+          expect(fixture.calls).toHaveLength(0);
+          await panel.getByRole("button", { name: "Prepare", exact: true }).click();
+        }
         await expect(panel.getByTestId("smart-kpi-add-selected")).toBeInViewport();
         await expect(panel.getByTestId("smart-kpi-add-selected")).toBeEnabled();
+        expect(fixture.calls).toHaveLength(1);
         await expect(panel).toBeInViewport({ ratio: .98 });
         await page.screenshot({ path: `output/smart-kpi-formula-mixed/zoom-${zoom}.png`, fullPage: true }); await page.keyboard.press("Escape");
       }
@@ -166,7 +173,11 @@ test.describe("Smart KPI same-hover integration", () => {
     const touchPage = await touch.newPage(), mobile = await createSmartBrowserFixture(touchPage);
     try {
       const trigger = touchPage.locator('.react-flow__node[data-id="measured_output"]').getByTestId("node-smart-kpi-suggestions");
-      await trigger.tap(); await expect(touchPage.getByTestId("smart-kpi-panel")).toBeVisible(); await expect(touchPage.getByTestId("smart-kpi-add-selected")).toBeEnabled();
+      await trigger.tap(); await expect(touchPage.getByTestId("smart-kpi-panel")).toBeVisible();
+      await expect(touchPage.getByRole("button", { name: "Select Measured useful output", exact: true })).toHaveAttribute("aria-pressed", "true");
+      expect(mobile.calls).toHaveLength(0);
+      await touchPage.getByTestId("smart-kpi-panel").getByRole("button", { name: "Prepare", exact: true }).tap();
+      await expect(touchPage.getByTestId("smart-kpi-add-selected")).toBeEnabled();
       await expect(touchPage.getByTestId("smart-kpi-panel")).toBeInViewport({ ratio: .98 });
       await touchPage.screenshot({ path: "output/smart-kpi-formula-mixed/touch.png", fullPage: true });
     } finally { await mobile.cleanup(); await touch.close(); }
@@ -182,12 +193,20 @@ test.describe("Smart KPI same-hover integration", () => {
     });
     const fixture = await createSmartBrowserFixture(page, "formula", 1, { rootPreparationGate });
     try {
-      await expect.poll(() => fixture.calls.filter(context => context.targetNodeId === fixture.targetNodeId).length).toBe(1);
-      const started = await page.evaluate(() => performance.now()); let panel = await openSmartPanel(page);
+      let panel = await openSmartPanel(page);
+      const prepare = panel.getByRole("button", { name: "Prepare", exact: true });
+      await expect(prepare).toBeEnabled();
+      await expect(panel.getByTestId("smart-kpi-preparation-notice")).toContainText("smart-kpi-fixture-model");
+      await fixture.waitForPreparationIdle();
+      expect(fixture.calls).toHaveLength(0);
+      const started = await page.evaluate(() => performance.now());
+      await prepare.click();
       await expect(panel).toHaveAttribute("data-state", "preparing");
       await expect(panel.getByTestId("smart-kpi-preparation-notice")).toContainText("Preparing suggestions");
       await expect(panel.locator('[data-testid="smart-kpi-add-selected"]:enabled')).toHaveCount(0);
-      const statusVisibleMs = await page.evaluate(() => performance.now()) - started, released = await page.evaluate(() => performance.now());
+      const statusVisibleMs = await page.evaluate(() => performance.now()) - started;
+      await expect.poll(() => fixture.calls.map(context => context.targetNodeId)).toEqual([fixture.targetNodeId]);
+      const released = await page.evaluate(() => performance.now());
       releasePreparation(); await expect(panel.getByTestId("smart-kpi-add-selected")).toBeEnabled();
       await writeFile("output/smart-kpi-formula-mixed/cold-preparation-fixture.json", JSON.stringify({ statusVisibleMs,
         controlsAfterReleaseMs: await page.evaluate(() => performance.now()) - released, preparation: "Controlled API fixture held before its first root response; no external model invocation or cold model latency claim.",
@@ -195,7 +214,7 @@ test.describe("Smart KPI same-hover integration", () => {
       await page.keyboard.press("Escape");
       const count = fixture.calls.filter(context => context.targetNodeId === fixture.targetNodeId).length;
       panel = await openSmartPanel(page); await expect(panel.getByTestId("smart-kpi-add-selected")).toBeEnabled(); expect(fixture.calls.filter(context => context.targetNodeId === fixture.targetNodeId)).toHaveLength(count);
-      await page.keyboard.press("Escape"); await page.reload(); panel = await openSmartPanel(page); await expect(panel.getByTestId("smart-kpi-add-selected")).toBeEnabled();
+      await page.keyboard.press("Escape"); await page.reload(); panel = await prepareSmartPanel(page); await expect(panel.getByTestId("smart-kpi-add-selected")).toBeEnabled();
       expect(fixture.calls.filter(context => context.targetNodeId === fixture.targetNodeId).length).toBeGreaterThan(count);
       await page.keyboard.press("Escape"); const before = (await readSmartBrowserProject(page)).graph.nodes.length;
       await page.locator('.react-flow__node[data-id="measured_output"]').getByTestId("node-add-manual-incoming-kpi").click({ force: true });

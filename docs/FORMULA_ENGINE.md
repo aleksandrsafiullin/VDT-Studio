@@ -141,6 +141,14 @@ The native `SourceInputs` table on `Source` has exactly four columns: KPI, Value
 
 A one-row Source table selects its only row after the uniqueness guard. Multi-row tables use a boolean INDEX/MATCH search. This avoids scalar-array differences in spreadsheet engines while preserving the same lookup identity and missing-value checks.
 
+For an empty reference heading identified by the same decomposition plan as
+the calculation engine, a unique blank Source value displays `Reference group`
+in the VDT and hidden scenario formulas. This is a text result with a string
+cache. Typing a number, including zero, replaces it in the workbook. Clearing
+the value restores the heading. Rejected nodes, missing numeric leaves,
+duplicate keys and nonnumeric Source entries retain the normal error handling.
+Arithmetic still requires numeric operands.
+
 VDT Potential follows the selected Excel Scenario Mode calculation for every KPI, including a scratch scenario when no scenario is saved. It uses scenario overrides, including zero, and excludes own overrides for `fixedInScenario` nodes. Incoming KPI cards consume the visible Scenario controls; inherited defaults and formula/fixed cards consume the shared combined graph calculation, so upstream changes and configured calculated overrides remain live. The application's main-scenario marker does not independently choose workbook Potential.
 
 `Scenario Mode` selects the requested `scenarioId`, falling back to the first saved scenario. It includes live Total BASELINE, Total SCENARIO, absolute change and percentage change, plus input/data-mapped rows ranked by the application's export-time one-percent root sensitivity. Fixed inputs are excluded from driver overrides. Scenario cells are editable: numeric zero is an override, while clearing a cell removes its own override. Every absent override initially has a same-sheet formula to its adjacent Baseline cell (`=Crow`), including formula-bearing drivers. Blank cells and that exact exported reference mean no own override; formula-bearing inputs then evaluate from upstream scenario values. Numeric zero, a numeric value equal to Baseline, and any other user formula are explicit own overrides. Native `FORMULATEXT` with `IFERROR` recognizes only the default reference, requiring Excel 2013 or later. Configured calculated/non-driver overrides remain editable in a separate section and affect the combined total.

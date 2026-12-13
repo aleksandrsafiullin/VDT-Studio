@@ -5,13 +5,16 @@ import {
   assertDensePlainJson,
   assertSafeId,
   canonicalizeJson,
+  getWindowsStorageForProfile,
   openVdtDatabase,
+  SqliteVdtDatabase,
   validateStrictVdtProjectCommit,
   vdtPreviewDir,
   writeWindowsStorageProfileFile,
   VdtStorageError,
   type ActorContextV1,
   type AgentConversationProjection,
+  type AgentRunProgress,
   type ConversationScope,
   type CreateVdtWithInitialSnapshotCommandV1,
   type JsonValue,
@@ -24,7 +27,8 @@ import {
   type VdtDatabase,
   type VdtRecord,
   type VdtRevisionHeadV2,
-  type VdtRevisionRecord
+  type VdtRevisionRecord,
+  type WindowsStorageDirectory
 } from "@vdt-studio/storage";
 import {
   hydrateAgentRunState,
@@ -147,6 +151,9 @@ interface ExecutedStorageReplayStateV1 {
   proposals: ExecutedProposalReplayV1[];
 }
 
+type VerifiedTip = Pick<ExecutedStorageReplayStateV1, "tipRevisionId" | "tipContentIdentity">;
+type LiveReplayTips = WeakMap<AbortController, VerifiedTip & { fingerprint: string; commitGeneration: number }>;
+
 interface PersistMutationProposalResultV1 {
   replayState: AgentStorageReplayStateV1;
   tipRevisionId: string;
@@ -209,6 +216,26 @@ export function createSqliteAgentRunPersistence(
   options: SqliteAgentRunPersistenceOptions = {}
 ): SqliteAgentRunPersistence {
   const actorFactory = options.actorFactory ?? createStorageWriteActor;
+  // A restored run has a new controller. Never use an in-memory result for recovery.
+  const liveTips: LiveReplayTips = new WeakMap();
+
+  function persistProjection(state: VdtAgentRunState, event?: VdtAgentEvent): AgentWorkspaceRevision | undefined {
+    assertLegacySupervisorWrite(database, state);
+    const context = storageProjectContextFromState(state);
+    const actor = actorFactory(context.projectId);
+    const run = existingWorkspaceRun(database, state, context);
+    if (event) appendEventIfNew(database, event);
+    const artifacts = persistRunArtifacts(database, state, context, actor, liveTips, run);
+    try {
+      updatePersistedAgentRun(database, state, run.conversationId ?? storageConversationId(state),
+        artifacts.replayState, artifacts.workspaceRevision);
+    } catch (error) {
+      liveTips.delete(state.abortController);
+      throw error;
+    }
+    return artifacts.workspaceRevision;
+  }
+
   return {
     hasBoundWorkbookExport(run, resultArtifact) {
       const { workspace, artifactIntent } = run.request;
@@ -266,7 +293,8 @@ export function createSqliteAgentRunPersistence(
         database,
         state,
         projectContext,
-        actor
+        actor,
+        liveTips
       );
       if (artifacts.replayState) {
         updatePersistedAgentRun(
@@ -278,45 +306,10 @@ export function createSqliteAgentRunPersistence(
       }
     },
     updateRun(state) {
-      assertLegacySupervisorWrite(database, state);
-      const projectContext = storageProjectContextFromState(state);
-      const actor = actorFactory(projectContext.projectId);
-      const conversationId = existingRunConversation(database, state, projectContext);
-      const artifacts = persistRunArtifacts(
-        database,
-        state,
-        projectContext,
-        actor
-      );
-      updatePersistedAgentRun(
-        database,
-        state,
-        conversationId,
-        artifacts.replayState,
-        artifacts.workspaceRevision
-      );
-      return artifacts.workspaceRevision;
+      return persistProjection(state);
     },
     appendEvent(event, state) {
-      assertLegacySupervisorWrite(database, state);
-      const projectContext = storageProjectContextFromState(state);
-      const actor = actorFactory(projectContext.projectId);
-      const conversationId = existingRunConversation(database, state, projectContext);
-      appendEventIfNew(database, event);
-      const artifacts = persistRunArtifacts(
-        database,
-        state,
-        projectContext,
-        actor
-      );
-      updatePersistedAgentRun(
-        database,
-        state,
-        conversationId,
-        artifacts.replayState,
-        artifacts.workspaceRevision
-      );
-      return artifacts.workspaceRevision;
+      return persistProjection(state, event);
     },
     getState(runId) {
       const record = database.getAgentRun(runId);
@@ -371,15 +364,59 @@ function assertLegacySupervisorWrite(database: VdtDatabase, state: VdtAgentRunSt
   }
 }
 
+function replayFingerprint(state: VdtAgentRunState, actor: ActorContextV1, replay: AgentStorageReplayStateV1): string {
+  const authority = { ...actor, issuedAt: undefined };
+  return createHash("sha256")
+    .update(JSON.stringify([state.runId, state.status, state.request.workspace?.expectedRevision, authority, replay]))
+    .digest("hex");
+}
+
+export function reviewedProjectHash(project: VdtProject): string {
+  return createHash("sha256").update(canonicalizeJson(JSON.parse(JSON.stringify(project)) as JsonValue)).digest("hex");
+}
+
+// The run retains the individual proposals for inspection. Only the reviewed
+// snapshot may advance the editor head, with one stable idempotency key.
+function reviewedSnapshot(state: VdtAgentRunState, project: VdtProject): MutationProposal[] {
+  const steps = (state.mutationProposals ?? []).filter(p => p.status === "applied");
+  const first = steps[0];
+  const last = steps.at(-1);
+  if (!first || !last) throw new VdtStorageError("REVISION_CONFLICT", "Missing draft changes for review.");
+  const id = state.runId + "_reviewed";
+  return [{
+    ...last, id, title: "Reviewed factor tree", summary: "Saved the reviewed tree as one revision.",
+    baseRevision: first.baseRevision, baseRevisionId: first.baseRevisionId,
+    previewProject: project, validation: state.validationState ?? last.validation,
+    calculation: state.calculationState ?? last.calculation,
+    selectedChangeIds: steps.flatMap(p => p.selectedChangeIds),
+    changeSet: {
+      id, backendId: last.changeSet.backendId, taskType: last.changeSet.taskType, createdAt: first.changeSet.createdAt,
+      additions: steps.flatMap(p => p.changeSet.additions.filter(item => p.selectedChangeIds.includes(item.id))), updates: steps.flatMap(p => p.changeSet.updates.filter(item => p.selectedChangeIds.includes(item.id))),
+      deletions: steps.flatMap(p => p.changeSet.deletions.filter(item => p.selectedChangeIds.includes(item.id))), edgeChanges: steps.flatMap(p => p.changeSet.edgeChanges.filter(item => p.selectedChangeIds.includes(item.id))),
+      assumptions: steps.flatMap(p => p.changeSet.assumptions), questions: steps.flatMap(p => p.changeSet.questions),
+      warnings: steps.flatMap(p => p.changeSet.warnings)
+    }
+  }];
+}
+
 function persistRunArtifacts(
   database: VdtDatabase,
   state: VdtAgentRunState,
   projectContext: StorageProjectContext,
-  actor: ActorContextV1
+  actor: ActorContextV1,
+  liveTips: LiveReplayTips,
+  run: AgentRunProgress | null = database.getAgentRun(state.runId)
 ): { replayState?: AgentStorageReplayStateV1 | undefined; workspaceRevision?: AgentWorkspaceRevision | undefined } {
+  const cached = liveTips.get(state.abortController);
+  liveTips.delete(state.abortController);
   const project = state.draftProject ?? state.project;
-  const existingReplayState = replayStateForRun(database, state.runId);
-  if (!project || state.request.outcome === "answer") return { replayState: existingReplayState };
+  const existingReplayState = replayStateFromInternalState(run?.internalState);
+  if (!project || state.request.outcome === "answer" || state.treeReview?.status === "staged") {
+    return { replayState: existingReplayState };
+  }
+  if (state.treeReview?.status === "accepted" && reviewedProjectHash(project) !== state.treeReview.projectHash) {
+    throw new VdtStorageError("REVISION_CONFLICT", "The tree changed after review. Check the current draft.");
+  }
 
   const initial = ensureInitialAgentVdt(
     database,
@@ -395,14 +432,38 @@ function persistRunArtifacts(
     proposals: existingReplayState?.proposals ?? []
   };
 
-  const usesEditorBase = state.request.workspace?.expectedRevision !== undefined;
+  const expected = state.request.workspace?.expectedRevision;
+  const usesEditorBase = expected !== undefined;
   const conflictProjection = usesEditorBase && existingReplayState && (
     state.status === "recovery_required" || state.status === "failed" || state.status === "cancelled"
-    || (state.status === "succeeded" && database.getAgentRun(state.runId)?.status === "succeeded")
+    || (state.status === "succeeded" && run?.status === "succeeded")
   );
-  let executed: ExecutedStorageReplayStateV1 | undefined;
+  // Progress events cannot commit a new revision. Only reuse a tip established
+  // by this process for the same durable chain. New effects, terminal transitions
+  // and recovery always go through the storage idempotency protocol.
+  const liveEditor = usesEditorBase && (state.status === "running" || state.status === "succeeded")
+    && replayState.initial.kind === "existing_head_verified";
+  const proposals = state.treeReview?.status === "accepted"
+    ? initial.replay.kind === "existing_head_verified" ? reviewedSnapshot(state, project) : []
+    : state.mutationProposals ?? [];
+  let executed: VerifiedTip | undefined;
+  let fingerprint: string | undefined;
+  if (cached && liveEditor && run?.status === state.status && replayState.proposals.length === proposals.length
+    && proposals.every((proposal, i) => proposal.status === "applied"
+      && replayState.proposals[i]?.proposalStorageId === storageProposalId(proposal)
+      && database.getMutationProposal(storageProposalId(proposal))?.status === "applied")) {
+    fingerprint = replayFingerprint(state, actor, replayState);
+    const head = activeReplayTip(database, replayState, cached.tipRevisionId, cached.tipContentIdentity);
+    const runtime = requireProjectRuntimeState(database, projectContext.projectId);
+    if (cached.fingerprint === fingerprint && head?.commitGeneration === cached.commitGeneration && !head.pendingRevisionId
+      && runtime.writeState === "enabled" && runtime.runtimeGeneration === expected.expectedRuntimeGeneration
+      && runtime.generationVersion === expected.expectedGenerationVersion) {
+      executeInitialReplay(database, actor, replayState.initial, false);
+      executed = cached;
+    }
+  }
   try {
-    executed = existingReplayState
+    executed ??= existingReplayState
       ? executeStorageReplayState(
           database,
           existingReplayState,
@@ -431,7 +492,7 @@ function persistRunArtifacts(
     throw new VdtStorageError("REVISION_CONFLICT", "This VDT changed during the agent run. Reload the saved version before starting another run.");
   }
 
-  for (const proposal of state.mutationProposals ?? []) {
+  for (const proposal of proposals) {
     const persisted = persistMutationProposal(
       database,
       projectContext.projectId,
@@ -447,10 +508,16 @@ function persistRunArtifacts(
     tipRevisionId = persisted.tipRevisionId;
     tipContentIdentity = persisted.tipContentIdentity;
   }
-  return {
-    replayState,
-    workspaceRevision: verifiedWorkspaceRevision(database, state, replayState, tipRevisionId, tipContentIdentity)
-  };
+  const workspaceRevision = verifiedWorkspaceRevision(database, state, replayState, tipRevisionId, tipContentIdentity);
+  if (liveEditor && workspaceRevision && replayState.proposals.length > 0) {
+    liveTips.set(state.abortController, {
+      fingerprint: fingerprint ?? replayFingerprint(state, actor, replayState),
+      commitGeneration: workspaceRevision.head.commitGeneration,
+      tipRevisionId,
+      tipContentIdentity: { ...tipContentIdentity }
+    });
+  }
+  return { replayState, workspaceRevision };
 }
 
 function activeReplayTip(
@@ -745,7 +812,7 @@ function persistMutationProposalRecord(
   // (validateStrictVdtProjectCommit → importProjectJson) is only for applied
   // commits; a failed formula would otherwise rethrow and drop the receipt.
   assertDensePlainJson(proposal.previewProject);
-  if (proposal.status === "applied") {
+  if (proposal.status === "applied" && (!replay || !isDeepStrictEqual(replay.project, proposal.previewProject))) {
     validateStrictVdtProjectCommit(proposal.previewProject);
   }
   const previewFilePath = writePreviewProject(database, projectId, vdtId, proposal);
@@ -770,15 +837,26 @@ function persistMutationProposalRecord(
         ? "approved"
         : proposal.status;
   if (existing) {
-    database.updateMutationProposal(proposalId, {
-      status: stagedStatus,
-      appliedAt:
-        stagedStatus === "applied" ? existing.appliedAt : undefined,
-      previewFilePath,
-      validation: proposal.validation,
-      calculation: proposal.calculation
-    });
+    const appliedAt = stagedStatus === "applied" ? existing.appliedAt : undefined;
+    if (existing.status !== stagedStatus || existing.appliedAt !== appliedAt || existing.previewFilePath !== previewFilePath
+      || JSON.stringify(existing.validation) !== JSON.stringify(proposal.validation)
+      || JSON.stringify(existing.calculation) !== JSON.stringify(proposal.calculation)) {
+      database.updateMutationProposal(proposalId, {
+        status: stagedStatus,
+        appliedAt,
+        previewFilePath,
+        validation: proposal.validation,
+        calculation: proposal.calculation
+      });
+    }
   } else {
+    const changeSet = state.treeReview?.status === "accepted" ? {
+        ...proposal.changeSet,
+        // Workspace operations cannot be flattened into a single command.
+        // Preserve their order and exact selection without nested snapshots.
+        reviewedSteps: state.mutationProposals?.filter(step => step.status === "applied")
+          .map(step => ({ proposalId: step.id, selectedChangeIds: step.selectedChangeIds, changeSet: step.changeSet }))
+      } : proposal.changeSet;
     database.createMutationProposal({
       id: proposalId,
       runId: state.runId,
@@ -788,7 +866,7 @@ function persistMutationProposalRecord(
       status: stagedStatus,
       title: proposal.title,
       summary: proposal.summary,
-      changeSet: proposal.changeSet,
+      changeSet,
       previewFilePath,
       validation: proposal.validation,
       calculation: proposal.calculation,
@@ -860,13 +938,9 @@ function persistMutationProposalRecord(
       persistReplayCheckpoint(database, state, replayState);
     }
     if (wasAlreadyRecorded) {
-      database.updateMutationProposal(proposalId, {
-        status: "applied",
-        appliedAt: proposal.appliedAt,
-        previewFilePath,
-        validation: proposal.validation,
-        calculation: proposal.calculation
-      });
+      if (stagedStatus !== "applied" || existing?.appliedAt !== proposal.appliedAt) {
+        database.updateMutationProposal(proposalId, { status: "applied", appliedAt: proposal.appliedAt });
+      }
       return {
         replayState,
         tipRevisionId: verifiedTipRevisionId,
@@ -1291,7 +1365,7 @@ function reconcilePersistedReplayState(
   replayState: AgentStorageReplayStateV1 | undefined,
   actorFactory: (projectId: string) => ActorContextV1
 ): VdtAgentRunState {
-  if (!replayState) return state;
+  if (!replayState || state.treeReview?.status === "staged") return state;
   // A restored normalized run has no reconstructed controller here. Reading its
   // history must not replay graph effects before owner/receipt recovery checks.
   // Live controllers keep their reconciled state in the run-store cache.
@@ -1334,6 +1408,8 @@ function reconcilePersistedReplayState(
       validation: replay.proposal.validation,
       calculation: replay.proposal.calculation
     });
+    // The synthetic snapshot is a storage receipt, not a new executor step.
+    if (state.treeReview?.status === "accepted") continue;
     reconciled = markProposalAppliedInState(
       reconciled,
       replay.proposal,
@@ -1401,6 +1477,9 @@ function stateWithDurableProposalStatuses(
   database: VdtDatabase,
   state: VdtAgentRunState
 ): VdtAgentRunState {
+  // Each staged step was applied to the private builder, never individually
+  // committed. Recovery uses the final snapshot only.
+  if (state.treeReview) return state;
   const staged = (state.mutationProposals ?? []).map((proposal) => {
     if (proposal.status !== "applied") return proposal;
     const durable = database.getMutationProposal(storageProposalId(proposal));
@@ -1420,15 +1499,6 @@ function stateWithDurableProposalStatuses(
     mutationProposals: staged,
     ...(stagedPending ? { pendingMutationProposal: stagedPending } : {})
   };
-}
-
-function replayStateForRun(
-  database: VdtDatabase,
-  runId: string
-): AgentStorageReplayStateV1 | undefined {
-  return replayStateFromInternalState(
-    database.getAgentRun(runId)?.internalState
-  );
 }
 
 function replayStateFromInternalState(
@@ -1496,6 +1566,25 @@ function jsonOrNull(value: unknown): JsonValue | null {
   return value === undefined ? null : (value as JsonValue);
 }
 
+function matchesWindowsPreview(dataDir: string, relative: string, bytes: Buffer, maximumBytes: number): boolean {
+  // All Windows I/O, including this optional comparison, stays handle-relative.
+  const opened: WindowsStorageDirectory[] = [];
+  try {
+    let parent = getWindowsStorageForProfile(dataDir);
+    for (const segment of path.dirname(relative).split(path.sep)) {
+      parent = parent.openChild(segment);
+      opened.push(parent);
+    }
+    return parent.read(path.basename(relative), maximumBytes).equals(bytes);
+  } catch (error) {
+    // The native writer owns parent creation. Other errors must fail closed.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  } finally {
+    for (const directory of opened.reverse()) directory.close();
+  }
+}
+
 function writePreviewProject(database: VdtDatabase, projectId: string, vdtId: string, proposal: MutationProposal): string {
   const filename = `${storageProposalId(proposal)}.vdt.json`;
   const json = `${JSON.stringify(proposal.previewProject, null, 2)}\n`;
@@ -1505,12 +1594,20 @@ function writePreviewProject(database: VdtDatabase, projectId: string, vdtId: st
     const bytes = Buffer.from(json, "utf8");
     // A replay can update an existing preview. Bound its read without imposing
     // a smaller ceiling than the snapshot we are publishing.
-    writeWindowsStorageProfileFile(database.dataDir, relative, bytes, Math.max(bytes.length, 16 * 1024 * 1024));
+    const maximumBytes = Math.max(bytes.length, 16 * 1024 * 1024);
+    if (!matchesWindowsPreview(database.dataDir, relative, bytes, maximumBytes)) {
+      writeWindowsStorageProfileFile(database.dataDir, relative, bytes, maximumBytes);
+    }
     return relative;
   }
   const previewDir = vdtPreviewDir(database.dataDir, projectId, vdtId);
   const file = path.join(previewDir, filename);
-  fs.writeFileSync(file, json, "utf8");
+  const current = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (current && !current.isFile()) throw new Error("Expected a regular mutation preview file.");
+  const bytes = Buffer.from(json, "utf8");
+  if (!current || current.size !== bytes.length || !fs.readFileSync(file).equals(bytes)) {
+    fs.writeFileSync(file, bytes);
+  }
   return path.relative(database.dataDir, file);
 }
 
@@ -1661,18 +1758,20 @@ function trimOptional(value: string | undefined): string | undefined {
   return trimmed ? trimmed : undefined;
 }
 
-function existingRunConversation(
+function existingWorkspaceRun(
   database: VdtDatabase,
   state: VdtAgentRunState,
   workspace: StorageProjectContext
-): string {
-  const run = database.getAgentRun(state.runId);
+): AgentRunProgress {
+  // Replay and ownership checks use the complete internal state. The request
+  // and public snapshot are re-created from the current state by the writer.
+  const run = database.getAgentRunProgress(state.runId);
   if (!run || run.projectId !== workspace.projectId
     || (workspace.vdtId && run.vdtId && workspace.vdtId !== run.vdtId)
     || (state.request.conversationId && (run.conversationId !== state.request.conversationId || run.vdtId !== workspace.vdtId))) {
     throw new VdtStorageError("VDT_NOT_FOUND", "Agent run was not found in this workspace.");
   }
-  return run.conversationId ?? storageConversationId(state);
+  return run;
 }
 
 function conversationProjection(state: VdtAgentRunState): AgentConversationProjection {
@@ -1724,7 +1823,9 @@ function chatMessageRunContext(message: AgentChatMessage): Record<string, unknow
 }
 
 function appendEventIfNew(database: VdtDatabase, event: VdtAgentEvent): void {
-  const existing = database.listAgentEvents(event.runId).some((record) => record.seq === event.seq);
+  const existing = database instanceof SqliteVdtDatabase
+    ? database.hasAgentEvent(event.runId, event.seq)
+    : database.listAgentEvents(event.runId).some((record) => record.seq === event.seq);
   if (existing) return;
   database.appendAgentEvent({
     id: storageEventId(event),

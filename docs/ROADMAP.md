@@ -1,5 +1,29 @@
 # Roadmap
 
+## AI-first workspace · 13 December 2026
+
+Windows and macOS have equal priority in development, testing and release.
+Ship both installers together in one [GitHub release](release/github-delivery.md).
+The website may link to that release. Manual update checks are implemented for both platforms.
+Installed upgrade acceptance remains open. A separate Mac App Store build and Apple Private Cloud
+Compute are deferred. On-device Apple qualification continues.
+
+The [prioritized beta plan](implementation/AI_FIRST_RELEASE_PLAN_2026-12-13.md)
+starts with enforcing the scope of each write across providers, safe recovery
+and a usable first launch. [ADR-018](adr/ADR-018-semantic-review-before-save.md)
+is partially implemented in the workspace. See the [current evidence](implementation/AI_FIRST_DELIVERY_2026-12-13.md).
+Recognized literal edits retain one proposal. Other phrasing may require a review call. The plan sets a 10-second target for
+warm simple edits from submission to the visible saved result. See the
+[previous stages](implementation/AI_FIRST_REMEDIATION_2026-12-13.md) for
+timings and limitations. No release date is set.
+
+Ollama, direct OpenAI and the experimental warm Claude Code and Codex
+connections can apply two or three distinct populated baseline inputs in one
+revision. Priorities include reducing time spent generating the first Codex
+reply, checking repeated edits under load and measuring click-to-render
+latency on larger trees. Verify installed packages and credential isolation
+before enabling these CLI profiles for release.
+
 ## Apple on-device AI and voice
 
 Native analytics, offline model qualification and opt-in speech are tracked

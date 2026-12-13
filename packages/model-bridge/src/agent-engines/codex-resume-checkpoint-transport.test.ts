@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -82,6 +82,16 @@ async function environment(): Promise<CodexResumeCheckpointEnvironment> {
     privateStatePath: await temporaryDirectory("vdt-codex-state-"),
     forbiddenRoots: [await temporaryDirectory("vdt-codex-forbidden-")]
   };
+}
+
+async function reviewEnvironment() {
+  const root = await temporaryDirectory("vdt-codex-review-fixture-");
+  const profile = path.join(root, ".codex");
+  await mkdir(profile, { mode: 0o700 });
+  await writeFile(path.join(profile, "auth.json"), "fake-login", { mode: 0o600 });
+  await writeFile(path.join(profile, "AGENTS.md"), "private instruction");
+  await writeFile(path.join(profile, "config.toml"), 'web_search="live"');
+  return { ...await environment(), trustedSubscriptionAuthHomePath: root };
 }
 
 function expectCodexOmitted(
@@ -177,6 +187,88 @@ describe("CodexResumeCheckpointTransport", () => {
     expect(runner.requests[1]!.args).toContain("gpt-6-luna");
     expect(runner.requests[1]!.stdin).toContain("NO proposed VDT calls were executed");
     expect(runner.requests[1]!.stdin).toContain("externalCallId");
+  });
+
+  it("uses a private one-shot Codex review with a verified ChatGPT login and no protocol retry", async () => {
+    const env = await reviewEnvironment();
+    const runner = new FakeRunner(async (request, index) => {
+      const home = request.environment.CODEX_HOME!;
+      expect(home).toBe(request.environment.HOME);
+      expect(home).not.toBe(path.join(env.trustedSubscriptionAuthHomePath, ".codex"));
+      expect(await readFile(path.join(home, "auth.json"), "utf8")).toBe("fake-login");
+      expect(await readdir(home)).not.toContain("AGENTS.md");
+      expect(await readdir(home)).not.toContain("config.toml");
+      if (index === 0) {
+        expect(request.args).toEqual(["login", "status"]);
+        expect(request.stdin).toBe("");
+        return { exitCode: 0, signal: null, stderr: "Logged in using ChatGPT\n", stdout: "" };
+      }
+      expect(request.args).toEqual(expect.arrayContaining(["exec", "--ephemeral", "--ignore-rules",
+        "--ignore-user-config", "project_doc_max_bytes=0", 'web_search="disabled"']));
+      expect(request.args).not.toContain("resume");
+      expect(request.stdin).toBe("synthetic evidence");
+      return { exitCode: 0, signal: null, stderr: "", stdout: codexStream("review-once", "prose only") };
+    });
+    const transport = new CodexResumeCheckpointTransport({ executable: "/opt/codex/codex", validatedCliVersion: "0.177.1", runner });
+    const input = { mode: "open" as const, environment: env, model: "auto", prompt: "synthetic evidence",
+      signal: new AbortController().signal, disableNativeWebSearch: true, isolatedReview: true };
+    await expect(transport.executeSegment({ ...input, mode: "resume", expectedSessionId: "other" }, ["vdt.review_result"]))
+      .rejects.toMatchObject({ code: "SECURITY_BOUNDARY_BREACH" });
+    await expect(transport.executeSegment({ ...input, disableNativeWebSearch: false }, ["vdt.review_result"]))
+      .rejects.toMatchObject({ code: "SECURITY_BOUNDARY_BREACH" });
+    expect(runner.requests).toHaveLength(0);
+    await expect(transport.executeSegment(input, ["vdt.review_result"]))
+      .rejects.toMatchObject({ code: "CODEX_CHECKPOINT_PROTOCOL_INVALID" });
+    expect(runner.requests).toHaveLength(2);
+    expect(await readdir(env.privateStatePath)).toEqual([]);
+  });
+
+  it("withholds review inputs when authentication is not a verified ChatGPT login", async () => {
+    const env = await reviewEnvironment();
+    const runner = new FakeRunner(() => ({ exitCode: 0, signal: null, stdout: "", stderr: "Logged in using API key" }));
+    const transport = new CodexResumeCheckpointTransport({ executable: "/opt/codex/codex", validatedCliVersion: "0.177.1", runner });
+    const input = { mode: "open" as const, environment: env, model: "auto", prompt: "synthetic evidence",
+      signal: new AbortController().signal, disableNativeWebSearch: true, isolatedReview: true };
+    await expect(transport.executeSegment({ ...input, environment: { ...env,
+      credentialEnvironment: [{ name: "OPENAI_API_KEY", value: "fake-key" }] } }, ["vdt.review_result"]))
+      .rejects.toMatchObject({ code: "CODEX_CHECKPOINT_UNSAFE_ENVIRONMENT" });
+    expect(runner.requests).toHaveLength(0);
+    await expect(transport.executeSegment(input, ["vdt.review_result"]))
+      .rejects.toMatchObject({ code: "CODEX_CHECKPOINT_UNSAFE_ENVIRONMENT" });
+    expect(runner.requests).toHaveLength(1);
+    expect(runner.requests[0]?.stdin).toBe("");
+    expect(await readdir(env.privateStatePath)).toEqual([]);
+  });
+
+  it("keeps a disabled search policy on a normal durable thread during envelope correction", async () => {
+    const env = await environment();
+    const runner = new FakeRunner((_request, index) => ({ exitCode: 0, signal: null, stderr: "",
+      stdout: codexStream("review-thread", index === 0 ? "prose" : checkpointTurn()) }));
+    const transport = new CodexResumeCheckpointTransport({ executable: "/opt/codex/codex", validatedCliVersion: "0.162.0", runner });
+    const input = { mode: "open" as const, environment: env, model: "auto", prompt: "review",
+      signal: new AbortController().signal, disableNativeWebSearch: true };
+    await expect(transport.executeSegment({ ...input, forceNativeWebSearch: true }, ["vdt.echo"]))
+      .rejects.toMatchObject({ code: "CODEX_CHECKPOINT_CONFIGURATION_INVALID" });
+    expect(runner.requests).toHaveLength(0);
+    await transport.executeSegment(input, ["vdt.echo"]);
+    expect(runner.requests).toHaveLength(2);
+    for (const { args } of runner.requests) {
+      expect(args).toContain("--ignore-user-config");
+      expect(args).toContain('web_search="disabled"');
+      expect(args).not.toContain("--search");
+      expect(args.join(" ")).toContain("Native web search is disabled");
+    }
+  });
+
+  it.each(["web_search", "webSearch"])("stops isolated reviews on unexpected %s without repair", async type => {
+    const env = await environment();
+    const runner = new FakeRunner(() => ({ exitCode: 0, signal: null, stderr: "",
+      stdout: codexStream("review-thread", "prose", [{ type: "item.started", item: { type, id: "search" } }]) }));
+    const transport = new CodexResumeCheckpointTransport({ executable: "/opt/codex/codex", validatedCliVersion: "0.162.0", runner });
+    await expect(transport.executeSegment({ mode: "open", environment: env, model: "auto", prompt: "review",
+      signal: new AbortController().signal, disableNativeWebSearch: true }, ["vdt.echo"]))
+      .rejects.toMatchObject({ code: "SECURITY_BOUNDARY_BREACH" });
+    expect(runner.requests).toHaveLength(1);
   });
 
   it("stops after one invalid-envelope repair rather than looping", async () => {

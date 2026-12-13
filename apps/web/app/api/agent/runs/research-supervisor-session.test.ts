@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   AgentCapabilityProfile,
@@ -30,6 +33,7 @@ const runtimeGlobal = globalThis as typeof globalThis & {
   __vdtCliSessionRegistrationOutcomes?: unknown;
 };
 
+let researchData: string | undefined;
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.resetModules();
@@ -39,6 +43,8 @@ afterEach(() => {
   delete runtimeGlobal.__vdtExternalAgentEngines;
   delete runtimeGlobal.__vdtCursorSessionBindingProbe;
   delete runtimeGlobal.__vdtCliSessionRegistrationOutcomes;
+  if (researchData) rmSync(researchData, { recursive: true, force: true });
+  researchData = undefined;
 });
 
 function mockCodexInstalled() {
@@ -140,6 +146,8 @@ async function waitForRunStatus(runId: string, status: string) {
 
 describe("Supervisor external research unhappy path", { timeout: 45_000 }, () => {
   it("refuses research.search_web when unconfigured and continues with user.ask instead of retrying", async () => {
+    researchData = mkdtempSync(join(tmpdir(), "vdt-research-disabled-"));
+    vi.stubEnv("VDT_DATA_DIR", researchData);
     vi.stubEnv("VDT_APP_MODE", "development_web");
     vi.stubEnv("VDT_CLI_SESSION_CANARY_ENABLED", "true");
     vi.stubEnv("VDT_RESEARCH_PROVIDER", "");

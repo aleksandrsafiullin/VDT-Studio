@@ -1093,6 +1093,19 @@ describe("agent runs API", { timeout: 30_000 }, () => {
       }));
       const body = await readJson(response);
       expect(response.status).toBe(200);
+      if (scenario === "correct_single_driver") {
+        const runId = body.runId!;
+        await waitForRunSnapshot(runId, snapshot => snapshot.status === "waiting_approval");
+        const pending = agentRuntime.store.getState(runId);
+        const proposal = pending.pendingMutationProposal!;
+        expect(proposal.policy.requireApprovalForGraphStructure).toBe(true);
+        expect(pending.builder?.getProject().graph).toEqual(initialProject.graph);
+        expect(proposal.previewProject.graph.nodes.find(node => node.id === "payload")?.baselineValue).toBe(50);
+        const approved = await postMessage(jsonRequest(`http://localhost:3000/api/agent/runs/${runId}/messages`, {
+          type: "approval", approved: true, proposalId: proposal.id, selectedChangeIds: proposal.selectedChangeIds
+        }), { params: Promise.resolve({ runId }) });
+        expect(approved.status).toBe(200);
+      }
       const snapshot = await waitForRunSnapshot(body.runId!, (snapshot) => scenario === "correct_single_driver"
         ? snapshot.status === "needs_user_input" && snapshot.pendingQuestions?.[0]?.id === "next"
         : snapshot.status === "failed");
@@ -1462,6 +1475,7 @@ describe("agent runs API", { timeout: 30_000 }, () => {
       const approvalBody = {
         type: "approval",
         approved: true,
+        researchMode: "off",
         proposalId: proposal!.id,
         selectedChangeIds: proposal!.selectedChangeIds
       };
@@ -1477,6 +1491,7 @@ describe("agent runs API", { timeout: 30_000 }, () => {
         && snapshot.pendingQuestions?.[0]?.id === "continue-after-approval"
       );
       const afterApproval = agentRuntime.store.getState(body.runId!);
+      expect(afterApproval.request.options?.researchMode).toBe("off");
       const committedRevision = afterApproval.builder!.getRevision();
       expect(committedRevision).toBeGreaterThan(baseRevision);
       expect(afterApproval.builder!.getProject().graph.nodes.filter((node) => node.id === "approved_driver"))
@@ -1631,11 +1646,17 @@ describe("agent runs API", { timeout: 30_000 }, () => {
       expect((await readJson(mismatched)).error?.code).toBe("AGENT_EXECUTION_CAPABILITY_DENIED");
       expect(providerFetch).toHaveBeenCalledTimes(1);
       expect(agentRuntime.store.getSnapshot(runId!).pendingQuestions?.[0]?.id).toBe("first_scope");
+      const escalate = await postMessage(jsonRequest(`http://localhost:3000/api/agent/runs/${runId}/messages`, {
+        type: "user_answer", answers: { first_scope: "Use search." }, researchMode: "on"
+      }), routeParams);
+      expect(escalate.status).toBe(400);
+      expect(providerFetch).toHaveBeenCalledTimes(1);
       const resumed = await postMessage(jsonRequest(`http://localhost:3000/api/agent/runs/${runId}/messages`, {
-        type: "user_answer", answers: { first_scope: "Use the current model." }, expectedExecutionMode: "api_keys"
+        type: "user_answer", answers: { first_scope: "Use the current model." }, expectedExecutionMode: "api_keys", researchMode: "off"
       }), routeParams);
       expect(resumed.status).toBe(200);
       await waitForRunSnapshot(runId!, snapshot => snapshot.pendingQuestions?.[0]?.id === "second_scope");
+      expect(agentRuntime.store.getState(runId!).request.options?.researchMode).toBe("off");
       expect(providerFetch).toHaveBeenCalledTimes(2);
     } finally {
       await cancelRun(new Request(`http://localhost:3000/api/agent/runs/${runId}/cancel`, { method: "POST" }), routeParams);

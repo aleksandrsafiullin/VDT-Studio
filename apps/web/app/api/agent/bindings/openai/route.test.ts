@@ -5,9 +5,8 @@ vi.mock("../../runs/runtime", async () => {
   return { agentExecutionBindingRegistry: new AgentExecutionBindingRegistry(), agentRuntime: { tools: {} } };
 });
 vi.mock("../../runs/model-agent-tool-catalog", () => ({ modelAgentToolCatalogHash: () => `sha256:${"a".repeat(64)}` }));
-vi.mock("../../runs/session-research", () => ({ admitSessionWebResearch: vi.fn() }));
 import { POST } from "./route";
-import { admitSessionWebResearch } from "../../runs/session-research";
+import { agentExecutionBindingRegistry } from "../../runs/runtime";
 
 function request(body: unknown = { apiKey: "test-secret", model: "gpt-6-luna" }, headers: Record<string,string> = {}) {
   return new Request("http://localhost:3000/api/agent/bindings/openai", { method: "POST", headers: {
@@ -22,13 +21,17 @@ describe("OpenAI binding admission HTTP boundary", () => {
     expect(response.status).toBe(200);
     const text = await response.text(); expect(text).not.toContain("test-secret"); expect(text).not.toContain("apiKey");
     expect(JSON.parse(text)).toMatchObject({ ok: true, binding: { backendId: "openai_compatible", modelId: "gpt-6-luna" } });
-    expect(admitSessionWebResearch).not.toHaveBeenCalled();
+    const definition = agentExecutionBindingRegistry.resolve(JSON.parse(text).binding.bindingId);
+    expect(definition).not.toHaveProperty("modelEngineAdapter.openAiResearchUntil");
   });
-  it("enables shared research only on explicit admission and never returns its credential", async () => {
+  it("limits the research grant to the explicitly admitted binding and keeps the credential private", async () => {
     const response = await POST(request({ apiKey: "test-research-secret", model: "gpt-6-luna", enableResearch: true }));
     expect(response.status).toBe(200);
-    expect(admitSessionWebResearch).toHaveBeenCalledWith("test-research-secret", "gpt-6-luna");
-    expect(await response.text()).not.toContain("test-research-secret");
+    const text = await response.text();
+    expect(text).not.toContain("test-research-secret");
+    expect(text).not.toContain("openAiResearchUntil");
+    const definition = agentExecutionBindingRegistry.resolve(JSON.parse(text).binding.bindingId);
+    expect(definition).toHaveProperty("modelEngineAdapter.openAiResearchUntil", Date.now() + 3_600_000);
   });
   it("rejects hosted use and foreign or missing origins", async () => {
     vi.stubEnv("VDT_APP_MODE", "hosted_web"); expect((await POST(request())).status).toBe(403);

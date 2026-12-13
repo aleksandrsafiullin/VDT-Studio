@@ -126,12 +126,12 @@ const ollamaFirstSelectedPlanTools = new Set(["vdt.set_decomposition_plan", "dat
 export const LOCAL_MODEL_UPFRONT_TOOLS = new Set([
   ...workspaceTools, PROPOSE_OUTCOME, "project.get_current", "vdt.probe_factor", "vdt.read_decomposition_assumptions", "vdt.record_decomposition_assumption",
   "tools.describe", "data.list_sources", "data.inspect", "data.read_rows", "data.aggregate", "data.write_inputs", "run.request_finish", "vdt.create_draft", "vdt.update_node", "vdt.set_formula",
-  "vdt.fill_input_values_batch", "vdt.add_driver", "vdt.add_drivers_batch", "vdt.validate", "vdt.calculate",
+  "vdt.update_input_values_batch", "vdt.fill_input_values_batch", "vdt.add_driver", "vdt.add_drivers_batch", "vdt.validate", "vdt.calculate",
   "skill.list", "skill.search", "skill.read", "skill.select", "skill.report_gap", "skill.compile_recipe", "skill.seed_draft_from_recipe", "skill.seed_topology", "excavation.seed_topology"
   ,"vdt.set_decomposition_plan", "vdt.inspect_hierarchy", "vdt.reparent_branch"
 ]);
 const singletonTools = new Set([
-  "scenario.save", "scenario.edit", "version.edit", "vdt.record_decomposition_assumption",
+  "scenario.save", "scenario.edit", "version.edit", "vdt.record_decomposition_assumption", "vdt.update_input_values_batch",
   PROPOSE_OUTCOME, "run.request_finish", "user.ask", "user.request_approval", "approval.request",
   "tools.describe", "skill.search", "skill.list", "skill.read", "skill.select", "skill.report_gap", "skill.compile_recipe", "skill.seed_topology",
   "vdt.create_draft", "skill.seed_draft_from_recipe", "excavation.seed_topology", "vdt.fill_input_values_batch", "vdt.add_drivers_batch", "data.list_sources", "data.inspect", "data.read_rows", "data.aggregate", "data.write_inputs"
@@ -205,6 +205,8 @@ export class LocalModelOutputSchema {
       && Array.isArray(constructionPlan.additions) ? constructionPlan as PlannedDriverChoices : undefined;
     const buildingStructure = observation?.constructingTree === true && observation.needsStructure === true;
     const existingWorkspace = observation?.constructingTree === false && this.mode !== "deepen_node";
+    const focus = existingWorkspace && isObject(observation?.focusedBaselineEdit)
+      && observation.readinessPurpose !== "answer" ? observation.focusedBaselineEdit : undefined;
     const nextDeliveryTool = existingWorkspace && isObject(observation?.namedWorkbookDelivery)
       ? observation.namedWorkbookDelivery.nextTool : undefined;
     const delta = isObject(input) && isObject(input.delta) ? input.delta : undefined;
@@ -243,7 +245,15 @@ export class LocalModelOutputSchema {
       if (name === PROPOSE_OUTCOME) return false;
       if (observation?.readinessPurpose === "answer"
         && (this.mutatingNames.has(name) || ["approval.request", "user.request_approval"].includes(name))) return false;
+      if (name === "vdt.update_input_values_batch") return observation?.groupedBaselineEdit === "pending";
+      if (observation?.groupedBaselineEdit === "pending" && this.mutatingNames.has(name)) return false;
       if (deliveryTool) return name === deliveryTool;
+      if (focus && !currentResults.some(result => isObject(result) && result.status === "failed")) {
+        // Keep the independent question branch. A valid graph alone cannot finish an edit.
+        if (focus.current !== focus.requested && this.tools.has("vdt.update_node")) return name === "vdt.update_node";
+        if (focus.current === focus.requested && observation?.projectReadyForFinish === true
+          && this.tools.has("run.request_finish")) return name === "run.request_finish";
+      }
       if (completeCatalog && !searched) return name === "skill.search";
       if (pendingScopedRead) return name === "skill.read" || (attemptedScopedRead && name === "skill.search");
       if (emptyScopedSearch) return name === "skill.report_gap";
@@ -255,7 +265,6 @@ export class LocalModelOutputSchema {
       if (this.lazy && !this.describedNames.has(name)) {
         if (existingWorkspace && structuralWrites.has(name)) return false;
         if (existingWorkspace && name === "scenario.edit" && this.admittedNames.has("scenario.save")) return false;
-        if (existingWorkspace && observation.projectReadyForFinish === true && name === "vdt.update_node") return false;
         if ((observation?.constructingTree === true || this.mode === "deepen_node") && workspaceTools.has(name)) return false;
       }
       if (verification?.completed.some((tool) => tool === name)) return false;
@@ -384,12 +393,12 @@ export class LocalModelOutputSchema {
         // Only transport identifiers are host-namespaced; the model still
         // chooses every tool, argument, node, formula and value.
         const items = exchangeId
-          ? Array.from({ length: singleton ? 1 : 3 }, (_, index) => ({ anyOf: choices.map((choice) => ({
+          ? Array.from({ length: singleton || focus ? 1 : 3 }, (_, index) => ({ anyOf: choices.map((choice) => ({
             ...choice, properties: { ...choice.properties, externalCallId: { ...(properties.externalCallId as JsonObject), const: `${exchangeId}:call:${index + 1}` } }
           })) }))
           : { anyOf: choices };
         (optionBatch.properties as JsonObject).calls = {
-          ...calls, maxItems: singleton ? 1 : 3,
+          ...calls, maxItems: singleton || focus ? 1 : 3,
           items, ...(exchangeId ? { additionalItems: false } : {})
         };
         variants.push(option);
@@ -633,6 +642,20 @@ export function groundLiteralValues(name: string, schema: JsonObject, observatio
 /** Ground only existing-target fields. New node IDs remain agent-authored.
  * An incomplete graph projection must never become an exhaustive allowlist. */
 export function groundExistingIds(name: string, schema: JsonObject, observation?: JsonObject): JsonObject {
+  const focus = observation?.focusedBaselineEdit;
+  if (name === "vdt.update_node" && isObject(focus) && typeof focus.nodeId === "string"
+    && typeof focus.quote === "string" && focus.quote && focus.current !== focus.requested && isObject(schema.properties) && isObject(schema.properties.patch)) {
+    return { type: "object", additionalProperties: false, required: ["nodeId", "patch"], properties: {
+      nodeId: { type: "string", const: focus.nodeId },
+      patch: { type: "object", additionalProperties: false, required: ["baselineValue", "valueSource"],
+        properties: {
+          baselineValue: { type: "number" },
+          valueSource: { type: "object", additionalProperties: false, required: ["sourceTier", "note"], properties: {
+            sourceTier: { type: "string", const: "user_input" }, note: { type: "string", const: focus.quote }
+          } }
+        } }
+    } };
+  }
   if (name === "scenario.compare" && observation?.scenariosTruncated === false && Array.isArray(observation.scenarios)
     && observation.scenarios.length && isObject(schema.properties) && isObject(schema.properties.scenarioId)) {
     const ids = observation.scenarios.map(scenario => isObject(scenario) ? scenario.id : undefined);

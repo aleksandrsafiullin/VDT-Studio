@@ -98,14 +98,14 @@ export function ComposerModelPicker({ modelLabel: configuredModel, providerLabel
   const effortLabel = selectedEffort === undefined ? "Default reasoning" : selectedEffortLabel;
 
   useEffect(() => {
-    if (!open || appleExpected) return;
+    if (!open || locked || appleExpected) return;
     const controller = new AbortController();
     void fetch("/api/agent/bindings/apple", { cache: "no-store", signal: controller.signal })
       .then(response => response.ok ? response.json() : null)
       .then(result => { if (!controller.signal.aborted) setAppleEnabled(result?.enabled === true); })
       .catch(() => { if (!controller.signal.aborted) setAppleEnabled(false); });
     return () => controller.abort();
-  }, [open, appleExpected]);
+  }, [open, locked, appleExpected]);
 
   async function previewApple() {
     if (locked || applePending || appleExpected) return;
@@ -129,7 +129,7 @@ export function ComposerModelPicker({ modelLabel: configuredModel, providerLabel
   }
 
   useEffect(() => {
-    if (!showModels || isCli || appleExpected) return;
+    if (!showModels || locked || isCli || appleExpected) return;
     const controller = new AbortController();
     const { identity } = request;
     setLoaded((previous) => ({ ...(previous?.identity === identity ? previous : {}), identity, loading: true, error: undefined }));
@@ -146,16 +146,16 @@ export function ComposerModelPicker({ modelLabel: configuredModel, providerLabel
       }));
     });
     return () => controller.abort();
-  }, [request, showModels, isCli, appleExpected]);
+  }, [request, showModels, locked, isCli, appleExpected]);
 
   useEffect(() => {
-    if (view === "summary") {
+    if (view === "summary" || (open && locked)) {
       modelTrigger.current?.focus();
     } else if (view === "models") {
       const selected = panel.current?.querySelector<HTMLInputElement>(`input[name="${id}-model"]:checked:not(:disabled)`);
       (selected ?? back.current)?.focus();
     }
-  }, [id, view]);
+  }, [id, view, locked, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -203,15 +203,21 @@ export function ComposerModelPicker({ modelLabel: configuredModel, providerLabel
       <button ref={button} type="button" className={styles.modelButton}
         onClick={() => setView(open ? null : "summary")} data-testid="execution-mode-configure"
         aria-label={`Choose model. ${modelLabel}. ${providerLabel}: ${readiness.label}`}
-        title={`${[providerLabel, effortLabel, readiness.label].filter(Boolean).join(" · ")}. ${readiness.message}`}
+        title={`${[providerLabel, !locked && effortLabel, readiness.label].filter(Boolean).join(" · ")}. ${readiness.message}`}
         aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? id : undefined}>
-        <ExecutionReadinessDot state={readiness.state} />
+        {!locked && <ExecutionReadinessDot state={readiness.state} />}
         <span className={styles.modelName} data-testid="execution-mode-summary">{modelLabel}</span>
         <ChevronDown size={12} className="shrink-0" aria-hidden="true" />
       </button>
       {open ? (
         <div ref={panel} id={id} role="dialog" aria-label={showModels ? "Select model" : "Model and reasoning"} className={styles.modelPopover} data-testid="composer-model-picker">
-          {showModels && !appleExpected ? <>
+          {locked ? <>
+            <p className={styles.modelPickerNotice}>{providerLabel} · {modelLabel}</p>
+            <p className={styles.modelPickerNotice}>Finish this run or start a new chat to change the model or reasoning.</p>
+            <button ref={modelTrigger} type="button" className={styles.modelSettingsLink} onClick={() => {
+              setView(null); onOpenSettings();
+            }}><SlidersHorizontal size={14} aria-hidden="true" />Provider settings</button>
+          </> : showModels && !appleExpected ? <>
             {appleEnabled ? (
               <div className={styles.modelPickerHeading}>
                 <button type="button" disabled={locked || applePending} onClick={() => void previewApple()}>
@@ -225,7 +231,9 @@ export function ComposerModelPicker({ modelLabel: configuredModel, providerLabel
                 onClick={() => setView("summary")}><ChevronLeft size={16} aria-hidden="true" /></button>
               Select model <span>{providerLabel}</span>
             </div>
-            {options.models.length > 10 ? <input className={styles.modelSearch} aria-label="Search models" placeholder="Search models…" value={modelQuery} onChange={(event) => setModelQuery(event.target.value)} /> : null}
+            {options.models.length > 10 ? <input className={styles.modelSearch} aria-label="Search models" placeholder="Search models…" value={modelQuery}
+              onChange={(event) => setModelQuery(event.target.value)}
+              onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }} /> : null}
             <fieldset className={styles.modelOptions} disabled={locked}>
               <legend className="sr-only">Model</legend>
               {visibleModels.map((model) => (
@@ -262,6 +270,13 @@ export function ComposerModelPicker({ modelLabel: configuredModel, providerLabel
               <span><small>Model</small><strong>{modelLabel}</strong></span>
               <ChevronRight size={16} aria-hidden="true" />
             </button>
+            <p className={styles.modelPickerNotice} data-testid="composer-model-boundary">
+              {appleExpected || appleBinding
+                ? appleExpected ? "Apple processes requests on this device." : "Apple preview runs on this device until you reload or change settings."
+                : isCli ? "Your CLI sends chat context to its provider using the signed-in account and its quota."
+                : options.category === "local_models" ? "Chat uses your local model server. Offline operation is unverified."
+                : "Your provider receives chat context and may charge your account for API key usage."}
+            </p>
             {appleExpected && readiness.state !== "ready" ? <p className={styles.modelPickerNotice} role="status">{readiness.message}</p> : null}
             {!appleExpected && <fieldset className={styles.reasoningOptions} disabled={locked}>
               <legend>Reasoning</legend>
@@ -285,7 +300,6 @@ export function ComposerModelPicker({ modelLabel: configuredModel, providerLabel
             </fieldset>}
             {hasReasoning ? <p className={styles.modelPickerNotice}>{options.category === "local_models" ? "Applies to new work with this local model. Suggested KPI uses its own setting." : "Applies to new chat runs."}</p> : null}
             {options.category !== "cli_subscriptions" && providerConnection?.state === "warning" ? <p className={styles.modelPickerNotice} role="status">{providerConnection.message}</p> : null}
-            {locked ? <p className={styles.modelPickerNotice}>Finish this run or start a new chat to change the model or reasoning.</p> : null}
             {isCli && !hasCliCatalog && !checkingCliCatalog && readiness.state === "warning"
               ? <p className={styles.modelPickerNotice} role="status">{readiness.message}</p> : null}
             <button type="button" className={styles.modelSettingsLink} onClick={() => {

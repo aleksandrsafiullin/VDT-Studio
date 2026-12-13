@@ -14,6 +14,7 @@ const russian = await expectedFailure(() => transport.discover("ru-RU"));
 const request: AppleCompletionRequest = {
   locale: "en-US",
   expectedIdentity: capability.identity,
+  expectedContextSize: capability.contextSize,
   prompt: "Calculate revenue for 100 units at 20 USD each. Return the integer amount and ISO currency code.",
   schema: { kind: "object", fields: [
     { name: "value", shape: { kind: "integer" } },
@@ -36,11 +37,19 @@ const stale = await expectedFailure(() => transport.complete({
   expectedIdentity: { ...request.expectedIdentity, osBuild: "stale test" },
   timeoutMs: 4_000
 }, () => false));
-if (russian !== "unsupported_locale" || stale !== "stale_identity") {
-  throw new Error("Unexpected locale or stale identity result.");
+const staleVariant = await expectedFailure(() => transport.complete({
+  ...request,
+  expectedIdentity: { ...request.expectedIdentity, variant: { id: capability.identity.variant?.id === "core3"
+    ? "coreAdvanced3" : "core3", displayName: "Stale variant" } }
+}, () => false));
+const staleContext = await expectedFailure(() => transport.complete({
+  ...request, expectedContextSize: capability.contextSize === 8_192 ? 4_096 : 8_192
+}, () => false));
+if (russian !== "unsupported_locale" || [stale, staleVariant, staleContext].some(code => code !== "stale_identity")) {
+  throw new Error("Unexpected locale, stale identity or changed context result.");
 }
 console.log(JSON.stringify({
-  started, finished: new Date().toISOString(), helperSha256, capability, russian, stale, elapsedMs,
+  started, finished: new Date().toISOString(), helperSha256, capability, russian, stale, staleVariant, staleContext, elapsedMs,
   validated: completion.value, context: completion.context
 }));
 

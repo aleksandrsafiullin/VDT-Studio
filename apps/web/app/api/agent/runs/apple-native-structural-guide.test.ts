@@ -31,7 +31,7 @@ async function expectNativeGuideAccepted(stage: AppleNativeStructuralGuide) {
   const transport = new AppleFoundationModelsTransport({ helperPath: "/unused", helperSha256: "0".repeat(64) });
   // Cancellation is checked after the real shape validator and before helper access.
   await expect(transport.complete({
-    locale: "en-US", prompt: "Validate the structural guide.", maxOutputTokens: 100, timeoutMs: 100,
+    locale: "en-US", expectedContextSize: 8192, prompt: "Validate the structural guide.", maxOutputTokens: 100, timeoutMs: 100,
     expectedIdentity: { model: "SystemLanguageModel.default", osBuild: "Test", profile: "vdt-native-guided-v1", modelRevision: null },
     schema, signal: AbortSignal.abort()
   }, () => null)).rejects.toMatchObject({ code: "cancelled" });

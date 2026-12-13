@@ -45,6 +45,7 @@ export const TARGET_MODEL_AGENT_TOOLS = [
   "vdt.edit_edge",
   "vdt.update_node",
   "vdt.fill_input_values_batch",
+  "vdt.update_input_values_batch",
   "vdt.delete_node",
   "vdt.set_formula",
   "vdt.validate",
@@ -81,7 +82,7 @@ export const TARGET_MODEL_AGENT_TOOLS = [
 ] as const;
 
 const describeInput = z.object({ toolNames: z.array(z.string().min(1).max(160)).min(1).max(6) }).strict();
-const MAX_TOOL_SUMMARY_LENGTH = 64;
+const MAX_TOOL_SUMMARY_LENGTH = 48;
 const describeSpec = {
   name: "tools.describe",
   description: "Read exact argument schemas for 1-6 tools from this catalog before using a tool whose schema is not in context.",

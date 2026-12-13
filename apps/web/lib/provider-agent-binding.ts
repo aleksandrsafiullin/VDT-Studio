@@ -26,8 +26,18 @@ export function providerConnectionRequest(settings: ExecutionSettings, providerI
   } };
 }
 
-export async function prepareProviderAgentBinding(settings: ExecutionSettings, providerId: string, config: Record<string, unknown> | undefined, fetcher: typeof fetch = fetch, adaptiveWorkspace?: AdaptiveStartScope): Promise<PublicAgentExecutionBindingSummary | undefined> {
+export async function prepareProviderAgentBinding(
+  settings: ExecutionSettings,
+  providerId: string,
+  config: Record<string, unknown> | undefined,
+  fetcher: typeof fetch = fetch,
+  adaptiveWorkspace?: AdaptiveStartScope,
+  selectLocalBinding = false
+): Promise<PublicAgentExecutionBindingSummary | undefined> {
   const connection = providerConnectionRequest(settings, providerId, config);
+  if (selectLocalBinding && (connection?.providerId !== "local_runner" || connection.providerConfig.backendId !== "ollama" || adaptiveWorkspace)) {
+    throw new Error("Only fixed Ollama starts support host-selected local admission.");
+  }
   if (adaptiveWorkspace && (connection?.providerId !== "local_runner" || connection.providerConfig.backendId !== "ollama"
     || connection.providerConfig.modelReasoning !== FAST_LOCAL_REASONING)) {
     throw new Error("Adaptive reasoning requires a saved VDT and an Ollama model using Fast.");
@@ -36,7 +46,8 @@ export async function prepareProviderAgentBinding(settings: ExecutionSettings, p
   const executionMode = connection.providerId === "local_runner" ? "legacy" : "api_keys";
   const response = await fetcher("/api/agent/bindings/provider", {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ operation: "admit", ...connection, executionMode, ...(adaptiveWorkspace ? { adaptiveReasoning: true, adaptiveWorkspace } : {}), ...(config?.enableResearch === true ? { enableResearch: true } : {}) })
+    body: JSON.stringify({ operation: "admit", ...connection, ...(selectLocalBinding ? { selectLocalBinding: true } : { executionMode }),
+      ...(adaptiveWorkspace ? { adaptiveReasoning: true, adaptiveWorkspace } : {}), ...(config?.enableResearch === true ? { enableResearch: true } : {}) })
   });
   const payload = await response.json() as { ok?: boolean; error?: string; binding?: PublicAgentExecutionBindingSummary };
   if (!response.ok || !payload.ok) throw new Error(payload.error ?? "Provider chat admission failed.");
@@ -44,6 +55,24 @@ export async function prepareProviderAgentBinding(settings: ExecutionSettings, p
   const backend = connection.providerId === "local_runner" ? config?.backendId : providerId;
   const requestedReasoning = config?.modelReasoning;
   const effectiveReasoning = binding?.modelReasoning;
+  if (selectLocalBinding) {
+    const admission = binding?.admission;
+    if (!binding || !admission || admission.profileVersion !== 1 || admission.providerId !== backend
+      || admission.modelId !== config?.model || binding.modelId !== admission.modelId || binding.backendId !== backend
+      || binding.executionProfile !== "model_agent" || typeof binding.bindingId !== "string"
+      || isAdaptiveReasoningOffer(binding.bindingId) || binding.adaptiveReasoning || config?.enableResearch === true) {
+      throw new Error("The local admission did not match the selected model.");
+    }
+    if (admission.mode === "local") {
+      if (effectiveReasoning !== requestedReasoning || !/^sha256:[a-f0-9]{64}$/.test(admission.modelRevision ?? "")) {
+        throw new Error("The verified local model revision or reasoning is unavailable.");
+      }
+      return binding;
+    }
+    if (admission.mode !== "legacy" || admission.modelRevision !== null || !binding.bindingId.startsWith("local_model_ollama_")) {
+      throw new Error("The host returned an incompatible local execution mode.");
+    }
+  }
   const matchesLocalOff = requestedReasoning === false && (["none", "off", "disabled"].includes(String(effectiveReasoning))
     || backend !== "ollama" && effectiveReasoning === undefined);
   const reasoningMatches = requestedReasoning === effectiveReasoning

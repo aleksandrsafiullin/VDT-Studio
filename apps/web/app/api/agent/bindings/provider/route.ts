@@ -13,7 +13,6 @@ import { createLocalModelAgentBinding } from "../../runs/local-model-bindings";
 import { adaptiveReasoningPolicy } from "../../runs/adaptive-reasoning";
 import { executionBindingSummary } from "../../runs/execution-bindings";
 import { providerConnectionSchema, providerModelCapabilities, resolveApiConnection, ProviderConnectionError } from "../../runs/provider-model-capabilities";
-import { admitSessionWebResearch } from "../../runs/session-research";
 
 const scopeId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u);
 const envelope = z.object({
@@ -21,6 +20,7 @@ const envelope = z.object({
   providerId: z.string(),
   providerConfig: z.unknown(),
   executionMode: executionModeSchema.optional(),
+  selectLocalBinding: z.literal(true).optional(),
   enableResearch: z.boolean().optional(),
   adaptiveReasoning: z.boolean().optional(),
   adaptiveWorkspace: z.object({ projectId: scopeId, vdtId: scopeId }).strict().optional()
@@ -45,6 +45,10 @@ export async function POST(request: Request) {
   if (!parsed.success) return fail("Supply the selected provider, model and scoped credentials. Command, environment and arbitrary config fields are not accepted.", 400);
   const connection = parsed.data;
   const localCompatibility = connection.providerId === "local_runner";
+  if (input.selectLocalBinding && (input.operation !== "admit" || connection.providerId !== "local_runner"
+    || connection.providerConfig.backendId !== "ollama" || input.executionMode !== undefined || input.adaptiveReasoning)) {
+    return fail("Local selection requires a fixed Ollama admission with a host-selected mode.", 400);
+  }
   if (input.adaptiveReasoning && (input.operation !== "admit" || connection.providerId !== "local_runner"
     || connection.providerConfig.backendId !== "ollama" || connection.providerConfig.modelReasoning !== FAST_LOCAL_REASONING)) {
     return fail("Adaptive reasoning requires Ollama with the Fast reasoning preference.", 400);
@@ -63,6 +67,16 @@ export async function POST(request: Request) {
       : "The selected provider does not support this execution mode.", 409);
   }
   if (localCompatibility && input.enableResearch) return fail("This execution connection does not permit web research.", 409);
+  if (input.selectLocalBinding && connection.providerId === "local_runner") {
+    if (process.env.VDT_LOCAL_MODEL_AGENT_ENABLED === "false") return fail("Local model chat is disabled on this host.", 409);
+    const { backendId, model, modelReasoning } = connection.providerConfig;
+    try {
+      const verified = agentExecutionBindingRegistry.resolveVerifiedLocalSelection(backendId, model, modelReasoning);
+      if (verified) return Response.json({ ok: true, binding: verified }, { headers });
+    } catch {
+      return fail("The selected verified model is no longer available. Check the local connection and retry.", 409);
+    }
+  }
   try {
     // Validate endpoint authority even for Default/no-capability admissions.
     if (connection.providerId !== "local_runner") resolveApiConnection(connection);
@@ -91,9 +105,7 @@ export async function POST(request: Request) {
       if (!agentExecutionBindingRegistry.has(definition.bindingId)) agentExecutionBindingRegistry.register(definition);
       return Response.json({ ok: true, binding: executionBindingSummary(agentExecutionBindingRegistry.resolve(definition.bindingId)) }, { headers });
     }
-    const binding = openAiSessionBindings(agentExecutionBindingRegistry).admitProvider(connection, hash, capabilities);
-    const config = resolveApiConnection(connection).providerConfig;
-    if (input.enableResearch && connection.providerId === "openai_compatible" && config.baseUrl === "https://api.openai.com/v1") admitSessionWebResearch(config.apiKey, config.model);
+    const binding = openAiSessionBindings(agentExecutionBindingRegistry).admitProvider(connection, hash, capabilities, input.enableResearch);
     return Response.json({ ok: true, binding }, { headers });
   } catch (error) {
     if (error instanceof ProviderConnectionError) return fail(error.message, error.status);

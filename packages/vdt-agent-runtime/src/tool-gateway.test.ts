@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { applyInputValueOperation, prepareBackCalculationPatch, VdtBuilderSession } from "@vdt-studio/vdt-core";
+import { applyInputValueOperation, prepareBackCalculationPatch, productionVolumeProject, VdtBuilderSession } from "@vdt-studio/vdt-core";
 import type {
   AgentCapabilityProfile,
   AgentSessionBinding
@@ -10,6 +10,7 @@ import { AgentRunStore } from "./run-store";
 import { InMemoryAgentSupervisorPersistence } from "./agent-supervisor-persistence";
 import { AgentToolError, ToolRegistry, type AgentToolContext } from "./tool-registry";
 import { createDefaultToolRegistry } from "./tools";
+import { registerInputEditsTool } from "./tools/vdt-builder-tools";
 import { AgentSupervisorToolGatewayLedger } from "./tool-gateway-persistence";
 import {
   InMemoryVdtToolGatewayLedger,
@@ -20,6 +21,151 @@ import {
 
 const HASH_A = `sha256:${"a".repeat(64)}`;
 const HASH_B = `sha256:${"b".repeat(64)}`;
+
+async function approvePending(gateway: VdtToolGateway, context: AgentToolContext) {
+  const proposal = context.getRun().pendingMutationProposal!;
+  expect(context.builder?.getRevision()).toBe(proposal.baseRevision);
+  const approval = await gateway.executeTrustedControlOperation({
+    externalCallId: "approve-" + proposal.baseRevision,
+    toolName: "control.apply_approved_proposal",
+    args: { proposalId: proposal.id, selectedChangeIds: proposal.selectedChangeIds }
+  }, () => {
+    applyPendingMutationProposal(context);
+    return { status: "succeeded", resultCode: "APPROVED_PROPOSAL_APPLIED", payload: { proposalId: proposal.id }, projectChanged: true };
+  });
+  expect(approval).toMatchObject({ replayed: false, result: { status: "succeeded" } });
+  expect(context.builder?.getRevision()).toBe(proposal.baseRevision + 1);
+}
+
+describe("vdt.update_input_values_batch", () => {
+  const toolName = "vdt.update_input_values_batch";
+  function setup(count = 3) {
+    const fixture = baseFixture();
+    const builder = new VdtBuilderSession({ project: structuredClone(productionVolumeProject) });
+    const project = builder.getProject();
+    const initialRevision = builder.getRevision();
+    const values = [
+      { nodeId: "nominal_rate", unit: "tonnes/hour", expectedValue: 220, value: 240, note: "to 240" },
+      { nodeId: "planned_downtime", unit: "hours/month", expectedValue: 40, value: 0, note: "to 0" },
+      { nodeId: "unplanned_downtime", unit: "hours/month", expectedValue: 80, value: 12, note: "to 12 hours/month" }
+    ].slice(0, count);
+    const prompt = "In the baseline change " + values.map(item =>
+      `${item.nodeId} from ${item.expectedValue} ${item.note}`).join(", ");
+    const request = {
+      ...fixture.state.request, mode: "continue_project" as const, outcome: "calculated_baseline" as const,
+      input: { project, prompt }, options: { autoApplyPatches: true }
+    };
+    fixture.store.updateRun(fixture.state.runId, { status: "running", builder, draftProject: project, request });
+    const state = () => fixture.store.getState(fixture.state.runId);
+    const authority = { revision: initialRevision, values };
+    const tools = createDefaultToolRegistry();
+    registerInputEditsTool(tools);
+    const context: AgentToolContext = { ...fixture.context(), builder, resolveInputEdits: () => authority };
+    const gateway = new VdtToolGateway({
+      binding: fixture.binding, capability: fixture.modelCapability,
+      tools, toolContext: () => context, allowedTools: new Set([toolName]),
+      ledger: new InMemoryVdtToolGatewayLedger()
+    });
+    const call = {
+      externalCallId: "edit-inputs", toolName,
+      args: { values: values.map(({ nodeId, value, note }) => ({ nodeId, value, note, provenance: "user_provided_value" })) }
+    };
+    return { gateway, tools, context, builder, initialRevision, authority, state, project, call };
+  }
+
+  it("requires explicit registration and supports host reloads", () => {
+    const tools = createDefaultToolRegistry();
+    expect(tools.has(toolName)).toBe(false);
+    registerInputEditsTool(tools);
+    registerInputEditsTool(tools);
+    expect(tools.list().filter(tool => tool.name === toolName)).toHaveLength(1);
+  });
+
+  it.each([2, 3])("applies %i edits in a single revision with editor evidence and a replayable receipt", async count => {
+    const { gateway, builder, initialRevision, authority, state, project, call } = setup(count);
+    const result = await gateway.execute(call);
+    expect(result).toMatchObject({
+      status: "succeeded", payload: { output: {
+        nodeIds: authority.values.map(item => item.nodeId), revision: initialRevision + 1, mutationProposal: { status: "applied" }
+      } }
+    });
+    expect(await gateway.execute(call)).toEqual(result);
+    expect(builder.getRevision()).toBe(initialRevision + 1);
+    expect(state().mutationProposals).toHaveLength(1);
+    const proposal = state().mutationProposals![0]!;
+    expect(proposal.selectedChangeIds).toHaveLength(count);
+    expect(proposal.changeSet.updates).toHaveLength(count);
+    for (const { nodeId, value, unit, note } of authority.values) {
+      const evidence = { sourceTier: "user_input", note, editableInDialog: true, acceptedByUserInDialog: true };
+      const editor = applyInputValueOperation(project, { nodeId, value, evidence }, { operationId: nodeId, now: project.updatedAt });
+      expect(proposal.changeSet.updates.find(entry => entry.nodeId === nodeId)?.patch)
+        .toEqual(editor.status === "ok" && editor.patch);
+      expect(builder.getProject().graph.nodes.find(node => node.id === nodeId)).toMatchObject({
+        value, baselineValue: value, unit, valueStatus: "user_provided_value", valueSource: evidence
+      });
+    }
+    expect(builder.getProject().scenarios).toEqual(project.scenarios);
+  });
+
+  it("rejects a direct registry call even with an otherwise valid host resolution", async () => {
+    const { tools, call, context, builder, initialRevision } = setup();
+    expect(await tools.run(toolName, call.args, context)).toMatchObject({ ok: false, error: { code: "INPUT_EDITS_NOT_AUTHORIZED" } });
+    expect(builder.getRevision()).toBe(initialRevision);
+  });
+
+  it("rechecks the opening values against the current builder even if the host resolves a newer revision", async () => {
+    const { context, gateway, call, builder, authority } = setup();
+    builder.updateNode({ nodeId: "unplanned_downtime", patch: { baselineValue: 11 } });
+    authority.revision = builder.getRevision();
+    const current = builder.getProject();
+    context.updateRun({ draftProject: current });
+    expect(await gateway.execute(call)).toMatchObject({ status: "failed", resultCode: "STALE_REVISION" });
+    expect(await gateway.execute({ ...call, externalCallId: "retry" }))
+      .toMatchObject({ status: "failed", resultCode: "INPUT_EDITS_MISMATCH" });
+    authority.values[2]!.expectedValue = 11;
+    expect(await gateway.execute({ ...call, externalCallId: "retry-new-value" }))
+      .toMatchObject({ status: "failed", resultCode: "INPUT_EDITS_MISMATCH" });
+    expect(builder.getRevision()).toBe(authority.revision);
+    expect(builder.getProject()).toEqual(current);
+  });
+
+  it.each([
+    "review", "approval", "missing authority", "stale revision", "stale value", "different unit", "quoted unit", "ungrounded",
+    "reordered", "omitted", "duplicate", "wrong value", "extra field", "estimate", "read only", "prior answer"
+  ])("fails without a partial write or pending proposal on %s", async reason => {
+    const { context, gateway, builder, authority, call, initialRevision, state, project } = setup();
+    const current = state().request;
+    const third = call.args.values[2]!;
+    const expected = authority.values[2]!;
+    switch (reason) {
+      case "review": context.updateRun({ request: { ...current, options: { autoApplyPatches: false } } }); break;
+      case "approval": context.updateRun({ request: { ...current, options: { autoApplyPatches: true, askBeforeFirstPatch: true } } }); break;
+      case "missing authority": context.resolveInputEdits = undefined; break;
+      case "stale revision": authority.revision++; break;
+      case "stale value": expected.expectedValue++; break;
+      case "different unit": expected.unit = "minutes/month"; break;
+      case "quoted unit":
+        third.note = expected.note = "to 12 minutes/month";
+        context.updateRun({ request: { ...current, input: { ...current.input, prompt: current.input.prompt!.replace("hours/month", "minutes/month") } } });
+        break;
+      case "ungrounded": third.value = expected.value = 120; break;
+      case "reordered": call.args.values.reverse(); break;
+      case "omitted": call.args.values.pop(); break;
+      case "duplicate": third.nodeId = expected.nodeId = "nominal_rate"; break;
+      case "wrong value": third.value = 35; break;
+      case "extra field": Object.assign(third, { unit: "minutes/month" }); break;
+      case "estimate": third.provenance = "default_assumption"; break;
+      case "read only": context.updateRun({ request: { ...current, outcome: "answer" } }); break;
+      case "prior answer": context.updateRun({ answers: { [third.nodeId]: 120 } }); break;
+    }
+    expect(await gateway.execute(call)).toMatchObject({ status: "failed" });
+    expect(builder.getRevision()).toBe(initialRevision);
+    expect(builder.getProject()).toEqual(project);
+    expect(state().mutationProposals ?? []).toHaveLength(0);
+    expect(state().pendingMutationProposal).toBeUndefined();
+    expect(state().pendingChangeSet).toBeUndefined();
+  });
+});
 
 describe("VdtToolGateway", () => {
   it("repairs formula tokens and compares read, add, edit and delete results on one graph", async () => {
@@ -65,7 +211,9 @@ describe("VdtToolGateway", () => {
     expect(builder.getProject()).toEqual(initial);
     expect(await call("vdt.repair_missing_formula_reference", {
       nodeId: root, missingReference: "min", strategy: "rename_to_existing", replacementNodeId: "truck_count"
-    })).toMatchObject({ status: "succeeded" });
+    })).toMatchObject({ status: "waiting_approval" });
+    expect(builder.getProject()).toEqual(initial);
+    await approvePending(gateway, { ...fixture.context(), builder });
     expect(await call("vdt.validate")).toMatchObject({ status: "succeeded", payload: { output: { valid: true } } });
     expect(await call("vdt.calculate")).toMatchObject({ status: "succeeded", payload: { output: { rootValue: 20 } } });
 
@@ -75,10 +223,12 @@ describe("VdtToolGateway", () => {
     ];
     expect(await call("vdt.add_drivers_batch", { drivers: added.map(driver => ({
       ...driver, parentNodeId: root, type: "input", relation: "formula_dependency"
-    })) })).toMatchObject({ status: "succeeded" });
+    })) })).toMatchObject({ status: "waiting_approval" });
+    await approvePending(gateway, { ...fixture.context(), builder });
     expect(await call("vdt.set_formula", {
       nodeId: root, formula: `${repaired} + first_adjustment + second_adjustment`
-    })).toMatchObject({ status: "succeeded" });
+    })).toMatchObject({ status: "waiting_approval" });
+    await approvePending(gateway, { ...fixture.context(), builder });
     expect(await call("vdt.calculate")).toMatchObject({ status: "succeeded", payload: { output: { rootValue: 27 } } });
     for (const driver of added) {
       expect(builder.getProject().graph.edges).toContainEqual(expect.objectContaining({
@@ -90,7 +240,8 @@ describe("VdtToolGateway", () => {
     expect(await call("vdt.update_node", { nodeId: "first_adjustment", patch })).toMatchObject({ status: "succeeded" });
     expect(builder.getProject().graph.nodes.find(node => node.id === "first_adjustment")).toMatchObject(patch);
     expect(await call("vdt.delete_node", { nodeId: "first_adjustment", cascadeEdges: true })).toMatchObject({ status: "failed" });
-    expect(await call("vdt.set_formula", { nodeId: root, formula: `${repaired} + second_adjustment` })).toMatchObject({ status: "succeeded" });
+    expect(await call("vdt.set_formula", { nodeId: root, formula: `${repaired} + second_adjustment` })).toMatchObject({ status: "waiting_approval" });
+    await approvePending(gateway, { ...fixture.context(), builder });
     expect(await call("vdt.delete_node", { nodeId: "first_adjustment", cascadeEdges: true })).toMatchObject({ status: "succeeded" });
     expect(await call("vdt.delete_node", { nodeId: root, cascadeEdges: true })).toMatchObject({ status: "failed" });
     expect(builder.getProject().graph.nodes.map(node => node.id)).toEqual([root, "truck_working_time", "truck_count", "second_adjustment"]);
@@ -197,8 +348,9 @@ describe("VdtToolGateway", () => {
       const receipt = await gateway.execute(write);
       const measurement = initial.graph.nodes.find(node => node.id === nodeId)?.baselineValue;
       expect(receipt).toMatchObject({
-        status: "succeeded", payload: { output: { setting, baselineValue: values[nodeId], sourceValue: measurement } }
+        status: "waiting_approval", payload: { output: { changed: false, preview: { setting, baselineValue: values[nodeId], sourceValue: measurement } } }
       });
+      await approvePending(gateway, { ...fixture.context(), builder });
       expect(builder.calculate().calculation.rootValue).toEqual(rootValue);
       const read = await gateway.execute({ externalCallId: `read-back-calculation-${index}`, toolName: "vdt.read_back_calculation", args: { nodeId } });
       expect(read).toMatchObject({ status: "succeeded", payload: { output: { setting, baselineValue: values[nodeId] } } });
@@ -235,8 +387,10 @@ describe("VdtToolGateway", () => {
       gateway.execute({ externalCallId, toolName, args });
     const edgeId = "edge_count_reference";
     expect(await call("link-add", "vdt.add_edge", link)).toMatchObject({
-      status: "succeeded", payload: { output: { edgeId } }
+      status: "waiting_approval", payload: { output: { edgeId } }
     });
+    expect(builder.getProject()).toEqual(initial);
+    await approvePending(gateway, context());
     expect(await call("link-duplicate", "vdt.add_edge", link)).toMatchObject({ resultCode: "DUPLICATE_EDGE" });
     expect(await call("link-cycle", "vdt.add_edge", { ...link, sourceNodeId: "reference", targetNodeId: "count" }))
       .toMatchObject({ resultCode: "HIERARCHY_CYCLE" });

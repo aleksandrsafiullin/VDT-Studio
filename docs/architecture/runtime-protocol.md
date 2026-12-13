@@ -1,5 +1,12 @@
 # Runtime Protocol
 
+## Apple capability and update status
+
+The preview can report the system model display name and variant when
+available. The host rechecks the variant and the supported context size
+before sending a request. Manual update checks use the desktop web host
+POST /api/support/updates. They add no sidecar method.
+
 ## Apple local preview on macOS
 
 The packaged web host and runtime sidecar have independent verified helper

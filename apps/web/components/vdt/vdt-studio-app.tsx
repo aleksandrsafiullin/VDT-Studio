@@ -40,7 +40,7 @@ function VdtStudioAppContent({ projectId }: VdtStudioAppProps) {
   const { openWorkspaceVdt, showProjectWorkspace, isBootstrapping, bootstrapError, retryWorkspace } = useWorkspaceRouteSync(projectId);
   const isDesktop = useDesktopLayout();
   const isProjectMode = workspace.activePanel === "project" || !hasActiveWorkspaceVdt(workspace);
-  const { prompts: starterPrompts, pending: starterPending } = useChatStarters(
+  const starterPrompts = useChatStarters(
     isProjectMode || isBootstrapping || bootstrapError ? undefined : workspace.activeVdtId,
     !chatActive
   );
@@ -106,7 +106,7 @@ function VdtStudioAppContent({ projectId }: VdtStudioAppProps) {
           className={clsx("flex min-h-0 flex-col overflow-hidden", !isProjectMode && styles.canvasFrame)}
           style={{ minHeight: isDesktop && !isProjectMode ? 0 : BASE_WORKSPACE_SECTION_MIN_HEIGHT }}
         >
-          {isProjectMode ? <ProjectVdtList onOpenVdt={openWorkspaceVdt} /> : <VdtCanvas deferSmartKpi={starterPending} />}
+          {isProjectMode ? <ProjectVdtList onOpenVdt={openWorkspaceVdt} /> : <VdtCanvas />}
         </section>
         {!isProjectMode && isDesktop && !rightCollapsed ? (
           <PanelResizeHandle

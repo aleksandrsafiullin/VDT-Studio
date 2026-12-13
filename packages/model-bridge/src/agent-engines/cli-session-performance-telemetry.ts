@@ -105,12 +105,13 @@ export function recordTransportSegmentSuccess(
     outputBytes?: number;
   }
 ): void {
-  const hasRunnerCount = typeof transport.processSpawnCount === "number";
-  counters.syncProcessSpawnCount(transport.processSpawnCount);
+  // Transport totals span all models, standbys and concurrent runs. Prefer
+  // the segment's own delta, including an explicit zero on a hot connection.
+  if (input.processSpawnCount === undefined) counters.syncProcessSpawnCount(transport.processSpawnCount);
   counters.recordSuccessfulSegment({
     mode: input.mode,
     sessionId: input.sessionId,
-    ...(hasRunnerCount ? {} : { processSpawnCount: input.processSpawnCount ?? 0 }),
+    processSpawnCount: input.processSpawnCount ?? 0,
     ...(input.inferenceMs !== undefined ? { inferenceMs: input.inferenceMs } : {}),
     ...(input.outputBytes !== undefined ? { outputBytes: input.outputBytes } : {})
   });

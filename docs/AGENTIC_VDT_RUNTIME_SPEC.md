@@ -1,5 +1,74 @@
 # Agentic VDT Runtime Implementation Spec
 
+## Review of complex edits in the source build
+
+[ADR-018](adr/ADR-018-semantic-review-before-save.md) defines the accepted
+design for a separate, read-only review of a staged change before applying
+it. The Supervisor owns the review and its budget. The reviewer cannot
+authorize a write. Recognized baseline edits retain the single-proposal path.
+The editor sends options.reviewComplexChanges. Older clients without this
+flag still get the mutation pipeline checks. For an eligible editor run the
+first open-ended proposal starts a private draft. Construction starts staged.
+A verified finish is required before publishing the snapshot as one revision.
+Existing structural, destructive, formula and broad changes retain explicit
+approvals. Four distinct original KPIs since approval count as broad.
+Subset approval rebuilds and checks the actual selected preview. A stale
+head, missing receipt or changed candidate cannot use a prior approval.
+
+A new start can carry an opaque request identifier. A matching body proof
+resolves the same run after a lost POST. A conflicting body is refused.
+The editor reconciles before sending another command, including deferred
+Stop. A new run after the 15-minute recovery window requires explicit user
+action. Storage denial limits the browser-side proof to the active page.
+Existing provider admission and CLI restrictions remain in force.
+
+## Prestarted checkpoint transport
+
+A prepared CLI can own exactly one active run at a time. A verified empty
+new thread or a new blank process is required for another run. Warm
+checkpoints include a fixed 32-hex workspace nonce in both cursors. Recovery
+checks the binding fingerprint, direction and matching segment numbers.
+The transport must stop on ambiguous dispatch, unsafe events or session
+mismatch. A completed proposal that defers can resume the same provider
+session with the full task within its segment budget.
+
+For eligible automatic baseline edits the provider proposes literal values.
+No virtual proposal call reaches the Gateway. Projected operations are
+separate singleton batches. The host rechecks current state after the
+checkpoint, validates applied receipts and keeps the normal finish gate.
+A matching verified finish receipt with bounded host text can end the run
+without another provider call. Local projections add no inference segments.
+Segment spawn counts exclude speculative launches and unrelated leases.
+
+## Continued workspace checks · December 2026
+
+Deletion of an input-project node requires approval under automatic patches.
+The selected deletion IDs determine this check. A run may still correct its
+own newly created nodes. An explicit deliverable check can reject finish after
+ordinary readiness checks. A named version requested after scenario creation
+must include the preceding recognized effects. This bounded check grants no
+write authority. A prior assistant option has no status as an approved fact.
+Automatic resolution of arbitrary requests remains unqualified.
+
+For eligible saved baseline inputs on Ollama or direct OpenAI, one model
+reply can propose the goal and edit. Direct OpenAI and grouped edits require
+automatic application with no first-patch question. The model supplies one
+number for a named stable ID or two or three numbers in the order of the
+resolved IDs. The host checks exact quantities, instruction, units and revision
+again after inference. The model can defer. The general dialogue must respect
+the same scope while the literal instruction is current. It cannot turn
+“save” into a new scenario, version or unrelated patch.
+
+After admission the single edit uses `vdt.update_node`. For a recognized group,
+`vdt.update_input_values_batch` receives the complete proposal. Its host-only
+resolver checks the live instruction and builder, old values and verbatim
+evidence before combining changes. It cannot fill empty inputs. Each group
+has one proposal and one builder revision. Missing or additional edits,
+manual intervention and revision conflicts invalidate the continuation.
+Only a matching applied receipt can advance the proposal to
+`run.request_finish`. The verifier checks every requested value and any
+required calculation. Standard write authority and workspace fences remain.
+
 ## Selected-input replay after reviewed apply (2026-11-27)
 
 An exact repeat of the immediately preceding reviewed selected-input baseline
@@ -465,7 +534,7 @@ The current Supervisor includes owner-scoped retained-file discovery/inspection,
 
 Record exact unit conversions and calendar counts derived from stated dates in the calculation. For file inputs, the grouped aggregate scale can combine both and is retained with the query. Use `default_assumption` for authorized estimates of missing data.
 
-OpenAI shared research is explicitly enabled at trusted-local binding admission and lasts at most one hour in process memory. Codex uses a private strict response schema with serialized arguments decoded before canonical validation, plus at most one same-session envelope correction. No recovery coordinator, hosted support, universal local-model success or production qualification is implied.
+Direct OpenAI research requires explicit admission and stays scoped to that run and binding for up to one hour. An Off instruction cancels Gateway search and blocks new search calls. Codex uses a private strict response schema with serialized arguments decoded before canonical validation, plus at most one same-session envelope correction. No recovery coordinator, hosted support, universal local-model success or production qualification is implied.
 
 
 > **Status:** active normative target, partially implemented. This document describes required behavior, not proof of current readiness. For current implementation status use `AI_HARNESS.md`, `PRODUCTION_READINESS.md`, ADR-002 and ADR-006. The corrective contracts in ADR-003, ADR-006 and `VDT_STUDIO_CORRECTIVE_IMPLEMENTATION_PLAN.md` supersede conflicting classifier, skill-routing, one-decision/one-tool and event-origin requirements below. Last contract review: 2026-08-26.
@@ -508,6 +577,15 @@ universal repeated `AgentDecision` loop or the older minimum event shape.
   input retains the explicit per-item or percent unit from its selected quote
   when the unit is absent or provisional. New typed runs record the plan before
   adding factors and use the existing layer and planned-parent checks.
+- Numeric evidence accepts space-grouped thousands. Ordinary, thin, nonbreaking
+  and narrow nonbreaking spaces can separate triads in a quantity. The original
+  quote and offsets stay intact. A fragment of a grouped number cannot support
+  a smaller amount. Tabs and line breaks separate values. This rule only
+  recognizes numeric evidence. The model still selects the metric and source.
+- On each Claude and Codex continuation, the host repeats the required keys
+  `protocolVersion`, `assistantMessage` and `action`. An invalid final message
+  can interrupt reporting after a reviewed revision has been committed. Check
+  the current head before retrying an interrupted run.
 - The compatibility loop presents an empty builder as no draft; draft-only
   tools are withheld and reject premature calls. Seed tools that create their
   own draft retain that ability. The model sees the actual root ID and whether

@@ -1,5 +1,69 @@
 # Architecture
 
+## Staged workspace changes
+
+The Supervisor owns an in-memory reviewer per admitted execution. The runtime
+stores the private draft and a staged or accepted marker with its internal
+checkpoint. The SQLite adapter skips staged project writes. It binds the final
+snapshot to its hash, verifies the saved base and uses one replay identity
+for the reviewed revision. The public workspace receipt is derived from the
+persisted head. The command recovery ticket is distinct from model credentials
+and is scoped to one browser tab and tree. [ADR-018](adr/ADR-018-semantic-review-before-save.md).
+
+## Selected CLI process lifetime
+
+The client coalesces model changes and posts only the admitted binding ID.
+A host-wide standby is shared by the selection and agent routes alongside
+the existing engine registry. The host claims it before awaiting readiness.
+A lease closes through the session environment, including failed opens.
+The Supervisor remains the owner of saved state, recovery and permissions.
+The transport owns the subprocess and the identity of each provider session.
+See [ADR-017](adr/ADR-017-prestarted-cli-sessions.md).
+
+## Editor and Supervisor integration · December 2026
+
+The editor tracks an in-flight start by controller until a run ID exists.
+A view generation fences late POST, GET and SSE results. Layout overlays are
+retained only on the compatible editor base. A local content divergence
+keeps the draft separate from the saved agent result.
+
+BYOK and freshly verified Apple sessions can start without a redundant
+general catalog lookup. For fixed Ollama selections without an explicit
+binding, the editor requests server-side local selection during admission.
+The host checks the verified route first, then exact installed model and
+reasoning settings where ordinary selection is permitted. Adaptive and
+explicit selections retain their original admission rules. During
+a burst of events an already fetched, newer committed running snapshot may
+reach the store while the next fetch is pending. Session, graph, approval and
+revision fences still apply. Identical graph snapshots preserve canvas state.
+
+For eligible saved-tree edits, Ollama and direct OpenAI hold one proposed
+operation in memory per run. A model response can supply one value for an
+exact input ID or an ordered vector for two or three fixed IDs. The host
+checks all targets and values against the current instruction. Admission,
+application and finish have separate receipts. Only a live eligible run can
+resolve the trusted input list for the batch tool. The builder applies one
+combined change set. Interrupted continuations expire.
+
+Event deduplication queries the unique SQLite (run_id, seq) index, including
+out-of-order events. The active snapshot path avoids a duplicate Supervisor
+authority read. Point lookups in the tool registry read the requested tool
+from its name index without materializing the entire catalog.
+
+SQLite persistence reuses a previously verified revision tip for unchanged
+live editor projections. The cache is scoped to the run controller and checks
+the replay fingerprint, authority, proposal state, active head and runtime
+generations. A new effect, lifecycle transition or restored controller follows
+the storage replay protocol. Missing or changed preview bytes are repaired.
+No durable schema or revision CAS contract changes.
+
+Preliminary Context selection checks the declared domain against available
+project context. Without scope, a specific preliminary match needs an exact
+declared KPI pattern. Broad search terms remain available for agent discovery.
+Earlier automatic specialist pins are rechecked against their pinned contents.
+Explicit selections retain their authority. This is the current V1 behavior.
+
+
 ## Feedback-alpha remediation boundaries (2026-11-13)
 
 Structured run recovery adds process-owner evidence to the existing immutable
@@ -196,6 +260,14 @@ or loads the saved graph when no draft was supplied. HTTP responses can display
 earlier messages without changing run-owned receipts, events or sessions.
 See [ADR-015](adr/ADR-015-ai-first-workspace-operations.md#conversation-and-decisions).
 
+SQLite resolves prior-run links by reading only the project, VDT, conversation
+and creation time. Progress checks read the workspace identifiers, status and
+complete internal replay state. When both snapshots are replaced, the writer
+still reads the stored request and verifies the immutable binding. Partial
+updates retain the full read and merge. These [measurements on 100 and 500
+nodes](../eval/quick-edit-scale/README.md) cover the server path without a
+storage migration or changes to the saved run format.
+
 ## Local skill library and selection
 
 The additive V1 repository is owned by `packages/vdt-storage/src/skill-library.ts`
@@ -345,7 +417,7 @@ characters fall back to identity with `contextTruncated`; missing targets fail
 admission. This uses existing request/checkpoint persistence without new storage
 fields, mutation permissions or finish authority.
 
-Empty-chat starters run as a separate `suggest_chat_starters` structured completion using the chat's selected model. The editor waits for native CLI authentication while full-chat session binding resolves independently. It releases Smart KPI skill and execution admission after the starter request settles. Ollama thinking is disabled for this request. Codex uses the lowest advertised effort when available, with short host-authored model instructions and the graph summary supplied separately as data. Claude Haiku 5.5 uses Low effort with a compact system prompt. Other backends use provider-default reasoning. Local model requests allow extra time to cold-load a model. A bounded graph summary carries topology, formula excerpts and availability flags. It excludes source rows and workspace history. The output validator checks length and sentence endings before the editor displays the set. The open VDT owns the result in memory. Closing the empty chat or changing the tree or connection aborts the request and invalidates its result.
+The empty-chat hook derives three local drafts from current graph and selection state. It does not dispatch the compatibility task `suggest_chat_starters` or delay Suggested KPI metadata lookup. Explicit user actions authorize new model generation. The selected node ID travels through the normal chat context.
 
 `chatKpiContextExcludedVdtId` is transient UI state, separate from the inspector's
 `selectedNodeId` and excluded from persistence. The clear button and empty-pane
@@ -474,18 +546,10 @@ catalog/schema/validator and stable backend,
 model, binding and credential identity key reuse; admission IDs, heads, layouts,
 scenario numeric motion, raw prompts and secrets are excluded.
 
-One workspace scheduler owns one in-flight transport/process job and queue 12,
-with hover/selected/new-child/visible priority, deduplication and at most 8 automatic
-provider attempts per semantic generation. Selected plus at most 6 visible old
-nodes or 6 newly added immediate children can prewarm; there is no recursive tree
-build. Visible/new-child jobs have a 350 ms admission grace; hover/selected/explicit
-jobs and cache hits do not wait for it. An opened target is enqueued before
-prewarming after a workspace update. A different eligible hover cache miss may
-abort active visible/new-child work, but its callback retains the lane until
-terminal acknowledgement. Active same-target promotion is sticky; selected,
-hover and explicit jobs are protected. The cancelled target becomes stale,
-without a negative model result, automatic retry or budget refund. Unknown
-cleanup still quarantines the execution before another job may start.
+The workspace scheduler keeps one in-flight job and a bounded queue. The editor
+opts into explicit provider preparation. Passive requests can use metadata,
+Library and cache. Misses remain idle until Prepare, Retry or Refresh. Legacy
+callers can still opt into prewarming. Unknown cleanup quarantines execution.
 Semantic graph hashes are shared/memoized, never recomputed on hover. Frozen
 list/selection and action-time revalidation APIs connect the editor to preparation.
 `smart-kpi-transaction.ts` compiles one immutable candidate and checkpoint, reserves

@@ -2,7 +2,6 @@ import { resolveTrustedStorageWriteMode } from "@/app/api/vdt/storage-write-adap
 import { agentExecutionBindingRegistry, agentRuntime } from "../../runs/runtime";
 import { openAiBindingInputSchema, openAiSessionBindings } from "../../runs/byok-bindings";
 import { modelAgentToolCatalogHash } from "../../runs/model-agent-tool-catalog";
-import { admitSessionWebResearch } from "../../runs/session-research";
 import { z } from "zod";
 import { hasSameLocalOrigin } from "@/lib/local-request-origin";
 
@@ -36,9 +35,8 @@ export async function POST(request: Request) {
   const parsed = openAiBindingInputSchema.extend({enableResearch:z.boolean().optional()}).strict().safeParse(input);
   if (!parsed.success) return Response.json({ ok: false, error: "Supply a model, API key and a token limit of 1–32768. Endpoint or command overrides are not accepted." }, { status: 400, headers });
   try {
-    const {enableResearch,...admission}=parsed.data;
-    const binding = openAiSessionBindings(agentExecutionBindingRegistry).admit(admission, modelAgentToolCatalogHash(agentRuntime.tools));
-    if(enableResearch)admitSessionWebResearch(admission.apiKey,admission.model);
+    const { enableResearch, ...admission } = parsed.data;
+    const binding = openAiSessionBindings(agentExecutionBindingRegistry).admit(admission, modelAgentToolCatalogHash(agentRuntime.tools), enableResearch);
     return Response.json({ ok: true, binding }, { headers });
   } catch {
     return Response.json({ ok: false, error: "API agent admission is unavailable. Wait a minute and retry." }, { status: 429, headers });

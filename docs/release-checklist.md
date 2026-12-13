@@ -1,11 +1,24 @@
 # Release Checklist
 
+## Additional AI-first acceptance
+
+- [ ] Check the two [release reports](release/github-delivery.md) against the same source commit and package bytes.
+- [ ] On each installed build, verify recovery from a lost start response, Stop before review and Undo after save.
+- [ ] Verify no project revision before acceptance, including after cancellation and an unavailable reviewer.
+- [ ] Check the manual update link offline and after an upgrade. Reopen a project and verify the selected model.
+- [ ] Repeat the [construction tasks](../eval/agent-autonomy/GREENFIELD.md), verify units and independently recalculate the exported workbooks.
+
 ## Current GitHub + Mac + Windows feedback release
 
 Use the [active execution ledger](implementation/OPEN_ALPHA_EXECUTION_2026-11-13.md)
 to distinguish source, fixture, artifact and installed acceptance. Source-only
 fixes or a successful Windows primitive probe do not close the broad release.
 
+- [ ] Before enabling warm Claude or Codex in production, qualify native
+  macOS and Windows sign-in, auth rotation, separate threads, cancellation,
+  crash recovery, exit cleanup, idle memory and private session retention.
+  Verify no inference on selection, no duplicate dispatch and one saved
+  revision for an eligible group. Measure click-to-render latency under load.
 - [ ] Freeze one reviewed source commit and verify generated parser/sidecar assets.
 - [ ] Pass source gates and built browser matrix with recorded failures and retries.
 - [ ] Close bounded parser and diagnostic privacy review; accept new-run recovery
@@ -17,6 +30,13 @@ fixes or a successful Windows primitive probe do not close the broad release.
 - [ ] Test clean install/upgrade, persistence, cancellation/recovery, import/export
   and reviewed diagnostic download in the exact installed Mac and Windows bytes.
 - [ ] Qualify each advertised OS/provider/model/reasoning combination live.
+- [ ] Run the [AI-first workspace checks](implementation/AI_FIRST_REMEDIATION_2026-12-13.md)
+  on installed builds. Reopen multi-action saves, stop during admission and during
+  a run, check approval on deletion, and verify search isolation with two
+  distinct test bindings. Record latency to the first saved edit and final text.
+  Time a cold start and a loaded session separately. Check each source and
+  a single new revision after two or three baseline assignments. A declined
+  model proposal must not permit an unrelated node or scenario write.
 - [ ] Assemble [GitHub delivery](release/github-delivery.md) from accepted assets,
   with checksums, support matrix, notices and sanitized public evidence.
 

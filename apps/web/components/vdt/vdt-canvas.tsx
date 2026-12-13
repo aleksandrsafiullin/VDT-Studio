@@ -43,7 +43,7 @@ const edgeTypes: EdgeTypes = {
   vdtEdge: VdtRelationEdge
 };
 
-export function VdtCanvas({ deferSmartKpi = false }: { deferSmartKpi?: boolean }) {
+export function VdtCanvas() {
   const project = useVdtStudioStore((state) => state.project);
   const highlightedNodeIds = useVdtStudioStore((state) => state.highlightedNodeIds);
   const kpiHorizontalGap = useVdtStudioStore((state) => state.ui.kpiHorizontalGap);
@@ -53,7 +53,7 @@ export function VdtCanvas({ deferSmartKpi = false }: { deferSmartKpi?: boolean }
   const autoDistributeLayout = useVdtStudioStore((state) => state.autoDistributeLayout);
   const updateNodePosition = useVdtStudioStore((state) => state.updateNodePosition);
   const selectedNodeId = useVdtStudioStore((state) => state.selectedNodeId);
-  const smart = useSmartKpi(deferSmartKpi);
+  const smart = useSmartKpi();
   const flow = useRef<ReactFlowInstance<Node<VdtNodeCardData, "vdtNode">, Edge<VdtEdgeData>> | undefined>(undefined);
   const [viewportRevision, setViewportRevision] = useState(0);
   const calculation = useMemo(() => calculateGraph(project), [project]);
@@ -146,7 +146,7 @@ export function VdtCanvas({ deferSmartKpi = false }: { deferSmartKpi?: boolean }
   );
 
   const [nodes, setNodes, onNodesChange] = useNodesState(storeNodes);
-  const isDraggingRef = useRef(false);
+  const [isDragging, setDragging] = useState(false);
   const prepareVisible = useCallback(() => {
     const instance = flow.current, element = canvasRef.current;
     if (!instance || !element) return;
@@ -158,13 +158,13 @@ export function VdtCanvas({ deferSmartKpi = false }: { deferSmartKpi?: boolean }
   }, [smart.prewarmVisible, smart.targets]);
 
   const onNodeDragStart = useCallback(() => {
-    isDraggingRef.current = true;
+    setDragging(true);
   }, []);
 
   const onNodeDragStop = useCallback(
     (_event: MouseEvent | TouchEvent, node: Node<VdtNodeCardData>) => {
       updateNodePosition(node.id, node.position);
-      isDraggingRef.current = false;
+      setDragging(false);
       prepareVisible();
     },
     [updateNodePosition, prepareVisible]
@@ -216,7 +216,7 @@ export function VdtCanvas({ deferSmartKpi = false }: { deferSmartKpi?: boolean }
 
   const smartTargetId = smart.active?.targetNodeId;
   useEffect(() => {
-    if (isDraggingRef.current) {
+    if (isDragging) {
       return;
     }
     // Keep other cards' node and data identities when the Smart panel opens
@@ -236,7 +236,7 @@ export function VdtCanvas({ deferSmartKpi = false }: { deferSmartKpi?: boolean }
         };
       });
     });
-  }, [setNodes, smartTargetId, storeNodes]);
+  }, [isDragging, setNodes, smartTargetId, storeNodes]);
 
   useEffect(() => {
     const element = canvasRef.current;

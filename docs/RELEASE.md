@@ -1,5 +1,11 @@
 # Alpha Release
 
+## Matching desktop artifacts
+
+Windows and macOS ship together through GitHub. Use the [release-pair
+verification procedure](release/github-delivery.md) before proposing a release.
+Both native trust checks and installed acceptance are still required.
+
 The local harness integration adds the reviewed `ai_harness_settings` desktop
 command. Desktop foundation verification includes it. Tauri's all-platform
 bundle target uses the valid scalar `"all"`; this configuration change does not

@@ -1,10 +1,6 @@
 import { presentConversation } from "../conversation-context";
 import { agentRuntime, jsonError } from "../runtime";
-import { compactPublicAgentSnapshot } from "../public-snapshot";
-import {
-  compactSupervisorAwareSnapshot,
-  isPersistedSupervisorRun
-} from "../supervisor-runtime";
+import { compactSupervisorAwareSnapshot } from "../supervisor-runtime";
 
 export async function GET(_request: Request, { params }: { params: Promise<{ runId: string }> }) {
   try {
@@ -13,9 +9,9 @@ export async function GET(_request: Request, { params }: { params: Promise<{ run
       return jsonError("Agent run was not found.", 404, "RUN_NOT_FOUND");
     }
     const stored = agentRuntime.store.getSnapshot(runId);
-    const snapshot = await isPersistedSupervisorRun(runId)
-      ? await compactSupervisorAwareSnapshot(stored)
-      : compactPublicAgentSnapshot(stored);
+    // This projection already falls back to the ordinary public snapshot
+    // when the single durable authority read finds no Supervisor binding.
+    const snapshot = await compactSupervisorAwareSnapshot(stored);
     return Response.json({ ok: true, snapshot: presentConversation(snapshot) });
   } catch (error) {
     return jsonError(

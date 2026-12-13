@@ -1,5 +1,51 @@
 # Production Readiness
 
+## AI-first remediation · 13 December 2026
+
+**HOLD** for public release. The [source implementation report](implementation/AI_FIRST_DELIVERY_2026-12-13.md)
+separates local integration checks from installed qualification. Current blockers
+include missing signed packages at a common revision, native Windows x64
+acceptance, provider-specific recovery and latency under pressure. An older
+pair with matching version strings failed commit and trust verification.
+
+Additional live retail and support cases exposed a split thousands group,
+an invalid final CLI envelope after a valid save, and seven unavailable cells
+for a reference heading in Excel. The source now keeps number groups intact,
+repeats the required reply fields and preserves the heading as text. The
+four follow-up workbooks passed independent recalculation. Malformed replies
+can still require recovery. Native Excel and installed clients remain open.
+
+[Remaining work and acceptance criteria](implementation/AI_FIRST_RELEASE_PLAN_2026-12-13.md) · [Earlier results](implementation/AI_FIRST_REMEDIATION_2026-12-13.md).
+
+Before the current scope checks, in an isolated development run with the Apple helper, a request to change
+one baseline input left it at 220 and changed the output formula. That
+change survived cancellation and reopening. Enforce the allowed changes
+before writing across providers and verify recovery before public release.
+The local model on the M3 test host identifies as AFM 3 Core Advanced
+on macOS 27.2.1. The helper rejected ru-RU on this host. Apple cloud
+execution is unimplemented and separate from on-device qualification.
+
+The isolated on-device review failed the small positive/negative control.
+The current instruction rejected both valid multiplication trees. Two
+shorter diagnostic prompts admitted all four incorrect sums. Neither
+variant was adopted. Keep automatic Apple qualification closed.
+
+Bounded finish checks and deterministic tests do not qualify arbitrary prompts,
+latency, user billing or installed desktop builds. Keep the provider matrix and
+existing release gates in force. In particular, an absent start response can
+leave cancellation unconfirmed and model choice can affect correctness.
+
+The load test covers Chrome with one local model and a synthetic saved tree.
+Direct OpenAI timings measure the application server through completion.
+The development CLI retest used one compact inference per eligible edit.
+Both Claude Code and Codex committed the three literal inputs as one
+revision. Claude completed the small sample within five seconds. Codex
+exceeded five seconds on the default connection. These are server timings.
+The standby is experimental and production CLI admission remains closed.
+Small samples and older installed desktop smoke checks leave cold starts,
+memory pressure, larger graphs and native acceptance on the current packages
+open. Keep the installed application gates in force.
+
 ## Apple local AI and voice (2026-11-25)
 
 P0 shipping remains **HOLD**. Preview builds can include the two signed Apple
@@ -1115,7 +1161,7 @@ BYOK keys now use a separate origin-local IndexedDB vault with AES-256-GCM and n
 
 ## Source-aware autonomy work (2026-10-17, experimental)
 
-Shared retained-file tools, deterministic aggregates and guarded query-to-empty-input writes are implemented locally. Bounded working context retains untrusted source/citation evidence; explicitly enabled OpenAI web research is process-memory-only with a one-hour expiry. Codex framing uses a private strict output schema, correct root search flag and one bounded envelope correction. Existing no-progress/failure and verified-finish checks remain active.
+Shared retained-file tools, deterministic aggregates and guarded query-to-empty-input writes are implemented locally. Bounded working context retains untrusted source/citation evidence; explicit Direct OpenAI search is scoped to the bound run for up to one hour. Codex framing uses a private strict output schema, correct root search flag and one bounded envelope correction. Existing no-progress/failure and verified-finish checks remain active.
 
 Model-specific completion and independent source/semantic audits are required before claiming an autonomous scenario passed. Failed/cancelled attempts must remain visible and separate from successful timings. Production build, packaged/native behavior, hosted credential/ownership authorization, parser hardening, refresh, general joins and hard CLI isolation remain unverified or incomplete. Existing production/release NO-GO is unchanged.
 

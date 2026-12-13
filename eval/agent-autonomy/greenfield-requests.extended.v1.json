@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "retail-ru",
+      "persona": "professional",
+      "setup": { "rootKpi": "Выручка от товаров после возвратов", "unit": "USD", "timePeriod": "July 2026", "industry": "Интернет-магазин" },
+      "prompt": "Построй дерево выручки от товаров за июль 2026 после возвратов. Покажи вклад каждого канала и общий итог без налогов. На сайте отгрузили 320 штук по 75 USD за штуку. Из этих отгрузок в июле вернули 18 штук с полным возмещением цены. По отдельному каналу маркетплейса отчёт показывает 14 400 USD выручки за июль уже за вычетом возвратов на 900 USD. Отдельно перевозчик получил от покупателей 560 USD за доставку. Других операций нет."
+    },
+    {
+      "id": "support-en",
+      "persona": "professional",
+      "setup": { "rootKpi": "Average handling time", "unit": "min/contact", "timePeriod": "July 2026", "industry": "Customer support" },
+      "prompt": "Build a driver tree and calculate average handling time in minutes per completed contact across our entire support desk in July 2026. We completed 150 chat contacts at 4 minutes per contact on average and 50 phone contacts at 12 minutes per contact on average. These are separate groups. There were no other contacts. I need to change the volume of either channel later."
+    }
+  ]
+}

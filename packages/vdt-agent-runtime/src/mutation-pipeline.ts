@@ -10,6 +10,8 @@ import {
 import { DERIVED_ROOT_REQUIREMENT, hasDerivedRoot } from "./model-acceptance-contract";
 import { AgentToolError, type AgentToolContext } from "./tool-registry";
 import { summarizeCalculation, summarizeValidation } from "./summaries";
+import { inspectMutationPreview, matchesPresentedChanges, type MutationPreviewCheck, type MutationPreviewRisk } from "./mutation-preview";
+export type { MutationPreviewCheck, MutationPreviewChange, MutationPreviewDecision, MutationPreviewRisk } from "./mutation-preview";
 import type {
   CalculationStateSummary,
   MutationPolicy,
@@ -17,7 +19,8 @@ import type {
   MutationProposalSource,
   ProgressiveBuildState,
   ProgressiveMutationScope,
-  ValidationStateSummary
+  ValidationStateSummary,
+  VdtAgentStartRequest
 } from "./types";
 
 export const defaultAgentMutationPolicy: MutationPolicy = {
@@ -76,25 +79,28 @@ export function proposeAndMaybeApplyMutation(
   const selectedChangeIds = normalizedInput.selectedChangeIds
     ? [...new Set([...normalizedInput.selectedChangeIds, ...collectChangeIds(changeSet).filter(id => !collectChangeIds(rawChangeSet).includes(id))])]
     : collectChangeIds(changeSet);
-  const previewProject = previewChangeSet(baseProject, changeSet, new Set(selectedChangeIds));
-  if (context.requireDerivedRoot && input.source !== "user"
-    && changeSet.updates.some(({ nodeId, patch }) =>
-      nodeId === baseProject.rootNodeId
-      && (patch.formula?.trim() || Number.isFinite(patch.baselineValue) || Number.isFinite(patch.value)))
-    && !hasDerivedRoot(previewProject)) {
-    throw new AgentToolError("ROOT_NOT_DERIVED", DERIVED_ROOT_REQUIREMENT, { nodeId: baseProject.rootNodeId });
-  }
+  validateSelection(selectedChangeIds, collectChangeIds(changeSet));
+  const selection = new Set(selectedChangeIds);
+  const previewProject = previewChangeSet(baseProject, changeSet, selection);
+  const proposalId = `${context.runId}:mutation:${(state.mutationProposals?.length ?? 0) + 1}`;
+  const preview = inspectMutationPreview({
+    phase: "proposal", proposalId, baseRevision, baseProject, previewProject, changeSet, selectedChangeIds
+  }, state.request.input.project, priorKpiIds(state.mutationProposals));
+  checkRoot(context, input.source, preview);
   const validation = summarizeValidation(validateGraph(previewProject, undefined, { purpose: "draft" }));
   const calculation = validation.valid ? summarizeCalculation(calculateGraph(previewProject)) : undefined;
-  const policy = mutationPolicyForRun(context);
+  const policy = mutationPolicyForRun(state.request, preview.risk);
   const boundedScope = progressiveScopeForMutation(baseProject, changeSet, normalizedInput.targetNodeId);
   const boundedScopeError = validateProgressiveMutationScope(baseProject, changeSet, boundedScope);
   const bypassBoundedScope = normalizedInput.allowSkillDefinedDepth === true && boundedScopeError !== undefined;
   const scope = bypassBoundedScope ? undefined : boundedScope;
   const scopeError = rawScopeError ?? (bypassBoundedScope ? undefined : boundedScopeError);
-  const approvalRequired = !scopeError
-    && validation.valid
-    && requiresApproval(policy, changeSet, state.mutationProposals ?? []);
+  const hostDecision = !scopeError && validation.valid ? checkHost(context, preview) : "allow";
+  const approvalRequired = !scopeError && validation.valid && (hostDecision === "review"
+    || requiresApproval(policy, preview.risk, state.mutationProposals ?? []));
+  if (approvalRequired && context.checkMutationPreview) policy.requiresPreviewCheck = true;
+  if (hostDecision === "review") policy.semanticReviewRequired = true;
+  if (!approvalRequired && preview.unconfirmedKpiIds.length) policy.unconfirmedKpiIds = preview.unconfirmedKpiIds;
   const proposal = buildMutationProposal({
     runId: context.runId,
     project: baseProject,
@@ -106,7 +112,7 @@ export function proposeAndMaybeApplyMutation(
     calculation,
     policy,
     scope,
-    proposalNumber: (state.mutationProposals?.length ?? 0) + 1
+    proposalId
   });
 
   context.emit({
@@ -175,8 +181,45 @@ export function proposeAndMaybeApplyMutation(
     };
   }
 
-  const applied = applyProposalToBuilder(context, proposal, selectedChangeIds);
-  return applied;
+  return applyProposalToBuilder(context, proposal, selectedChangeIds);
+}
+
+function validateSelection(selected: string[], allowed: string[]): void {
+  const ids = new Set(allowed);
+  if (!selected.length || selected.some(id => !ids.has(id)) || new Set(selected).size !== selected.length) {
+    throw new AgentToolError("MUTATION_SCOPE_VIOLATION", "Select only changes included in the current preview.");
+  }
+}
+
+function priorKpiIds(proposals: MutationProposal[] = []): string[] {
+  // A rejection or failed attempt does not clear earlier automatic changes.
+  for (let i = proposals.length - 1; i >= 0; i--) {
+    const previous = proposals[i]!;
+    if (previous.status === "applied") return previous.policy.unconfirmedKpiIds ?? [];
+  }
+  return [];
+}
+
+function checkRoot(context: AgentToolContext, source: MutationProposalSource | undefined, preview: MutationPreviewCheck) {
+  const { baseProject, previewProject, changeSet, selectedChangeIds } = preview;
+  if (context.requireDerivedRoot && source !== "user"
+    && changeSet.updates.some(({ id, nodeId, patch }) =>
+      selectedChangeIds.includes(id) && nodeId === baseProject.rootNodeId
+      && (patch.formula?.trim() || Number.isFinite(patch.baselineValue) || Number.isFinite(patch.value)))
+    && !hasDerivedRoot(previewProject)) {
+    throw new AgentToolError("ROOT_NOT_DERIVED", DERIVED_ROOT_REQUIREMENT, { nodeId: baseProject.rootNodeId });
+  }
+}
+
+function checkHost(context: AgentToolContext, preview: MutationPreviewCheck, required = false): "allow" | "review" {
+  const decision = context.checkMutationPreview ? context.checkMutationPreview(preview) : required ? "review" : "allow";
+  if (decision === "review" && preview.phase === "apply") {
+    throw new AgentToolError("MUTATION_REVIEW_REQUIRED", "Review the exact selected changes before applying them.");
+  }
+  if (decision !== "allow" && decision !== "review") {
+    throw new AgentToolError("MUTATION_SCOPE_VIOLATION", "The proposed changes exceed the authorized scope.");
+  }
+  return decision;
 }
 
 function validateSingleLayerRunScope(
@@ -218,13 +261,45 @@ export function applyPendingMutationProposal(
   const state = context.store.getState(context.runId);
   const proposal = state.pendingMutationProposal;
   if (!proposal) throw new AgentToolError("NO_PENDING_MUTATION", "No pending mutation proposal is waiting for approval.");
-  const selection = selectedChangeIds && selectedChangeIds.length > 0 ? selectedChangeIds : proposal.selectedChangeIds;
-  const approved = updateProposal(proposal, {
-    status: "approved",
-    selectedChangeIds: selection
-  });
-  storeProposal(context, approved, { pending: true });
-  return applyProposalToBuilder(context, approved, selection);
+  return applyProposalToBuilder(context, proposal, selectedChangeIds ?? proposal.selectedChangeIds, true);
+}
+
+/** Build the candidate for a bounded host review without changing run or builder state.
+ * The result confers no write authority. Apply rebuilds and checks it synchronously. */
+export function previewPendingMutation(context: AgentToolContext, selectedChangeIds?: string[]): MutationPreviewCheck {
+  const proposal = context.store.getState(context.runId).pendingMutationProposal;
+  if (!proposal) throw new AgentToolError("NO_PENDING_MUTATION", "No pending mutation proposal is waiting for approval.");
+  return prepareApplyPreview(context, proposal, selectedChangeIds ?? proposal.selectedChangeIds);
+}
+
+function prepareApplyPreview(context: AgentToolContext, proposal: MutationProposal, selectedChangeIds: string[]): MutationPreviewCheck {
+  const { builder } = context;
+  if (!builder) throw new AgentToolError("NO_DRAFT_PROJECT", "VDT builder session is not available for this run.");
+  if (builder.getRevision() !== proposal.baseRevision) {
+    throw new AgentToolError("STALE_REVISION", "The proposal is stale. Review the current project first.");
+  }
+  validateSelection(selectedChangeIds, proposal.selectedChangeIds);
+  const state = context.store.getState(context.runId);
+  const baseProject = builder.getProject();
+  const previewProject = previewChangeSet(baseProject, proposal.changeSet, new Set(selectedChangeIds));
+  const preview = inspectMutationPreview({
+    phase: "apply", proposalId: proposal.id, baseRevision: proposal.baseRevision, baseProject, previewProject,
+    changeSet: proposal.changeSet, selectedChangeIds,
+    ...(proposal.policy.semanticReviewRequired ? { semanticReviewRequired: true } : {})
+  }, state.request.input.project, priorKpiIds(state.mutationProposals));
+  checkRoot(context, proposal.source, preview);
+  if (state.pendingMutationProposal?.id === proposal.id && !matchesPresentedChanges(preview, proposal.previewProject)) {
+    throw new AgentToolError("MUTATION_SCOPE_VIOLATION", "Selecting these changes exposes a different result. Request a fresh preview.");
+  }
+  const validation = validateGraph(previewProject, undefined, { purpose: "draft" });
+  if (!validation.valid) {
+    throw new AgentToolError("MUTATION_VALIDATION_FAILED", validation.errors.map(error => error.message).join("; "));
+  }
+  if (state.request.mode === "deepen_node" && previewProject.graph.nodes.find(node => node.id === previewProject.rootNodeId)?.decompositionPlan) {
+    const hierarchy = inspectDecompositionHierarchy(previewProject, "incremental_user_apply");
+    if (!hierarchy.valid) throw new AgentToolError("MUTATION_VALIDATION_FAILED", hierarchy.errors[0] ?? "Keep the incoming layer and its plan in one selection.");
+  }
+  return preview;
 }
 
 export function rejectPendingMutationProposal(context: AgentToolContext, reason: string): MutationProposal {
@@ -278,7 +353,8 @@ export function proposalSummary(
 function applyProposalToBuilder(
   context: AgentToolContext,
   proposal: MutationProposal,
-  selectedChangeIds: string[]
+  selectedChangeIds: string[],
+  approved = false
 ): MutationPipelineResult {
   const builder = context.builder;
   if (!builder) throw new AgentToolError("NO_DRAFT_PROJECT", "VDT builder session is not available for this run.");
@@ -313,15 +389,15 @@ function applyProposalToBuilder(
       currentRevision: beforeRevision
     });
   }
-  const selected = new Set(selectedChangeIds);
-  if (context.store.getState(context.runId).request.mode === "deepen_node") {
-    const candidate = previewChangeSet(builder.getProject(), proposal.changeSet, selected);
-    if (candidate.graph.nodes.find(node => node.id === candidate.rootNodeId)?.decompositionPlan) {
-      const hierarchy = inspectDecompositionHierarchy(candidate, "incremental_user_apply");
-      if (!hierarchy.valid) throw new AgentToolError("MUTATION_VALIDATION_FAILED", hierarchy.errors[0] ?? "Keep the incoming layer and its plan in one selection.");
-    }
+  const preview = prepareApplyPreview(context, proposal, selectedChangeIds);
+  if (!approved && preview.risk.requiresApproval) {
+    throw new AgentToolError("MUTATION_REVIEW_REQUIRED", "The current changes require approval.");
   }
-  const result = builder.applyChangeSet(proposal.changeSet, selected);
+  checkHost(context, preview, proposal.policy.requiresPreviewCheck);
+  if (context.signal.aborted || builder.getRevision() !== beforeRevision) {
+    throw new AgentToolError("STALE_REVISION", "The run stopped or changed before the selected changes could be applied.");
+  }
+  const result = builder.applyChangeSet(proposal.changeSet, new Set(selectedChangeIds));
   const afterRevision = builder.getRevision();
 
   if (afterRevision === beforeRevision) {
@@ -424,10 +500,10 @@ function buildMutationProposal(input: {
   calculation?: CalculationStateSummary | undefined;
   policy: MutationPolicy;
   scope?: ProgressiveMutationScope | undefined;
-  proposalNumber: number;
+  proposalId: string;
 }): MutationProposal {
   const proposal: MutationProposal = {
-    id: `${input.runId}:mutation:${input.proposalNumber}`,
+    id: input.proposalId,
     runId: input.runId,
     projectId: input.project.id,
     vdtId: input.project.rootNodeId || input.project.id,
@@ -473,15 +549,17 @@ function storeProposal(
   });
 }
 
-function mutationPolicyForRun(context: AgentToolContext): MutationPolicy {
-  const options = context.store.getState(context.runId).request.options;
+function mutationPolicyForRun(
+  { options }: VdtAgentStartRequest,
+  risk: MutationPreviewRisk
+): MutationPolicy {
   if (options?.autoApplyPatches === true) {
     return {
       autoApply: true,
       askBeforeFirstPatch: options.askBeforeFirstPatch ?? false,
-      requireApprovalForGraphStructure: false,
-      requireApprovalForFormulaChanges: false,
-      requireApprovalForDelete: false
+      requireApprovalForGraphStructure: risk.existingStructure,
+      requireApprovalForFormulaChanges: risk.existingFormula,
+      requireApprovalForDelete: risk.destructive
     };
   }
   return {
@@ -492,19 +570,11 @@ function mutationPolicyForRun(context: AgentToolContext): MutationPolicy {
 
 function requiresApproval(
   policy: MutationPolicy,
-  changeSet: VdtChangeSet,
+  risk: MutationPreviewRisk,
   existing: MutationProposal[]
 ): boolean {
-  if (changeSet.workspaceChange?.command.kind === "restore" || changeSet.workspaceChange?.command.kind === "delete") return true;
-  if (!policy.autoApply) return true;
-  if (policy.askBeforeFirstPatch && existing.every((proposal) => proposal.status !== "applied")) return true;
-  if (policy.requireApprovalForDelete && changeSet.deletions.length > 0) return true;
-  if (policy.requireApprovalForFormulaChanges && changeSet.updates.some(({ patch }) =>
-    patch.formula !== undefined || patch.goalSeek !== undefined || patch.clearGoalSeek)) return true;
-  if (policy.requireApprovalForGraphStructure) {
-    return changeSet.additions.length > 0 || changeSet.deletions.length > 0 || changeSet.edgeChanges.length > 0;
-  }
-  return false;
+  return risk.requiresApproval || !policy.autoApply
+    || (policy.askBeforeFirstPatch && existing.every((proposal) => proposal.status !== "applied"));
 }
 
 function progressiveScopeForMutation(
@@ -612,6 +682,9 @@ function collectChangeIds(changeSet: VdtChangeSet): string[] {
     ...changeSet.updates.map((entry) => entry.id),
     ...changeSet.deletions.map((entry) => entry.id),
     ...changeSet.edgeChanges.map((entry) => entry.id),
+    ...(changeSet.dataSourceChanges ?? []).map(entry => entry.id),
+    ...(changeSet.dataMappingChanges ?? []).map(entry => entry.id),
+    ...(changeSet.taxonomyChanges ?? []).map(entry => entry.id),
     ...(changeSet.workspaceChange ? [changeSet.workspaceChange.id] : [])
   ];
 }

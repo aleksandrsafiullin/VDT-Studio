@@ -17,6 +17,9 @@ describe("Versions comparison", () => {
     expect(html).toContain("60 hours/month");
     expect(html).not.toContain("unplanned_downtime");
     expect(html).not.toContain("Bottleneck");
+    const command = renderToStaticMarkup(<VdtComparisonPanel scope="command" before={before} current={current} />);
+    expect(command).toContain("Later edits are excluded.");
+    expect(command).not.toContain("current tree");
   });
 
   it("shows a clear unchanged state and separately reports scenario edits", () => {

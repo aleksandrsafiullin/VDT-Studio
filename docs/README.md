@@ -22,6 +22,10 @@ The previously referenced `Technical Specification for Codex.docx` is not presen
 
 ## Current Operational Documentation
 
+[AI-first implementation and remaining gates](implementation/AI_FIRST_DELIVERY_2026-12-13.md) records the current behavior for the staged rollout.
+
+[AI-first beta plan, 13 December 2026](implementation/AI_FIRST_RELEASE_PLAN_2026-12-13.md) prioritizes the remaining work, including safe writes, first launch, Apple model choices and installed acceptance. [Earlier remediation and evidence](implementation/AI_FIRST_REMEDIATION_2026-12-13.md) distinguishes the browser load test, grouped input edits, live provider runs and older installed builds.
+
 | Document | Purpose |
 |---|---|
 | [`README.md`](../README.md) | Product overview, setup, capability boundary and entry links |
@@ -108,6 +112,8 @@ Implementation gaps are recorded in `PRODUCTION_READINESS.md`, `ROADMAP.md`, the
 | [`ADR-014`](adr/ADR-014-tree-to-skill-review-and-updates.md) | Dedicated tree-to-skill draft review and selective versioned updates; implementation/review status and evidence are tracked in the execution plan |
 | [`ADR-015`](adr/ADR-015-ai-first-workspace-operations.md) | AI-first project operations, goal-specific validation and conversation continuity contract |
 | [`ADR-016`](adr/ADR-016-host-execution-admission.md) | Host execution identity, task admission and compatibility boundaries |
+| [`ADR-017`](adr/ADR-017-prestarted-cli-sessions.md) | Experimental CLI prestart, process reuse, isolation and recovery |
+| [`ADR-018`](adr/ADR-018-semantic-review-before-save.md) | Accepted design for separate, read-only review of complex edits before saving. Partial implementation and live development checks |
 
 Smart suggestions follow the [plan](implementation/SMART_KPI_SUGGESTIONS_PLAN.md),
 [response-contract repair](implementation/AI_RESPONSE_CONTRACT_2026-11-11.md),

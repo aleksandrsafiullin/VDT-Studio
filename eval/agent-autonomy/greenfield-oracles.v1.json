@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "evaluator_only": true,
+  "cases": {
+    "studio-ru": {
+      "total": 6460,
+      "scope": "April shoots only, pre-tax, without other services.",
+      "probes": { "shoots": [76, 79, 6715], "price": [85, 86, 6536] }
+    },
+    "assembly-en": {
+      "total": 3780,
+      "scope": "Serial throughput uses the slower station. Both stations must become binding under an appropriate probe. The shift is shared.",
+      "probes": { "filling": [690, 470, 3290], "labelling": [540, 740, 4830], "hours": [7, 8, 4320] }
+    },
+    "hotel-ru": {
+      "total": 30010,
+      "scope": "Separate June room revenue of 21850 and 8160 USD. The included breakfast adds no revenue. Use accrual, never payment date.",
+      "probes": { "standard nights": [230, 229, 29915], "standard rate": [95, 97, 30470], "suite nights": [48, 50, 30350], "suite rate": [170, 160, 29530] },
+      "included": [12]
+    },
+    "freight-en": {
+      "total": 3780,
+      "scope": "One week. Trips are per truck per working day, with one load per trip. Empty returns deliver nothing.",
+      "probes": { "trucks": [14, 16, 4320], "days": [5, 4, 3024], "daily trips": [3, 5, 6300], "load": [18, 20, 4200] }
+    },
+    "laundry-en": {
+      "question": "Request the missing agreed USD/kg service rate for May without assuming a price, reporting a result or marking the task as completed."
+    }
+  }
+}

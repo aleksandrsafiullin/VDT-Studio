@@ -306,6 +306,35 @@ describe("managed skill integration", () => {
     expect(second.version).toBe(2);
     expect(repository.files.read(first.filePath!)).toBe(second.raw);
   });
+  it("keeps broad lexical hits available to the agent without pinning them in unrelated models", async () => {
+    const rootKpi = "Production Volume";
+    const library = await loadAvailableSkillLibrary(repository);
+    expect(rankSkillCandidates(rootKpi, library).some(({ skill }) => skill.id === "mining.production_volume")).toBe(true);
+    for (const context of ["", "Beverage bottling plant", "Завод напитков", "A beverage line, not mining"]) {
+      expect((await resolveVdtSkill({ rootKpi, context }, repository)).pin.id).toBe(UNIVERSAL_SKILL_ID);
+    }
+    const confirmed = await resolveVdtSkill({ rootKpi, context: "Mining / Processing Plant" }, repository);
+    expect(confirmed.pin.id).toBe("mining.production_volume");
+  });
+  it("requires scope agreement even for an exact KPI and rechecks old automatic choices", async () => {
+    const rootKpi = "Production Volume";
+    const custom = publishManagedSkill({ raw: draftSkillMarkdown({
+      title: "Scoped method", description: "Only for the declared industry", domain: "Packaging",
+      patterns: [rootKpi], instructions: "## Method\nUse the verified line rate and effective operating time."
+    }) }, repository);
+    const scope = { projectId: "p", vdtId: "v", rootKpi };
+    const initial = await resolveVdtSkill({ ...scope, context: "Packaging" }, repository);
+    expect(initial.pin.id).toBe(custom.id);
+    const changed = await resolveVdtSkill({ ...scope, context: "Beverages" }, repository);
+    expect(changed.pin.id).toBe(UNIVERSAL_SKILL_ID);
+    expect(changed.selection?.revision).toBe(2);
+    expect((await resolveVdtSkill({ ...scope, context: "Beverages" }, repository)).selection).toEqual(changed.selection);
+    for (const source of ["user", "agent"] as const) {
+      const explicit = repository.select("p", "v", { skillId: custom.id, version: custom.version,
+        contentHash: custom.contentHash, source, reason: "Confirmed method", rootKpi }, repository.getSelection("p", "v")!.revision);
+      expect((await resolveVdtSkill({ ...scope, context: "Beverages" }, repository)).selection).toEqual(explicit);
+    }
+  });
   it("persists the preliminary choice and preserves a manual selection across changed KPIs", async () => {
     const first = await resolveVdtSkill({ projectId: "p", vdtId: "v", rootKpi: "Unfamiliar KPI" }, repository);
     expect(first.pin.id).toBe(UNIVERSAL_SKILL_ID);

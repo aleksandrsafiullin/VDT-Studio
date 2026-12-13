@@ -5,17 +5,23 @@ import Foundation
 import FoundationModels
 #endif
 
-private let version = 1
+private let version = 2
 private let profile = "vdt-native-guided-v1"
 private let modelName = "SystemLanguageModel.default"
 private let maximumFrameBytes = 64 * 1024
 private let maximumReplyBytes = 32 * 1024
+
+private struct Variant: Codable, Equatable {
+    let id: String
+    let displayName: String
+}
 
 private struct Identity: Codable, Equatable {
     var model: String
     var osBuild: String
     var profile: String
     var modelRevision: String?
+    var variant: Variant?
 }
 
 private final class Shape: Decodable {
@@ -40,6 +46,7 @@ private struct Request: Decodable {
     var op: String
     var locale: String
     var expectedIdentity: Identity?
+    var expectedContextSize: Int?
     var prompt: String?
     var schema: Shape?
     var maxOutputTokens: Int?
@@ -52,6 +59,8 @@ private enum HelperError: String, Error {
     case disabled = "apple_intelligence_disabled"
     case notReady = "model_not_ready"
     case locale = "unsupported_locale"
+    case variant = "unsupported_variant"
+    case unsupportedContext = "unsupported_context"
     case stale = "stale_identity"
     case tokenAPI = "token_api_unavailable"
     case context = "context_exceeded"
@@ -86,7 +95,7 @@ private func readRequest() throws -> (String, Request) {
     }
     let common = Set(["version", "id", "op", "locale"])
     let keys = Set(packet.keys)
-    let generationKeys = common.union(["expectedIdentity", "prompt", "schema", "maxOutputTokens"])
+    let generationKeys = common.union(["expectedIdentity", "expectedContextSize", "prompt", "schema", "maxOutputTokens"])
     guard (request.op == "capabilities" && keys == common)
         || (request.op == "generate" && keys == generationKeys) else {
         throw HelperError.request
@@ -139,12 +148,28 @@ private func execute(_ request: Request) async throws -> [String: Any] {
     guard model.supportsLocale(Locale(identifier: request.locale)) else {
         throw HelperError.locale
     }
-    // Apple exposes the default public variant and OS build, with no model digest.
+    // The public variant is observable on macOS 27. It is not a model digest.
+    var variant: Variant?
+    #if VDT_AFM_SDK_27
+    if #available(macOS 27.0, *) {
+        let current = model.variant
+        let id: String
+        switch current {
+        case .core3: id = "core3"
+        case .coreAdvanced3: id = "coreAdvanced3"
+        default: throw HelperError.variant
+        }
+        variant = Variant(id: id, displayName: current.displayName)
+    }
+    #endif
     let identity = Identity(model: modelName, osBuild: ProcessInfo.processInfo.operatingSystemVersionString,
-                            profile: profile, modelRevision: nil)
-    let wireIdentity: [String: Any] = [
+                            profile: profile, modelRevision: nil, variant: variant)
+    var wireIdentity: [String: Any] = [
         "model": identity.model, "osBuild": identity.osBuild, "profile": identity.profile, "modelRevision": NSNull()
     ]
+    if let variant {
+        wireIdentity["variant"] = ["id": variant.id, "displayName": variant.displayName]
+    }
     var contextSize = 4_096
     var canCount = false
     #if VDT_AFM_SDK_26_4
@@ -156,7 +181,8 @@ private func execute(_ request: Request) async throws -> [String: Any] {
     if request.op == "capabilities" {
         return ["identity": wireIdentity, "locale": request.locale, "contextSize": contextSize, "tokenBudgetVerified": canCount]
     }
-    guard request.expectedIdentity == identity else { throw HelperError.stale }
+    guard request.expectedIdentity == identity, request.expectedContextSize == contextSize else { throw HelperError.stale }
+    guard contextSize == 4_096 || contextSize == 8_192 else { throw HelperError.unsupportedContext }
     guard let promptText = request.prompt, !promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
           promptText.utf8.count <= 48 * 1024, let shape = request.schema, shape.kind == "object",
           let maxOutput = request.maxOutputTokens, (1...2_048).contains(maxOutput) else {
@@ -164,6 +190,7 @@ private func execute(_ request: Request) async throws -> [String: Any] {
     }
     #if VDT_AFM_SDK_26_4
     if #available(macOS 26.4, *) {
+        guard maxOutput <= contextSize / 4 else { throw HelperError.context }
         do {
             var count = 0
             let root = try generationShape(shape, name: "VDTRoot", depth: 0, count: &count)
@@ -173,8 +200,10 @@ private func execute(_ request: Request) async throws -> [String: Any] {
             // Count each component and reserve extra tokens for system/framing
             // overhead plus the full requested output before starting generation.
             let framingReserve = 128
+            let schemaTokens = try await model.tokenCount(for: schema)
+            guard schemaTokens <= contextSize / 2 else { throw HelperError.context }
             let inputTokens = try await model.tokenCount(for: prompt) + model.tokenCount(for: instructions)
-                + model.tokenCount(for: schema) + framingReserve
+                + schemaTokens + framingReserve
             guard inputTokens + maxOutput <= contextSize else { throw HelperError.context }
             let session = LanguageModelSession(model: model, tools: [], instructions: instructions)
             let response = try await session.respond(to: prompt, schema: schema,
@@ -184,7 +213,7 @@ private func execute(_ request: Request) async throws -> [String: Any] {
                   let proposal = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 throw HelperError.output
             }
-            return ["identity": wireIdentity, "contextSize": contextSize,
+            return ["identity": wireIdentity, "locale": request.locale, "contextSize": contextSize,
                     "inputTokens": inputTokens, "proposal": proposal]
         } catch {
             throw classify(error)

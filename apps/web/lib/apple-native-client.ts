@@ -1,6 +1,30 @@
 import { z } from "zod";
 import type { PublicAgentExecutionBindingSummary } from "./agent-client";
-import { readAppleLaunchBinding, type AppleLaunchAvailability } from "./apple-first-launch";
+import { appleContextSizeSchema, appleVariantSchema, readAppleLaunchBinding, type AppleLaunchAvailability } from "./apple-first-launch";
+
+function appleRecovery(code: string | undefined, locale: string): string | undefined {
+  switch (code) {
+    case "unsupported_locale":
+      return `The Apple model does not support ${locale}. Choose another model or use a supported system language.`;
+    case "apple_intelligence_disabled":
+      return "Turn on Apple Intelligence in System Settings, then check availability again or choose another model.";
+    case "model_not_ready":
+      return "Apple Intelligence is still preparing the model. Try again later or choose another model.";
+    case "unsupported_variant":
+    case "unsupported_context":
+    case "token_api_unavailable":
+      return "This version of VDT Studio cannot verify the Apple model or its context window. Update the app or choose another model.";
+    case "stale_identity":
+      return "The Apple model identity changed. Check availability again before retrying.";
+    case "unsupported_os":
+    case "unsupported_sdk":
+    case "device_not_eligible":
+    case "helper_identity":
+    case "helper_protocol":
+    case "helper_exit":
+      return "Apple inference is unavailable in this app or on this Mac. Check the installed preview build or choose another model.";
+  }
+}
 
 export async function readAppleLaunchAvailability(signal?: AbortSignal): Promise<AppleLaunchAvailability> {
   const response = await fetch("/api/agent/bindings/apple", {
@@ -19,10 +43,10 @@ export async function prepareAppleNativeAgentBinding(locale: string, signal?: Ab
     body: JSON.stringify({ locale }),
     ...(signal ? { signal } : {})
   });
-  const result = await response.json() as { ok?: boolean; binding?: PublicAgentExecutionBindingSummary; error?: string };
+  const result = await response.json() as { ok?: boolean; binding?: PublicAgentExecutionBindingSummary; code?: string; error?: string };
   const binding = result.binding;
   if (!response.ok || !result.ok || !binding) {
-    throw new Error(result.error ?? "Apple on-device model preview could not be verified.");
+    throw new Error(appleRecovery(result.code, locale) ?? result.error ?? "Apple on-device model preview could not be verified.");
   }
   return readAppleLaunchBinding(binding, locale);
 }
@@ -34,16 +58,17 @@ const appleDiagnosticReceiptSchema = z.object({
   locale: z.string(),
   identity: z.object({
     model: z.literal("SystemLanguageModel.default"),
+    variant: appleVariantSchema.optional(),
     osBuild: z.string().min(1),
     profile: z.literal("vdt-native-guided-v1"),
     modelRevision: z.null()
   }).strict(),
   result: z.object({ value: z.literal(2_000), unit: z.literal("USD") }).strict(),
   context: z.object({
-    inputTokens: z.number().int().positive().max(8_064),
-    contextSize: z.literal(8_192),
+    inputTokens: z.number().int().positive(),
+    contextSize: appleContextSizeSchema,
     reservedOutputTokens: z.literal(128)
-  }).strict()
+  }).strict().refine(context => context.inputTokens + context.reservedOutputTokens <= context.contextSize)
 }).strict();
 
 export type AppleDiagnosticReceipt = z.infer<typeof appleDiagnosticReceiptSchema>;
@@ -68,19 +93,9 @@ export async function runAppleInferenceDiagnostic(
   const result: unknown = await response.json();
   if (!response.ok) {
     const failure = z.object({ ok: z.literal(false), code: z.string() }).safeParse(result);
+    const recovery = appleRecovery(failure.data?.code, locale);
+    if (recovery) throw new Error(recovery);
     switch (failure.data?.code) {
-      case "unsupported_locale":
-        throw new Error("The Apple model does not support this language. Use a supported system language or choose another model.");
-      case "apple_intelligence_disabled":
-      case "model_not_ready":
-        throw new Error("Check Apple Intelligence in System Settings and wait for the model to be ready, then retry.");
-      case "stale_identity":
-        throw new Error("The Apple model identity changed. Reopen VDT Studio to check availability again.");
-      case "unsupported_os":
-      case "unsupported_sdk":
-      case "device_not_eligible":
-      case "helper_identity":
-        throw new Error("Apple inference is unavailable in this app or on this Mac. Check the installed preview build or choose another model.");
       case "timeout":
         throw new Error("The Apple inference test timed out. Try again.");
       case "busy":
@@ -97,6 +112,9 @@ export async function runAppleInferenceDiagnostic(
   const receipt = appleDiagnosticReceiptSchema.safeParse(result);
   if (!receipt.success || receipt.data.bindingId !== binding.bindingId || receipt.data.locale !== locale
     || receipt.data.identity.model !== binding.modelId || receipt.data.identity.osBuild !== binding.appleIdentity?.osBuild
+    || receipt.data.identity.variant?.id !== binding.appleIdentity?.variant?.id
+    || receipt.data.identity.variant?.displayName !== binding.appleIdentity?.variant?.displayName
+    || receipt.data.context.contextSize !== binding.appleIdentity?.contextSize
     || receipt.data.identity.modelRevision !== binding.admission?.modelRevision) {
     throw new Error("The desktop could not verify the Apple inference result. Reopen VDT Studio and retry.");
   }

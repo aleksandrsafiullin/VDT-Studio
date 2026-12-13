@@ -1,8 +1,10 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
-import { AgentRunStore, agentStartRequestSchema, createDefaultToolRegistry, type VdtAgentStartRequest } from "@vdt-studio/vdt-agent-runtime";
+import { AgentRunStore, agentStartRequestSchema, applyPendingMutationProposal, createDefaultToolRegistry, type VdtAgentStartRequest } from "@vdt-studio/vdt-agent-runtime";
 import { VdtBuilderSession } from "@vdt-studio/vdt-core";
 import { openVdtDatabase } from "@vdt-studio/storage";
 import { createSqliteAgentRunPersistence } from "@/app/api/agent/runs/persistence";
@@ -11,14 +13,22 @@ import { GET as load } from "@/app/api/vdt/vdts/[vdtId]/route";
 import { GET as revisions, POST as commit } from "@/app/api/vdt/vdts/[vdtId]/revisions/route";
 import { smartKpiBlockedReason } from "@/lib/smart-kpi-transaction";
 import { revisionCasFromHead, runtimeCasFromState, saveStoredVdtRevision } from "@/lib/vdt-storage-client";
+import { GenerateActivityPanel } from "./generate-activity-panel";
 import { navigateAfterWorkspaceSave } from "./workspace-navigation";
-import { useVdtStudioStore as store } from "./vdt-store";
+import { canUndoAgentCommand, useVdtStudioStore as store } from "./vdt-store";
 
+const undoCases = ["group", "stale", "in-flight", "retry", "other-tree"] as const;
 it.each([
-  { terminal: "succeeded", editedDuringRun: false },
-  { terminal: "cancelled", editedDuringRun: false },
-  { terminal: "cancelled", editedDuringRun: true }
-] as const)("keeps the editor revision safe after a $terminal run (local edit during run: $editedDuringRun)", async ({ terminal, editedDuringRun }) => {
+  ...undoCases.map(undo => ({ terminal: "succeeded" as const, editedDuringRun: false, drag: false, quota: false, undo })),
+  { terminal: "succeeded", editedDuringRun: false, drag: false, quota: false },
+  { terminal: "succeeded", editedDuringRun: false, drag: true, quota: false },
+  { terminal: "succeeded", editedDuringRun: true, drag: true, quota: false },
+  { terminal: "cancelled", editedDuringRun: false, drag: false, quota: false },
+  { terminal: "cancelled", editedDuringRun: true, drag: false, quota: false },
+  { terminal: "cancelled", editedDuringRun: false, drag: false, quota: true }
+] as const)("keeps the editor revision safe after a $terminal run (local edit: $editedDuringRun, drag: $drag, quota: $quota, Undo: $undo)", async options => {
+  const { terminal, editedDuringRun, drag, quota } = options;
+  const undo = "undo" in options ? options.undo : undefined;
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "vdt-agent-revision-"));
   vi.stubEnv("VDT_DATA_DIR", dataDir);
   vi.stubEnv("VDT_APP_MODE", "development_web");
@@ -58,16 +68,21 @@ it.each([
     const params = { params: Promise.resolve({ vdtId }) };
     let lastRunId = "";
     let startRequest: VdtAgentStartRequest | undefined;
-    vi.stubGlobal("EventSource", class {
-      addEventListener(type: string, listener: () => void) {
-        if (type === "open") listener();
-      }
-      close() {}
-    });
+    const source = Object.assign(new EventTarget(), { close: vi.fn() });
+    vi.stubGlobal("EventSource", function TestEventSource() { return source; });
+    const pendingReads: Promise<Response>[] = [];
+    const undoWrites: string[] = [];
     vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
       const request = new Request(`http://localhost:3000${url}`, init);
       if (url === `/api/vdt/vdts/${vdtId}`) return load(request, params);
       if (url === `/api/vdt/vdts/${vdtId}/revisions`) {
+        if (init?.method === "POST" && String(init.body).includes("agent-undo:")) {
+          undoWrites.push(String(init.body));
+          const saved = await commit(request, params);
+          if (undo === "retry" && undoWrites.length === 1) throw new Error("Response lost");
+          if (undo === "in-flight") store.getState().updateNodeBaselineValue("manual_driver", 42);
+          return saved;
+        }
         return init?.method === "POST" ? commit(request, params) : revisions(request, params);
       }
       if (url === "/api/agent/runs" && init?.method === "POST") {
@@ -93,6 +108,7 @@ it.each([
         runs.updateRun(lastRunId, { status: "cancelled", phase: "reporting" });
         return Response.json({ ok: true, terminalCleanupConfirmed: true });
       }
+      if (url === `/api/agent/runs/${lastRunId}` && pendingReads.length) return pendingReads.shift()!;
       if (url === `/api/agent/runs/${lastRunId}` || url === `/api/agent/runs/${lastRunId}/messages`) {
         return Response.json({ ok: true, snapshot: runs.getSnapshot(lastRunId) });
       }
@@ -108,8 +124,20 @@ it.each([
     expect(await store.getState().selectWorkspaceVdt(vdtId)).toBe(true);
     const stale = store.getState();
     const staleBase = stale.workspace.draftRevisionBase!;
+    const marks = () => performance.getEntriesByType("mark").filter(entry => entry.name.startsWith("vdt.agent.")).map(entry => entry.name);
+    const startMarks = ["vdt.agent.submit", "vdt.agent.catalog-request", "vdt.agent.catalog-response",
+      "vdt.agent.start-post", "vdt.agent.start-response"];
+    performance.mark("vdt.agent.first-saved-update"); // Simulate a previous successful run.
     expect(await store.getState().startAgentRun("Add a driver", { executionBindingId: bindingId })).toBe(true);
+    source.dispatchEvent(new Event("open"));
+    expect(marks()).toEqual(startMarks);
     expect(startRequest?.workspace?.expectedRevision?.expectedActiveRevisionId).toBe(staleBase.expectedHead.activeRevisionId);
+    const position = { x: 773, y: 414 };
+    if (drag) {
+      store.getState().updateNodePosition("manual_driver", position);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(store.getState().agentError).toBeUndefined();
+    }
     const agentBuilder = new VdtBuilderSession({ project: startRequest!.input.project });
     const tools = createDefaultToolRegistry();
     const context = {
@@ -120,12 +148,21 @@ it.each([
       signal: runs.getState(lastRunId).abortController.signal
     };
     expect(await tools.run("vdt.add_driver", { parentNodeId: "output", nodeId: "agent_driver", name: "Agent driver", unit: "items" }, context)).toMatchObject({ ok: true });
+    expect(runs.getSnapshot(lastRunId).status).toBe("waiting_approval");
+    expect(applyPendingMutationProposal(context).applied).toBe(true);
+    runs.updateRun(lastRunId, { status: "running" });
+    if (undo === "group") {
+      store.getState().applyAgentGraphPatch(runs.getSnapshot(lastRunId));
+      expect(await tools.run("vdt.update_node", { nodeId: "manual_driver", patch: { baselineValue: 7 } }, context)).toMatchObject({ ok: true });
+      store.getState().applyAgentGraphPatch(runs.getSnapshot(lastRunId));
+      expect(store.getState().project.graph.nodes.find(node => node.id === "manual_driver")?.baselineValue).toBe(7);
+    }
     expect(await tools.run("vdt.layout", {}, context)).toMatchObject({ ok: true });
     const agentProject = agentBuilder.getProject();
     const agentHead = storage.getVdtRevisionHead(vdtId)!;
-    expect(storage.listVdtRevisions(vdtId)).toHaveLength(2);
+    expect(storage.listVdtRevisions(vdtId)).toHaveLength(undo === "group" ? 3 : 2);
     const beforeReceipt = store.getState();
-    expect(beforeReceipt.workspace.draftRevisionBase?.expectedHead).toEqual(staleBase.expectedHead);
+    if (!undo) expect(beforeReceipt.workspace.draftRevisionBase?.expectedHead).toEqual(staleBase.expectedHead);
     if (editedDuringRun) {
       store.getState().updateNodeBaselineValue("manual_driver", 0);
       expect(store.getState().project.graph.nodes.find((node) => node.id === "manual_driver")).toMatchObject({
@@ -134,26 +171,99 @@ it.each([
     }
     const beforeStop = store.getState().project;
     if (terminal === "cancelled") {
-      await store.getState().cancelAgentRun();
+      const fullStorage = quota ? vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+        throw new DOMException("Full", "QuotaExceededError");
+      }) : undefined;
+      try {
+        await store.getState().cancelAgentRun();
+        if (fullStorage) expect(fullStorage).toHaveBeenCalled();
+        expect(runs.getSnapshot(lastRunId).status).toBe("cancelled");
+      } finally {
+        fullStorage?.mockRestore();
+      }
       expect(store.getState().generateActivity?.status).toBe("cancelled");
       expect(store.getState().pendingIncomingKpiRestart).toBeUndefined();
     } else {
+      let releaseFinal: ((response: Response) => void) | undefined;
+      if (drag) {
+        // A second event arrives before the first read returns. The first
+        // committed edit should already be visible while the next GET waits.
+        const saved = runs.getSnapshot(lastRunId);
+        pendingReads.push(Promise.resolve(Response.json({ ok: true, snapshot: saved })),
+          new Promise<Response>(resolve => { releaseFinal = resolve; }));
+        for (const seq of [1, 2]) source.dispatchEvent(new MessageEvent("agent_event", { data: JSON.stringify({
+          schemaVersion: 2, runId: lastRunId, type: "tool_result", seq, payload: { status: "succeeded" }
+        }) }));
+        await new Promise(resolve => setImmediate(resolve));
+        expect(pendingReads).toHaveLength(0);
+        const progress = store.getState();
+        expect(progress.generateActivity?.status).toBe("running");
+        if (!editedDuringRun) {
+          expect(renderToStaticMarkup(createElement(GenerateActivityPanel, { activity: progress.generateActivity!, onCancel: vi.fn() })))
+            .toContain("agent-saved-changes");
+        }
+        expect(progress.project.graph.nodes.some(node => node.id === "agent_driver")).toBe(!editedDuringRun);
+        expect(progress.project.graph.nodes.find(node => node.id === "manual_driver")?.position).toEqual(position);
+        expect(progress.workspace.draftRevisionBase?.expectedHead).toEqual(editedDuringRun ? staleBase.expectedHead : revisionCasFromHead(agentHead));
+        expect(marks()).toEqual(editedDuringRun ? startMarks : [...startMarks, "vdt.agent.first-saved-update"]);
+      }
+      const progress = store.getState();
       runs.updateRun(lastRunId, { status: terminal, project: agentProject, draftProject: agentProject });
       runs.updatePublicStatus(lastRunId, { phase: "ready", message: "Completed." });
       runs.appendEvent(lastRunId, { type: "run_completed", title: "Complete", message: "Completed." });
-      store.getState().applyAgentGraphPatch(runs.getSnapshot(lastRunId));
+      if (releaseFinal) {
+        releaseFinal(Response.json({ ok: true, snapshot: runs.getSnapshot(lastRunId) }));
+        await new Promise(resolve => setImmediate(resolve));
+        expect(store.getState().project).toBe(progress.project);
+        expect(store.getState().projectRevision).toBe(progress.projectRevision);
+      } else store.getState().applyAgentGraphPatch(runs.getSnapshot(lastRunId));
+      expect(marks()).toEqual(editedDuringRun ? startMarks : [...startMarks, "vdt.agent.first-saved-update"]);
     }
     const completed = runs.getSnapshot(lastRunId);
     expect(completed.workspaceRevision?.head).toEqual(agentHead);
     const afterReceipt = store.getState();
     if (editedDuringRun) {
+      expect(canUndoAgentCommand(afterReceipt)).toBe(false);
       expect(afterReceipt.project).toBe(beforeStop);
       expect(afterReceipt.workspace.draftRevisionBase).toBe(beforeReceipt.workspace.draftRevisionBase);
+      if (terminal === "succeeded") {
+        const panel = renderToStaticMarkup(createElement(GenerateActivityPanel, { activity: afterReceipt.generateActivity!, onCancel: vi.fn() }));
+        expect(afterReceipt.agentRun?.status).toBe("succeeded");
+        expect(panel).toContain("Needs attention");
+        expect(panel).toContain("local draft");
+        expect(panel).not.toContain("VDT ready");
+      }
       const navigate = vi.fn();
       expect(await navigateAfterWorkspaceSave(`/projects/${projectId}`, afterReceipt, navigate)).toBe(false);
       expect(navigate).not.toHaveBeenCalled();
       expect(store.getState().project).toBe(beforeStop);
       expect(storage.getVdtRevisionHead(vdtId)).toEqual(agentHead);
+      return;
+    }
+    if (drag) {
+      expect(afterReceipt.generateActivity?.status).toBe("ready");
+      expect(afterReceipt.workspace.draftRevisionBase?.expectedHead).toEqual(revisionCasFromHead(agentHead));
+      const checkGraph = () => {
+        const { nodes } = store.getState().project.graph;
+        expect(nodes.find(node => node.id === "manual_driver")?.position).toEqual(position);
+        expect(nodes.find(node => node.id === "agent_driver")?.name).toBe("Agent driver");
+      };
+      checkGraph();
+      store.getState().applyAgentGraphPatch(completed);
+      checkGraph();
+      // A fresh page only has the persisted snapshot and editor draft, not the
+      // in-memory references or the layout overrides from this tab.
+      store.setState({ agentWorkspaceDraft: undefined });
+      await store.persist.rehydrate();
+      store.getState().applyAgentGraphPatch(completed);
+      checkGraph();
+      expect(store.getState().generateActivity?.status).toBe("ready");
+      const navigate = vi.fn();
+      expect(await navigateAfterWorkspaceSave(`/projects/${projectId}`, store.getState(), navigate)).toBe(true);
+      expect(navigate).toHaveBeenCalledOnce();
+      expect(storage.listVdtRevisions(vdtId).at(-1)?.parentRevisionId).toBe(agentHead.activeRevisionId);
+      expect(await store.getState().selectWorkspaceVdt(vdtId, { discardLocalEdits: true })).toBe(true);
+      checkGraph();
       return;
     }
     expect(afterReceipt.project).toEqual(agentProject);
@@ -163,6 +273,45 @@ it.each([
     expect(revisionCasFromHead(listed.head)).toEqual(afterReceipt.workspace.draftRevisionBase?.expectedHead);
     expect(runtimeCasFromState(owner.runtimeState)).toEqual(afterReceipt.workspace.draftRevisionBase?.expectedRuntime);
     expect(smartKpiBlockedReason(afterReceipt)).toBeUndefined();
+    expect(canUndoAgentCommand(afterReceipt)).toBe(true);
+    if (undo) {
+      if (undo === "other-tree") {
+        store.setState({ workspace: { ...afterReceipt.workspace, activeVdtId: "other" } });
+        expect(await store.getState().undoAgentCommand()).toBe(false);
+        expect(undoWrites).toHaveLength(0);
+        return;
+      }
+      if (undo === "stale") {
+        const other = await saveStoredVdtRevision(vdtId, { ...afterReceipt.workspace.draftRevisionBase!,
+          idempotencyKey: "other-tab", summary: "Newer edit", project: { ...agentProject, name: "Other edit" } });
+        expect(await afterReceipt.undoAgentCommand()).toBe(false);
+        expect(store.getState().project).toBe(afterReceipt.project);
+        expect(storage.getVdtRevisionHead(vdtId)).toEqual(other.head);
+        expect(canUndoAgentCommand(store.getState())).toBe(false);
+        return;
+      }
+      if (undo === "retry") expect(await afterReceipt.undoAgentCommand()).toBe(false);
+      const pending = store.getState().undoAgentCommand();
+      expect(await store.getState().undoAgentCommand()).toBe(false);
+      expect(await pending).toBe(undo !== "in-flight");
+      if (undo === "retry") expect(undoWrites).toEqual([undoWrites[0], undoWrites[0]]);
+      const saved = storage.listVdtRevisions(vdtId);
+      expect(saved).toHaveLength(undo === "group" ? 4 : 3);
+      expect(saved.at(-1)?.parentRevisionId).toBe(agentHead.activeRevisionId);
+      expect(storage.readVdtRevision(saved.at(-1)!).graph).toEqual(stale.project.graph);
+      expect(await store.getState().undoAgentCommand()).toBe(false);
+      store.getState().applyAgentGraphPatch(completed);
+      if (undo === "in-flight") {
+        expect(store.getState().project.graph.nodes.find(node => node.id === "manual_driver")?.baselineValue).toBe(42);
+        expect(await store.getState().saveActiveWorkspaceVdt()).toBe(false);
+        return;
+      }
+      expect(store.getState().project.graph).toEqual(stale.project.graph);
+      expect(store.getState().project.versions.at(-1)?.projectSnapshot.graph).toEqual(agentProject.graph);
+      expect(await store.getState().selectWorkspaceVdt(vdtId, { discardLocalEdits: true })).toBe(true);
+      expect(store.getState().project.graph).toEqual(stale.project.graph);
+      return;
+    }
 
     if (terminal === "cancelled") {
       const navigate = vi.fn();
@@ -178,6 +327,9 @@ it.each([
 
     store.getState().updateNode("agent_driver", { description: "Manually edited after agent" });
     const editedProject = store.getState().project;
+    expect(await store.getState().undoAgentCommand()).toBe(false);
+    expect(undoWrites).toHaveLength(0);
+    expect(store.getState().project).toBe(editedProject);
     store.getState().applyAgentGraphPatch(completed);
     expect(store.getState().project).toBe(editedProject);
     const navigate = vi.fn();
@@ -247,6 +399,9 @@ it.each([
     expect(storage.readVdtRevision(history.at(-1)!).graph).toEqual(deleted.graph);
   } finally {
     store.getState().startNewAgentChat();
+    for (const entry of performance.getEntriesByType("mark")) {
+      if (entry.name.startsWith("vdt.agent.")) performance.clearMarks(entry.name);
+    }
     storage.close();
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();

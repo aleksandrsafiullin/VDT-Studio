@@ -258,12 +258,16 @@ export async function invokeCountedCheckpointRunner<
   inferenceMs: number;
   outputBytes: number;
 }> {
-  const spawnBefore = runner.processSpawnCount;
   const startedAt = Date.now();
-  const result = await runner.run(request);
+  // The counting wrapper increments synchronously. Sampling after await
+  // would also charge this segment for overlapping requests.
+  const spawnBefore = runner.processSpawnCount;
+  const pending = runner.run(request);
+  const processSpawnCount = runner.processSpawnCount - spawnBefore;
+  const result = await pending;
   return {
     result,
-    processSpawnCount: runner.processSpawnCount - spawnBefore,
+    processSpawnCount,
     inferenceMs: Math.max(0, Date.now() - startedAt),
     outputBytes: byteLength(result.stdout) + byteLength(result.stderr)
   };

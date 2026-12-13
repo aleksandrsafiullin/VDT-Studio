@@ -1,4 +1,4 @@
-import { AgentRunStore, createDefaultToolRegistry, type AgentToolContext } from "@vdt-studio/vdt-agent-runtime";
+import { registerInputEditsTool, AgentRunStore, createDefaultToolRegistry, type AgentToolContext } from "@vdt-studio/vdt-agent-runtime";
 import { z } from "zod";
 import { describe, expect, it } from "vitest";
 import { modelAgentToolCatalog, modelAgentToolCatalogHash, registerModelAgentSchemaTool } from "./model-agent-tool-catalog";
@@ -12,6 +12,7 @@ describe("model-facing tool parameter contracts", () => {
     const tools = createDefaultToolRegistry();
     registerWorkspaceOperationTools(tools);
     registerOutcomeAdmission(tools);
+    registerInputEditsTool(tools);
     registerEditorHandoffTools(tools);
     const catalog = modelAgentToolCatalog(tools);
     expect(catalog.find(tool => tool.name === PROPOSE_OUTCOME)).toMatchObject({
@@ -29,6 +30,9 @@ describe("model-facing tool parameter contracts", () => {
         downtimeBasis: { enum: ["per_excavator", "fleet_total"] },
         includeReadinessDowntime: { type: "boolean" }
       }
+    });
+    expect(catalog.find(tool => tool.name === "vdt.update_input_values_batch")).toMatchObject({
+      mutatesProject: true, inputJsonSchema: { properties: { values: { minItems: 2, maxItems: 3 } } }
     });
     // The full catalog includes workspace operations, handoffs and the typed outcome proposal.
     expect(Buffer.byteLength(JSON.stringify(catalog), "utf8")).toBeLessThan(50_000);
@@ -62,6 +66,7 @@ describe("model-facing tool parameter contracts", () => {
     const tools = createDefaultToolRegistry();
     registerWorkspaceOperationTools(tools);
     registerOutcomeAdmission(tools);
+    registerInputEditsTool(tools);
     registerEditorHandoffTools(tools);
     tools.register({ name: "private.internal", description: "Hidden", inputSchema: z.object({ secretField: z.string() }), outputSchema: z.object({}), run: () => ({}) });
     const hash = modelAgentToolCatalogHash(tools);

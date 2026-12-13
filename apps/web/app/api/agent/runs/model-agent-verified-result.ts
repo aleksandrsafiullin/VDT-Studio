@@ -96,9 +96,14 @@ export function summarizeVerifiedResult(project: VdtProject, calculation: GraphC
 function formatValue(value: number, unit: string | undefined, locale: ResultLocale | undefined): string {
   const magnitude = Math.abs(value);
   const notation = magnitude >= 1e21 || (magnitude > 0 && magnitude < 1e-6) ? "scientific" : "standard";
+  // Hide binary arithmetic tails in the report only. Keep integers exact and
+  // retain high precision unless a shorter decimal is within rounding noise.
+  const short = Number(value.toPrecision(14));
+  const displayed = !Number.isInteger(value) && Math.abs(short - value) <= magnitude * Number.EPSILON
+    ? short : value;
   const amount = locale
-    ? new Intl.NumberFormat(locale, { notation, maximumSignificantDigits: 21 }).format(value)
-    : String(value);
+    ? new Intl.NumberFormat(locale, { notation, maximumSignificantDigits: 21 }).format(displayed)
+    : String(displayed);
   return unit ? `${amount} ${unit}` : amount;
 }
 

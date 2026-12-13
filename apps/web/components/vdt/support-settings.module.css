@@ -4,6 +4,12 @@
 .card p, .steps, .guidance { color: var(--settings-muted, #6e6e73); font-size: 12px; line-height: 1.65; }
 .card p + p { margin-top: 7px; }
 .card .identity { color: var(--settings-ink, #1d1d1f); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.updates { border-top: 1px solid var(--settings-line-soft, #e5e5ea); margin-top: 14px; padding-top: 14px; }
+.checkAction { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.checkAction p { flex: 1 1 220px; }
+.card .updateStatus:not(:empty) { margin-top: 12px; color: var(--settings-ink, #1d1d1f); font-weight: 550; overflow-wrap: anywhere; }
+.releaseNotes { white-space: pre-line; overflow-wrap: anywhere; }
+.updates .address { margin-bottom: 0; }
 .steps { padding-left: 19px; list-style: decimal; }
 .steps li + li { margin-top: 6px; }
 .address { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; margin-block: 15px; }

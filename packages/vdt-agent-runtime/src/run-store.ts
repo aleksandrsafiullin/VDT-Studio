@@ -24,6 +24,8 @@ import {
 } from "./types";
 
 export interface PersistedAgentRunState {
+  startRequestHash?: string | undefined;
+  treeReview?: VdtAgentRunState["treeReview"];
   schemaVersion: 2;
   snapshot: VdtAgentRunSnapshot;
   seq: number;
@@ -60,6 +62,7 @@ export interface AgentRunStoreOptions {
 
 export class AgentRunStore {
   private readonly runs = new Map<string, VdtAgentRunState>();
+  private readonly starts = new WeakMap<VdtAgentStartRequest, { runId: string; hash: string }>();
   private readonly now: () => string;
   private readonly maxEventsPerRun: number;
   private readonly persistence?: AgentRunPersistence | undefined;
@@ -72,12 +75,21 @@ export class AgentRunStore {
     this.eventBus = options.eventBus ?? new AgentEventBus();
   }
 
+  /** Bind only the server-resolved request object. No client field gets to
+   * supply an arbitrary run ID or leak the receipt into the model context. */
+  bindStart(request: VdtAgentStartRequest, runId: string, hash: string) {
+    this.starts.set(request, { runId, hash });
+  }
+
   createRun(request: VdtAgentStartRequest): VdtAgentRunState {
     const timestamp = this.now();
-    const runId = randomUUID();
+    const start = this.starts.get(request);
+    const runId = start?.runId ?? randomUUID();
+    if (start && this.has(runId)) throw new Error("This agent request was already submitted.");
     const normalizedRequest = normalizeStartRequest(request);
     const state: VdtAgentRunState = {
       runId,
+      ...(start ? { startRequestHash: start.hash } : {}),
       status: "queued",
       phase: "classifying_request",
       request: normalizedRequest,
@@ -159,6 +171,13 @@ export class AgentRunStore {
       workspaceRevision: undefined as AgentWorkspaceRevision | undefined,
       visibleContext: visibleContextFromState(updatedBase)
     };
+    // Do not publish a positive review to memory until the guarded commit
+    // succeeds. In particular a conflict must not authorize a later event.
+    if (updated.treeReview?.status === "accepted") {
+      updated.workspaceRevision = this.persistence?.updateRun(updated) ?? undefined;
+      this.runs.set(runId, updated);
+      return updated;
+    }
     this.runs.set(runId, updated);
     updated.workspaceRevision = this.persistence?.updateRun(updated) ?? undefined;
     return updated;
@@ -348,6 +367,8 @@ export function serializeAgentRunState(state: VdtAgentRunState): PersistedAgentR
   return {
     schemaVersion: 2,
     snapshot: snapshotFromState(state),
+    startRequestHash: state.startRequestHash,
+    treeReview: state.treeReview,
     seq: state.seq,
     chatSeq: state.chatSeq,
     firstResponseCompleted: state.firstResponseCompleted,
@@ -379,6 +400,8 @@ export function hydrateAgentRunState(persisted: PersistedAgentRunState): VdtAgen
     : undefined;
   return {
     runId: snapshot.runId,
+    startRequestHash: persisted.startRequestHash,
+    treeReview: persisted.treeReview,
     status: snapshot.status,
     phase: snapshot.phase,
     request: normalizeStartRequest(snapshot.request),

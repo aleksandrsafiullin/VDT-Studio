@@ -11,6 +11,7 @@ import {
   plannedOrphanLinks,
   prepareEdgeEdit,
   parseValidationUnit,
+  readNodeBaselineValue,
   hasTypedDecompositionRelationship,
   readDecompositionAssumptions,
   serializeFormulaTokens,
@@ -31,7 +32,7 @@ import { defaultProgressiveBuildPolicy, proposeAndMaybeApplyMutation } from "../
 import { requiresDerivedRootForRun, unboundQuotedFormulaFacts } from "../model-acceptance-contract";
 import { constructionFinishEvidence, constructionSourceFacts, isRunCreatedInputLeaf, matchesQuotedSourceUnit, sourceBindingIssue } from "../construction-source-facts";
 import { normalizeQuotedInputUnit } from "../value-provenance-contract";
-import { AgentToolError, isAgentToolError, type AgentTool, type AgentToolContext } from "../tool-registry";
+import { AgentToolError, isAgentToolError, type AgentTool, type AgentToolContext, type ToolRegistry } from "../tool-registry";
 import type { VdtAgentRunState } from "../types";
 import { summarizeCalculation, summarizeValidation } from "../summaries";
 import { cloneBuilder, combineChangeSets, requireBuilder, requireChangeSet, wrapBuilderError } from "./builder-mutation-utils";
@@ -845,6 +846,86 @@ const updateNodeTool: AgentTool = {
     };
   }
 };
+
+/** Opt-in only. The host must authorize the entire instruction again at dispatch. */
+export function registerInputEditsTool(tools: ToolRegistry): void {
+  const name = "vdt.update_input_values_batch";
+  if (tools.has(name)) return;
+  tools.register({
+    name,
+    description: "Update 2–3 populated input leaves together, in instruction order, with exact user quotes. Units stay unchanged.",
+    inputSchema: z.object({ values: z.array(z.object({
+      nodeId: z.string().min(1).max(160),
+      value: z.number().finite(),
+      provenance: z.literal("user_provided_value"),
+      note: z.string().min(4).max(160).refine(note => note.trim() === note && !isRelationshipNote(note))
+    }).strict()).min(2).max(3) }).strict(),
+    outputSchema: z.record(z.string(), z.unknown()),
+    mutatesProject: true,
+    requiresDraftProject: true,
+    phase: "building_graph",
+    run(context, { values }) {
+      const builder = requireBuilder(context.builder);
+      const state = context.store.getState(context.runId);
+      const { mode, outcome, input, options } = state.request;
+      const project = builder.getProject();
+      const initial = input.project;
+      // Pure value updates under this policy cannot become a selectable pending proposal.
+      if (!context.invocation || context.signal.aborted || state.status !== "running" || state.builder !== builder
+        || mode !== "continue_project" || (outcome !== "calculated_baseline" && outcome !== "structural_model")
+        || options?.autoApplyPatches !== true || options.askBeforeFirstPatch
+        || state.pendingMutationProposal || state.pendingChangeSet || state.pendingPlan || state.pendingQuestions?.length
+        || state.manualChanges.length || Object.keys(state.answers).length
+        || !initial || initial.id !== project.id || initial.rootNodeId !== project.rootNodeId) {
+        throw new AgentToolError("INPUT_EDITS_NOT_AUTHORIZED", "This batch requires an active, automatic baseline edit.");
+      }
+      const resolved = context.resolveInputEdits?.();
+      if (!resolved || resolved.revision !== builder.getRevision() || resolved.values.length !== values.length
+        || new Set(values.map(item => item.nodeId)).size !== values.length) {
+        throw new AgentToolError("INPUT_EDITS_MISMATCH", "The complete instruction must match the current builder revision.");
+      }
+      for (const [index, item] of values.entries()) {
+        const expected = resolved.values[index];
+        if (!expected || expected.nodeId !== item.nodeId || expected.value !== item.value || expected.note !== item.note
+          || !Number.isFinite(expected.expectedValue) || expected.expectedValue === item.value || !input.prompt?.includes(item.note)) {
+          throw new AgentToolError("INPUT_EDITS_MISMATCH", "Every edit must match its original instruction and source quote.");
+        }
+        const evidence = { value: item.value, quote: item.note };
+        assertUserProvidedValueGrounded(context, item.nodeId, evidence);
+        const quotedUnit = groundedQuotedInputUnit(context, evidence);
+        const original = initial.graph.nodes.find(node => node.id === item.nodeId);
+        for (const snapshot of [initial, project]) {
+          const node = snapshot.graph.nodes.find(entry => entry.id === item.nodeId);
+          if (!node || node.type !== "input" || node.id === snapshot.rootNodeId || node.name !== original?.name
+            || node.formula || node.goalSeek || node.dataMapping || node.valueSource?.editableInDialog === false
+            || node.status === "rejected" || node.valueStatus === "calculated" || node.valueStatus === "partially_calculable"
+            || snapshot.graph.edges.some(edge => edge.sourceNodeId === node.id)
+            || readNodeBaselineValue(node) !== expected.expectedValue || node.unit !== expected.unit
+            || /%|percent|процент/iu.test(node.unit ?? "") || (quotedUnit && !matchesQuotedSourceUnit(node.unit, quotedUnit))) {
+            throw new AgentToolError("INPUT_EDITS_MISMATCH", "An input, its original value or its unit is no longer eligible.");
+          }
+        }
+      }
+      const preview = cloneBuilder(context);
+      const changes = values.map(({ nodeId, value, note }) => requireChangeSet(preview.updateNode({
+        nodeId,
+        patch: inputValuePatch(context, project, {
+          nodeId, value, evidence: { sourceTier: "user_input", note, editableInDialog: true, acceptedByUserInDialog: true }
+        })
+      }).changeSet));
+      const mutation = proposeAndMaybeApplyMutation(context, {
+        title: "Input values updated",
+        summary: `Updated ${values.length} baseline inputs from the user instruction.`,
+        changeSet: combineChangeSets(changes, context),
+        targetNodeId: project.rootNodeId
+      });
+      return {
+        nodeIds: values.map(item => item.nodeId), revision: mutation.revision,
+        validation: mutation.validation, mutationProposal: { id: mutation.proposal.id, status: mutation.proposal.status }
+      };
+    }
+  });
+}
 
 interface InputValueWrite {
   nodeId: string;

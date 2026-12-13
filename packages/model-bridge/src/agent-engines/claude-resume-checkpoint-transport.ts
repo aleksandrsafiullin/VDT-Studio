@@ -1,6 +1,8 @@
 import { readdir } from "node:fs/promises";
 import path from "node:path";
 import { isClaudeReasoningEffort, type ClaudeReasoningEffort } from "../subscription-cli/reasoning";
+import { ClaudeCheckpointWorker } from "./claude-checkpoint-worker";
+import { ActionBatchContractError } from "./action-batch";
 import { omittedCheckpointStreamEvidence, recordCheckpointEventType } from "./checkpoint-protocol-reporting";
 import { parseCheckpointTurn } from "./checkpoint-turn";
 import {
@@ -19,7 +21,6 @@ import {
   invokeCountedCheckpointRunner,
   positiveInteger,
   sameCanonicalWorkspacePath,
-  sanitizeProcessMessage,
   wrapSpawnCountingRunner,
   type CheckpointCredentialEnvironmentEntry,
   type CheckpointProcessRequest,
@@ -33,10 +34,14 @@ import {
   VDT_CHECKPOINT_TURN_PROTOCOL_VERSION
 } from "./persistent-cli-checkpoint-canaries";
 import type { CheckpointTurn } from "./checkpoint-turn";
-import type { ResumeCheckpointSegmentInput, ResumeCheckpointSegmentResult } from "./resume-checkpoint-engine-core";
+import type { ResumeCheckpointEnvironment, ResumeCheckpointSegmentInput, ResumeCheckpointSegmentResult } from "./resume-checkpoint-engine-core";
 
 const ERROR_PREFIX = "CLAUDE_CHECKPOINT";
 const CLI_LABEL = "Claude";
+export const CLAUDE_CHECKPOINT_AUTH_EXPIRED = {
+  code: "CLAUDE_CHECKPOINT_AUTH_EXPIRED",
+  message: "Your Claude Code sign-in has expired. Sign in to Claude Code again, then retry in VDT Studio."
+} as const;
 
 const FORBIDDEN_ARGUMENTS = new Set([
   "--dangerously-skip-permissions",
@@ -72,6 +77,22 @@ const SAFE_CLAUDE_CREDENTIAL_ENVIRONMENT = new Set([
 
 export type ClaudeResumeCheckpointEnvironment = CheckpointPrivateEnvironment;
 
+interface ClaudeWorkerLease {
+  readonly model: string;
+  readonly ready: Promise<ClaudeCheckpointWorker>;
+  worker?: ClaudeCheckpointWorker;
+  launchHash?: string;
+  sessionId?: string;
+  released: boolean;
+  busy: boolean;
+}
+
+function assertModel(model: string): void {
+  if (!model.trim() || model.startsWith("-") || model.includes("\0") || model.length > 160) {
+    throw checkpointTransportError(`${ERROR_PREFIX}_CONFIGURATION_INVALID`, "Claude model is invalid.");
+  }
+}
+
 export interface ClaudeResumeCheckpointTransportOptions {
   readonly executable: string;
   readonly reasoningEffort?: ClaudeReasoningEffort;
@@ -89,22 +110,50 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return prototype === Object.prototype || prototype === null;
 }
 
+function isExpiredLogin(event: unknown): boolean {
+  return isRecord(event) && event.type === "result" && event.is_error === true && typeof event.result === "string"
+    && /\b(?:oauth(?: access)? (?:token|session) (?:has |is )?expired|expired oauth (?:access )?(?:token|session))\b/iu.test(event.result);
+}
+
+// Claude can exit with code 1 and put the only diagnostic in the final
+// stream-json result. Ignore assistant text and never forward process output.
+function expiredLoginOnExit(stdout: string): boolean {
+  const stream = stdout.trimEnd();
+  try { return isExpiredLogin(JSON.parse(stream.slice(stream.lastIndexOf("\n") + 1))); }
+  catch { return false; }
+}
+
+function expiredLoginError() {
+  return checkpointTransportError(CLAUDE_CHECKPOINT_AUTH_EXPIRED.code, CLAUDE_CHECKPOINT_AUTH_EXPIRED.message);
+}
+
+function assertNoClaudeTools(event: Record<string, unknown>): void {
+  const assistantCall = event.type === "assistant" && isRecord(event.message) && Array.isArray(event.message.content)
+    && event.message.content.some(block => isRecord(block) && block.type === "tool_use");
+  const permissionRequest = event.type === "control_request" && isRecord(event.request)
+    && event.request.subtype === "can_use_tool";
+  const toolsEnabled = event.type === "system" && event.subtype === "init"
+    && [event.tools, event.mcp_servers].some(list => Array.isArray(list) && list.length > 0);
+  if (assistantCall || permissionRequest || toolsEnabled) {
+    throw checkpointTransportError("SECURITY_BOUNDARY_BREACH", "Claude enabled or attempted a native tool during checkpoint execution.");
+  }
+}
+
 function parseClaudeStreamOutput(input: {
   stdout: string;
   workspace: string;
   expectedSessionId?: string;
   maxBytes: number;
   maxLines: number;
-  allowedToolNames: readonly string[];
   exitCode: number | null;
   signal: NodeJS.Signals | null;
-}): { sessionId: string; turn: CheckpointTurn } {
+}): { sessionId: string; text: string } {
   if (byteLength(input.stdout) > input.maxBytes) {
     throw checkpointTransportError(`${ERROR_PREFIX}_OUTPUT_TOO_LARGE`, "Claude output is too large.");
   }
   let sessionId = input.expectedSessionId;
   let initialized = false;
-  let turn: CheckpointTurn | undefined;
+  let text: string | undefined;
   let lineCount = 0;
   const eventTypeSequence: string[] = [];
   try {
@@ -124,6 +173,26 @@ function parseClaudeStreamOutput(input: {
       throw checkpointTransportError(`${ERROR_PREFIX}_PROTOCOL_INVALID`, "Claude output event is invalid.");
     }
     recordCheckpointEventType(eventTypeSequence, event);
+    assertNoClaudeTools(event);
+    if (text !== undefined) {
+      throw checkpointTransportError(`${ERROR_PREFIX}_PROTOCOL_INVALID`, "Claude emitted events after the terminal result.");
+    }
+    if (!initialized && (event.type === "assistant" || event.type === "user")) {
+      throw checkpointTransportError(`${ERROR_PREFIX}_PROTOCOL_INVALID`, "Claude emitted a message before initialization.");
+    }
+    // Claude Code 2.1.323 interleaves these notifications with assistant
+    // messages. They carry no checkpoint action and cannot establish a session.
+    if ((event.type === "system" && (event.subtype === "thinking_tokens" || event.subtype === "commands_changed"))
+      || (event.type === "rate_limit_event" && event.subtype === undefined)) {
+      if (!initialized) {
+        throw checkpointTransportError(`${ERROR_PREFIX}_PROTOCOL_INVALID`, "Claude notification is outside the active checkpoint.");
+      }
+      assertSessionId(event.session_id, "notification.session_id", ERROR_PREFIX);
+      if (event.session_id !== sessionId) {
+        throw checkpointTransportError(`${ERROR_PREFIX}_SESSION_MISMATCH`, "Claude changed session ID.");
+      }
+      continue;
+    }
     if (event.type === "system") {
       if (event.subtype !== "init" || initialized) {
         throw checkpointTransportError(`${ERROR_PREFIX}_PROTOCOL_INVALID`, "Claude initialization event is invalid.");
@@ -142,13 +211,6 @@ function parseClaudeStreamOutput(input: {
     if (event.type === "assistant") {
       assertSessionId(event.session_id, "assistant.session_id", ERROR_PREFIX);
       if (sessionId !== event.session_id) throw checkpointTransportError(`${ERROR_PREFIX}_SESSION_MISMATCH`, "Claude changed session ID.");
-      if (isRecord(event.message) && Array.isArray(event.message.content)) {
-        for (const block of event.message.content) {
-          if (isRecord(block) && block.type === "tool_use") {
-            throw checkpointTransportError("SECURITY_BOUNDARY_BREACH", "Claude attempted a built-in or foreign tool during checkpoint execution.");
-          }
-        }
-      }
       continue;
     }
     if (event.type === "user") {
@@ -157,24 +219,19 @@ function parseClaudeStreamOutput(input: {
       continue;
     }
     if (event.type === "result") {
-      if (turn !== undefined) throw checkpointTransportError(`${ERROR_PREFIX}_PROTOCOL_INVALID`, "Claude emitted duplicate terminal results.");
       assertSessionId(event.session_id, "result.session_id", ERROR_PREFIX);
       if (sessionId !== event.session_id) throw checkpointTransportError(`${ERROR_PREFIX}_SESSION_MISMATCH`, "Claude changed session ID.");
+      if (isExpiredLogin(event)) throw expiredLoginError();
       if (event.subtype !== "success" || event.is_error === true) {
         throw checkpointTransportError(`${ERROR_PREFIX}_PROCESS_FAILED`, "Claude reported a failed checkpoint result.");
       }
       const raw = event.structured_output ?? event.result;
-      const text = typeof raw === "string" ? raw : JSON.stringify(raw);
-      turn = parseCheckpointTurn(text, {
-        protocolVersion: VDT_CHECKPOINT_TURN_PROTOCOL_VERSION,
-        allowedToolNames: input.allowedToolNames,
-        errorPrefix: ERROR_PREFIX
-      });
+      text = typeof raw === "string" ? raw : JSON.stringify(raw) ?? "";
       continue;
     }
     throw checkpointTransportError(`${ERROR_PREFIX}_PROTOCOL_MISMATCH`, "Claude emitted an unknown stream event.");
   }
-  if (!initialized || !sessionId || !turn) {
+  if (!initialized || !sessionId || text === undefined) {
     const omitted = omittedCheckpointStreamEvidence({
       cliLabel: CLI_LABEL,
       observation: {
@@ -186,13 +243,13 @@ function parseClaudeStreamOutput(input: {
       },
       required: {
         init: initialized,
-        terminal: Boolean(turn),
+        terminal: text !== undefined,
         session: Boolean(sessionId)
       }
     });
     throw checkpointTransportError(`${ERROR_PREFIX}_PROTOCOL_INVALID`, omitted.message, omitted.details);
   }
-  return { sessionId, turn };
+  return { sessionId, text };
   } catch (error) {
     attachSessionIdToError(error, sessionId);
     throw error;
@@ -238,6 +295,8 @@ export class ClaudeResumeCheckpointTransport {
   readonly #maxOutputBytes: number;
   readonly #maxPromptBytes: number;
   readonly #maxLines: number;
+  readonly #workers = new WeakMap<ResumeCheckpointEnvironment, ClaudeWorkerLease>();
+  #workerSpawnCount = 0;
 
   constructor(options: ClaudeResumeCheckpointTransportOptions) {
     if (!path.isAbsolute(options.executable) || options.executable === path.parse(options.executable).root || options.executable.includes("\0")) {
@@ -260,7 +319,77 @@ export class ClaudeResumeCheckpointTransport {
   }
 
   get processSpawnCount(): number {
-    return this.#runner.processSpawnCount;
+    return this.#runner.processSpawnCount + this.#workerSpawnCount;
+  }
+
+  #arguments(model: string, streamInput: boolean, resumeId?: string): readonly string[] {
+    const args = [
+      "-p", "--output-format", "stream-json", "--verbose",
+      "--tools", "", "--permission-mode", "dontAsk", "--no-chrome",
+      "--disable-slash-commands", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+      "--setting-sources", "", "--settings", '{"disableAllHooks":true}',
+      ...(model === "auto" ? [] : ["--model", model]),
+      ...(this.#reasoningEffort ? ["--effort", this.#reasoningEffort] : []),
+      ...(resumeId ? ["--resume", resumeId] : []),
+      ...(streamInput ? ["--input-format", "stream-json", "--await-initialize"] : [])
+    ];
+    assertClaudeCheckpointArgumentsAllowed(args);
+    return Object.freeze(args);
+  }
+
+  async warm(environment: ResumeCheckpointEnvironment, model: string): Promise<void> {
+    assertModel(model);
+    let lease = this.#workers.get(environment);
+    if (!lease) {
+      lease = { model, ready: this.#startWorker(environment, model), released: false, busy: false };
+      this.#workers.set(environment, lease);
+    }
+    if (lease.released || lease.model !== model || lease.sessionId !== undefined || lease.busy) {
+      throw checkpointTransportError(`${ERROR_PREFIX}_SESSION_INVALID`, "Claude checkpoint worker is already bound.");
+    }
+    const worker = await lease.ready;
+    if (!worker.alive || lease.released) {
+      throw checkpointTransportError(`${ERROR_PREFIX}_PROCESS_FAILED`, "Claude checkpoint worker is unavailable.");
+    }
+  }
+
+  async #startWorker(environment: ResumeCheckpointEnvironment, model: string): Promise<ClaudeCheckpointWorker> {
+    const resolved = await assertPrivateCheckpointEnvironment(environment, true, ERROR_PREFIX, CLI_LABEL);
+    const lease = this.#workers.get(environment)!;
+    if (lease.released) throw checkpointTransportError(`${ERROR_PREFIX}_CANCELLED`, "Claude checkpoint worker was released.");
+    const credentials = (environment.credentialEnvironment ?? []).map(entry => ({ ...entry }));
+    const env = buildClaudeEnvironment(resolved.state, resolved.authHome, credentials);
+    const worker = new ClaudeCheckpointWorker({
+      executable: this.#executable, args: this.#arguments(model, true),
+      cwd: resolved.workspace, environment: env, credentials, checkEvent: assertNoClaudeTools,
+      maxLines: this.#maxLines, maxOutputBytes: this.#maxOutputBytes, timeoutMs: this.#timeoutMs
+    });
+    this.#workerSpawnCount++;
+    lease.worker = worker;
+    try {
+      await worker.initialize();
+      if ((await readdir(resolved.workspace)).length > 0) {
+        throw checkpointTransportError("SECURITY_BOUNDARY_BREACH", "Claude wrote to the private checkpoint workspace during initialization.");
+      }
+      lease.launchHash = hashText(JSON.stringify([resolved, env]));
+      return worker;
+    } catch (error) {
+      await worker.stop();
+      throw error;
+    }
+  }
+
+  isWarm(environment: ResumeCheckpointEnvironment): boolean {
+    const lease = this.#workers.get(environment);
+    return Boolean(lease?.launchHash && !lease.released && !lease.busy && lease.sessionId === undefined && lease.worker?.alive);
+  }
+
+  async release(environment: ResumeCheckpointEnvironment): Promise<void> {
+    const lease = this.#workers.get(environment);
+    if (!lease) return;
+    lease.released = true;
+    await lease.worker?.stop();
+    await lease.ready.catch(() => undefined);
   }
 
   async executeSegment(
@@ -268,9 +397,7 @@ export class ClaudeResumeCheckpointTransport {
     allowedToolNames: readonly string[]
   ): Promise<ResumeCheckpointSegmentResult> {
     input.signal.throwIfAborted();
-    if (!input.model.trim() || input.model.startsWith("-") || input.model.includes("\0") || input.model.length > 160) {
-      throw checkpointTransportError(`${ERROR_PREFIX}_CONFIGURATION_INVALID`, "Claude model is invalid.");
-    }
+    assertModel(input.model);
     if (byteLength(input.prompt) > this.#maxPromptBytes || input.prompt.includes("\0")) {
       throw checkpointTransportError(`${ERROR_PREFIX}_PROMPT_TOO_LARGE`, "Claude checkpoint prompt is invalid or too large.");
     }
@@ -279,34 +406,52 @@ export class ClaudeResumeCheckpointTransport {
     }
     if (input.mode === "resume") assertSessionId(input.expectedSessionId, "expectedSessionId", ERROR_PREFIX);
 
-    const resolved = await assertPrivateCheckpointEnvironment(input.environment, input.mode === "open", ERROR_PREFIX, CLI_LABEL);
+    const lease = this.#workers.get(input.environment);
+    if (!lease) return this.#execute(input, allowedToolNames);
+    if (lease.released || lease.busy || lease.model !== input.model || lease.sessionId !== input.expectedSessionId) {
+      throw checkpointTransportError(`${ERROR_PREFIX}_SESSION_MISMATCH`, "Claude checkpoint worker is unavailable for this session.");
+    }
+    lease.busy = true;
+    try {
+      await lease.ready;
+      const result = await this.#execute(input, allowedToolNames, lease);
+      lease.sessionId = result.sessionId;
+      return result;
+    } catch (error) {
+      // Even a write failure can be ambiguous. Never replay a dispatched prompt.
+      await this.release(input.environment);
+      throw error;
+    } finally {
+      lease.busy = false;
+    }
+  }
+
+  async #execute(
+    input: ResumeCheckpointSegmentInput,
+    allowedToolNames: readonly string[],
+    lease?: ClaudeWorkerLease,
+    allowBatchCorrection = true
+  ): Promise<ResumeCheckpointSegmentResult> {
+    input.signal.throwIfAborted();
+    // A worker checked the empty state directory before its initialization.
+    const resolved = await assertPrivateCheckpointEnvironment(input.environment, !lease && input.mode === "open", ERROR_PREFIX, CLI_LABEL);
     const credentials = input.environment.credentialEnvironment ?? [];
     const environment = buildClaudeEnvironment(resolved.state, resolved.authHome, credentials);
-    const args = [
-      "-p",
-      "--output-format",
-      "stream-json",
-      "--verbose",
-      "--tools",
-      "",
-      "--permission-mode",
-      "dontAsk",
-      "--no-chrome",
-      ...(input.model === "auto" ? [] : ["--model", input.model]),
-      ...(this.#reasoningEffort ? ["--effort", this.#reasoningEffort] : []),
-      ...(input.mode === "resume" ? ["--resume", input.expectedSessionId!] : [])
-    ];
-    assertClaudeCheckpointArgumentsAllowed(args);
-    const spawned = await invokeCountedCheckpointRunner(this.#runner, {
-      executable: this.#executable,
-      args: Object.freeze(args),
-      cwd: resolved.workspace,
-      environment,
-      stdin: input.prompt,
-      signal: input.signal,
-      timeoutMs: this.#timeoutMs,
-      maxOutputBytes: this.#maxOutputBytes
-    });
+    if (lease && lease.launchHash !== hashText(JSON.stringify([resolved, environment]))) {
+      throw checkpointTransportError("SECURITY_BOUNDARY_BREACH", "Claude checkpoint environment changed after worker initialization.");
+    }
+    const spawned = lease
+      ? await lease.worker!.send(input.prompt, input.expectedSessionId, input.signal)
+      : await invokeCountedCheckpointRunner(this.#runner, {
+          executable: this.#executable,
+          args: this.#arguments(input.model, false, input.expectedSessionId),
+          cwd: resolved.workspace,
+          environment,
+          stdin: input.prompt,
+          signal: input.signal,
+          timeoutMs: this.#timeoutMs,
+          maxOutputBytes: this.#maxOutputBytes
+        });
     const result = spawned.result;
     if (containsCredentialLeak(`${result.stdout}\n${result.stderr}`, credentials)) {
       throw checkpointTransportError("SECURITY_BOUNDARY_BREACH", "Claude checkpoint output exposed a server-owned credential.");
@@ -315,9 +460,10 @@ export class ClaudeResumeCheckpointTransport {
       throw checkpointTransportError(`${ERROR_PREFIX}_OUTPUT_TOO_LARGE`, "Claude checkpoint process output exceeded its limit.");
     }
     if (result.exitCode !== 0 || result.signal !== null) {
+      if (result.signal === null && expiredLoginOnExit(result.stdout)) throw expiredLoginError();
       const message = /Claude configuration file not found at:/i.test(result.stderr)
         ? "Claude Code could not load its configuration. Open Claude Code to verify the signed-in profile, then retry in VDT Studio."
-        : sanitizeProcessMessage(result.stderr, "Claude checkpoint process failed before a valid terminal result.");
+        : "Claude checkpoint process failed before a valid terminal result.";
       throw checkpointTransportError(
         `${ERROR_PREFIX}_PROCESS_FAILED`,
         message,
@@ -336,15 +482,49 @@ export class ClaudeResumeCheckpointTransport {
       ...(input.expectedSessionId !== undefined ? { expectedSessionId: input.expectedSessionId } : {}),
       maxBytes: this.#maxOutputBytes,
       maxLines: this.#maxLines,
-      allowedToolNames,
       exitCode: result.exitCode,
       signal: result.signal
     });
+    if (lease) {
+      input.signal.throwIfAborted();
+      if (lease.released || !lease.worker?.alive) {
+        throw checkpointTransportError(`${ERROR_PREFIX}_PROCESS_FAILED`, "Claude checkpoint worker stopped during the turn.");
+      }
+    }
+    // Validate the entire stream before considering a correction. Only a
+    // completed reply in an already bound session can be corrected. No call
+    // in the rejected batch has reached the Gateway.
+    let turn: CheckpointTurn;
+    try {
+      turn = parseCheckpointTurn(parsed.text, {
+        protocolVersion: VDT_CHECKPOINT_TURN_PROTOCOL_VERSION, allowedToolNames, errorPrefix: ERROR_PREFIX
+      });
+    } catch (error) {
+      attachSessionIdToError(error, parsed.sessionId);
+      if (!allowBatchCorrection || input.mode !== "resume" || allowedToolNames.length < 2
+        || !(error instanceof ActionBatchContractError) || error.code !== "ACTION_BATCH_CONTROL_TOOL_MIXED") throw error;
+      const prompt = JSON.stringify({
+        protocolVersion: VDT_CHECKPOINT_TURN_PROTOCOL_VERSION,
+        type: "checkpoint_batch_correction",
+        diagnostic: error.message,
+        instruction: "No VDT calls from the rejected batch ran. Return one corrected checkpoint JSON object in this session. Send the required control call alone and wait for its result. Use the original allowed tools only. No native tools. This is the only correction attempt."
+      });
+      if (byteLength(prompt) > this.#maxPromptBytes) throw error;
+      const corrected = await this.#execute({ ...input, prompt }, allowedToolNames, lease, false);
+      return Object.freeze({
+        ...corrected,
+        inputHash: hashText(input.prompt),
+        processSpawnCount: spawned.processSpawnCount + (corrected.processSpawnCount ?? 0),
+        inferenceMs: spawned.inferenceMs + (corrected.inferenceMs ?? 0),
+        outputBytes: spawned.outputBytes + (corrected.outputBytes ?? 0),
+        segmentDiagnosticSummary: "Corrected one mixed control batch in the same Claude session before executing any VDT calls."
+      });
+    }
     return Object.freeze({
       sessionId: parsed.sessionId,
       inputHash: hashText(input.prompt),
-      outputHash: hashText(JSON.stringify(parsed.turn)),
-      turn: parsed.turn,
+      outputHash: hashText(JSON.stringify(turn)),
+      turn,
       processSpawnCount: spawned.processSpawnCount,
       inferenceMs: spawned.inferenceMs,
       outputBytes: spawned.outputBytes

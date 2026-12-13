@@ -1,5 +1,12 @@
 # Desktop Installation
 
+## Checking for updates
+
+In Help → This installation, choose **Check for updates**. A manual check
+uses the official GitHub repository and offers a link to a complete release.
+Copy the link to open it in a browser. Download and install the appropriate
+package yourself. Offline use does not require an update check.
+
 ## Local harness integration (2026-11-02)
 
 Thirteen current presets and custom ACP/JSONL connections use the managed local runtime. Users install/sign in through official provider tools; VDT does not silently install CLIs or replace account flows. New integrations remain experimental until exact native/CLI versions pass qualification. See [Harness connections](HARNESS_CONNECTIONS.md).

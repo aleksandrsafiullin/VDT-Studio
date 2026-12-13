@@ -14,6 +14,8 @@ vi.mock("@vdt-studio/local-runner/server-runtime", async (original) => ({
 }));
 import { POST } from "./route";
 import { agentExecutionBindingRegistry } from "../../runs/runtime";
+import { AgentExecutionBindingRegistry } from "../../runs/execution-bindings";
+import { createLocalModelAgentBinding } from "../../runs/local-model-bindings";
 const request = (body: unknown, headers: Record<string, string> = {}) => new Request("http://localhost:3000/api/agent/bindings/provider", { method: "POST", headers: { "content-type": "application/json", origin: "http://localhost:3000", host: "localhost:3000", ...headers }, body: JSON.stringify(body) });
 const api = { providerId: "openai_compatible", providerConfig: { model: "api-model", apiKey: "private-test", modelReasoning: "high" } };
 let dataDir: string;
@@ -25,6 +27,63 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); rmSync(dataDir, { recursive: true, force: true }); });
 
 describe("provider model admission boundary", () => {
+  it("selects the exact owned route and never retries legacy after a stale or revoked proof", async () => {
+    const revision = `sha256:${"a".repeat(64)}`;
+    const proof = { providerId: "ollama", modelId: "owned-only", profileVersion: "v1", modelRevision: revision } as const;
+    const definition = createLocalModelAgentBinding("ollama", proof.modelId, revision, false, proof);
+    const transport = vi.fn(), metadata = vi.fn();
+    vi.stubGlobal("fetch", metadata);
+    let available = true;
+    const host = new AgentExecutionBindingRegistry([], {
+      resolveOwnedLocalHttpRoute: (target, selected) => available ? { ...target, ...selected, fetch: transport } : undefined
+    });
+    const verify = vi.spyOn(agentExecutionBindingRegistry, "revalidateLocalRoute").mockImplementation(binding => host.revalidateLocalRoute(binding));
+    const revoke = agentExecutionBindingRegistry.register(definition);
+    const selected = { operation: "admit", providerId: "local_runner", selectLocalBinding: true,
+      providerConfig: { backendId: "ollama", model: proof.modelId, modelReasoning: false } };
+    try {
+      const connection = await POST(request(selected));
+      expect(connection.status).toBe(200);
+      expect(await connection.json()).toMatchObject({ binding: { bindingId: definition.bindingId, modelReasoning: false,
+        admission: { mode: "local", modelRevision: revision, boundary: "on_device" } } });
+      available = false;
+      expect(() => agentExecutionBindingRegistry.resolve(definition.bindingId)).toThrow("cannot verify");
+      expect((await POST(request(selected))).status).toBe(409);
+      available = true;
+      expect(await (await POST(request(selected))).json()).toMatchObject({ binding: { bindingId: definition.bindingId } });
+      revoke();
+      expect((await POST(request(selected))).status).toBe(409);
+      expect(metadata).not.toHaveBeenCalled();
+      expect(transport).not.toHaveBeenCalled();
+    } finally {
+      revoke();
+      verify.mockRestore();
+    }
+  });
+
+  it("checks local model availability and effort on every ordinary selection without accepting client overrides", async () => {
+    const metadata = vi.fn().mockResolvedValueOnce(Response.json({ thinking: { values: [true, false] } }))
+      .mockResolvedValueOnce(Response.json({ thinking: { values: ["high", "low"] } }));
+    vi.stubGlobal("fetch", metadata);
+    const selected = { operation: "admit", providerId: "local_runner", selectLocalBinding: true,
+      providerConfig: { backendId: "ollama", model: "installed-local", modelReasoning: "vdt-fast" } };
+    for (const modelReasoning of [false, "low"]) {
+      const connection = await POST(request(selected));
+      expect(connection.status).toBe(200);
+      expect(await connection.json()).toMatchObject({ binding: { modelReasoning,
+        admission: { mode: "legacy", boundary: "unverified", modelRevision: null } } });
+    }
+    expect((await POST(request({ ...selected, providerConfig: { backendId: "ollama", model: "missing" } }))).status).toBe(400);
+    for (const override of [{ ...api }, { operation: "capabilities" }, { executionMode: "legacy" }, { executionMode: "local" },
+      { providerConfig: { ...selected.providerConfig, backendId: "lm_studio" } }, { adaptiveReasoning: true }]) {
+      expect((await POST(request({ ...selected, ...override }))).status).toBe(400);
+    }
+    expect((await POST(request({ ...selected, enableResearch: true }))).status).toBe(409);
+    vi.stubEnv("VDT_LOCAL_MODEL_AGENT_ENABLED", "false");
+    expect((await POST(request(selected))).status).toBe(409);
+    expect(metadata).toHaveBeenCalledTimes(2);
+  });
+
   it("admits a selected provider from the packaged desktop without a development opt-in", async () => {
     vi.stubEnv("NODE_ENV", "production");
     vi.stubEnv("VDT_MODEL_AGENT_ENABLED", undefined);
@@ -49,6 +108,22 @@ describe("provider model admission boundary", () => {
     const { binding } = JSON.parse(text);
     expect(binding).toMatchObject({ backendId: "openai_compatible", modelId: "api-model", modelReasoning: "high", admission: { mode: "api_keys", boundary: "provider_service", credential: { kind: "session_key" } } });
     expect(agentExecutionBindingRegistry.resolve(binding.bindingId)).toMatchObject({ modelEngineAdapter: { providerConfig: { apiKey: "private-test", reasoningEffort: "high" } } });
+    expect(agentExecutionBindingRegistry.resolve(binding.bindingId)).not.toHaveProperty("modelEngineAdapter.openAiResearchUntil");
+  });
+  it("limits the search grant to the selected Direct OpenAI binding", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ id: "api-model", supported_reasoning_efforts: ["low", "high"] })));
+    const direct = await POST(request({ operation: "admit", ...api, enableResearch: true }));
+    expect(direct.status).toBe(200);
+    const text = await direct.text();
+    expect(text).not.toContain("private-test");
+    expect(text).not.toContain("openAiResearchUntil");
+    const definition = agentExecutionBindingRegistry.resolve(JSON.parse(text).binding.bindingId);
+    expect(definition).toHaveProperty("modelEngineAdapter.openAiResearchUntil", expect.any(Number));
+    const foreign = await POST(request({ operation: "admit", providerId: "anthropic",
+      providerConfig: { apiKey: "other-private-test", model: "other-model" }, enableResearch: true }));
+    expect(foreign.status).toBe(200);
+    const other = agentExecutionBindingRegistry.resolve((await foreign.json()).binding.bindingId);
+    expect(other).not.toHaveProperty("modelEngineAdapter.openAiResearchUntil");
   });
   it("rejects forged Local/API/CLI mode and Local research before any provider request", async () => {
     const fetcher = vi.fn();

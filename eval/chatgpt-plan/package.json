@@ -1,0 +1,14 @@
+{
+  "name": "vdt-chatgpt-plan-probe",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 probe.test.mjs"
+  },
+  "dependencies": {
+    "jose": "6.3.1"
+  }
+}

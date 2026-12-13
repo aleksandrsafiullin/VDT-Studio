@@ -358,6 +358,8 @@ export interface AgentRunRecord {
   completedAt?: string | undefined;
 }
 
+export type AgentRunProgress = Pick<AgentRunRecord, "projectId" | "vdtId" | "conversationId" | "status" | "internalState">;
+
 export interface AgentEventRecord {
   id: string;
   runId: string;
@@ -529,6 +531,10 @@ export interface VdtDatabase {
     patch: Partial<Omit<AgentRunRecord, "id" | "projectId" | "createdAt">>,
     conversation?: AgentConversationProjection
   ): AgentRunRecord;
+  /** Conversation routing only. Do not deserialize the previous run's VDT or replay state. */
+  getAgentRunConversationScope(runId: string): Pick<AgentRunRecord, "projectId" | "vdtId" | "conversationId" | "createdAt"> | null;
+  /** Read the full replay state and workspace scope before persisting a progress event. */
+  getAgentRunProgress(runId: string): AgentRunProgress | null;
   getAgentRun(runId: string): AgentRunRecord | null;
   getAgentRunSupervisorFence(runId: string): { sessionEpoch: number; ownerToken: string; orphanTerminated: boolean } | null;
   listAgentRuns(projectId: string): AgentRunRecord[];

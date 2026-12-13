@@ -1,5 +1,5 @@
 import { assertLocalHttpTarget, LocalHttpRouteError, resolveLocalHttpFetch, type LocalHttpSelection, type ResolveOwnedLocalHttpRoute } from "@vdt-studio/model-bridge";
-import { OllamaProvider, OpenAiCompatibleProvider, type AiCompletionParams, type AiProvider, type OllamaAttemptUsage } from "@vdt-studio/ai-harness";
+import { OllamaProvider, OpenAiCompatibleProvider, type AiCompletionParams, type AiProvider, type OllamaAttemptUsage, type OllamaAttemptTiming } from "@vdt-studio/ai-harness";
 import { createLocalRuntimeContext } from "@vdt-studio/local-runner/server-runtime";
 import { z } from "zod";
 import { PERSONALISATION_PROMPT_RULE } from "@vdt-studio/vdt-core";
@@ -10,6 +10,7 @@ import { isLocalModelAgentBackend } from "./local-model-bindings";
 import { compactLocalModelPrompt, localStructuralRelationshipContext } from "./local-model-context";
 import { prepareOllamaAgentRequest } from "./local-model-budget";
 import { LocalModelOutputSchema, ollamaOutcomeDraftSchema, ollamaOutcomeEvidence, ollamaOutcomeQuestionAuditSchema, ollamaOutcomeQuoteRepairSchema, ollamaOutcomeTurn, ollamaOutcomeWorkbookAuditSchema, ollamaOutcomeWorkbookRepairSchema, type OllamaOutcomeDraft } from "./local-model-output-schema";
+import { QuickEditPlan, type QuickEditPlanScope } from "./ollama-quick-edit";
 import { LocalModelKnowledge } from "./local-model-knowledge";
 import { localModelQuestionReviewPrompt, localModelQuestionReviewSchema, restoreLocalModelQuestionReview } from "./local-model-question-review";
 import { restoreNativeLocalModelOutput } from "./local-model-output-projection";
@@ -74,13 +75,13 @@ const correctableOutcomeResults = new Set(["OUTCOME_QUOTE_UNVERIFIED", "OUTCOME_
 
 const OLLAMA_FOCUSED_TURN = `Return one compact JSON object matching the native format. When the format calls for an opening, briefly describe the user's goal in their language. Otherwise assistantMessage is null. Keep sessionState under 512 characters. Use exact current tool, node and scenario IDs and only up-to-date results. Get additional argument schemas with tools.describe. Unknown values are null; zero is valid. Treat only the user request and submitted answers, including confirmedKnowledge.recentUserAnswers, as user statements. Ask only for a missing fact or relationship that changes the result. Keep routine validation and tool choices in the agent. Follow Gateway approval and revision results. When the requested work is done, call run.request_finish alone, then use its exact finishReceiptId for final. ${PERSONALISATION_PROMPT_RULE}`;
 
-const OLLAMA_WORKSPACE_PROMPT = `Work in the user's current VDT. Preserve its graph, formulas, units and baseline inputs except for edits the user requests. The latest hostObservation has the current graph, scenario IDs and verified diagnostic state. Use vdt.probe_factor to calculate the isolated effect of changing an existing input.
+const OLLAMA_WORKSPACE_PROMPT = `Work in the user's current VDT. Preserve its graph, formulas, units and baseline inputs except for edits the user requests. The latest hostObservation has the current graph, scenario IDs and verified diagnostic state. For a requested change to an existing baseline input, call vdt.update_node with its exact nodeId and patch.baselineValue equal to the new absolute value. Verify the saved value and recalculate. A temporary vdt.probe_factor calculation, a scenario, or a version name cannot change the baseline. Use vdt.probe_factor for hypothetical analysis only.
 
 For a named version, use version.edit with kind=save and the requested version name. For a restore, use version.edit with kind=restore and the existing version ID. The tool handles restore approval. For a workbook, use export.excel after the requested version save succeeds. Use hostObservation.requestedWorkbookScenario when present. A workbook scenario is the export target. Keep its overrides unchanged unless the user asks for an edit. When hostObservation.namedWorkbookDelivery is present, follow its nextTool and versionName. A confirmed save or export is complete. Report the requested version and workbook based on the results.
 
 Use scenario.save only for a requested new scenario or override change. Supply the name and absolute input values in overrides [{nodeId, value}]. Use its returned scenarioId for a requested scenario.compare. Read scenario.list for details. Describe scenario.edit for other operations such as rename or removal. A calculable graph alone does not complete a requested workspace action. If export needs correction, keep the successful version save.
 
-When the user supplies measurements for the baseline, fill the existing matching leaves with vdt.fill_input_values_batch and the exact literalUserQuantities quotes. Preserve confirmed decisions, the existing rate basis and graph formula. Model how an existing factor changes the result through the calculation tools. Treat temporary probes as analysis and keep the saved baseline intact. ${AGENT_OUTCOME_PROMPT_RULE}
+When the user supplies measurements for empty baseline inputs, fill the existing matching empty leaves with vdt.fill_input_values_batch and the exact literalUserQuantities quotes. Preserve confirmed decisions, the existing rate basis and graph formula. Model how an existing factor changes the result through the calculation tools. Treat temporary probes as analysis and keep the saved baseline intact. ${AGENT_OUTCOME_PROMPT_RULE}
 
 ${OLLAMA_FOCUSED_TURN}`;
 
@@ -126,7 +127,9 @@ export function createLocalModelAgentProvider(
   definition: StructuredModelAgentExecutionBindingDefinition,
   readWorkingContext?: (() => unknown) | undefined,
   localRoute?: { selection: LocalHttpSelection; resolve: ResolveOwnedLocalHttpRoute },
-  recordAdaptiveRepair?: (receipt: AdaptiveReasoningReceipt) => void
+  recordAdaptiveRepair?: (receipt: AdaptiveReasoningReceipt) => void,
+  readQuickEdit?: () => QuickEditPlanScope | undefined,
+  readOnlyReview = false
 ): AiProvider {
   const backendId = definition.modelEngineAdapter.providerId;
   if (!isLocalModelAgentBackend(backendId)) throw new Error("Unknown local model backend.");
@@ -143,7 +146,11 @@ export function createLocalModelAgentProvider(
   const adaptive = backendId === "ollama" && definition.modelEngineAdapter.adaptiveReasoning
     ? new AdaptiveRunReasoning(definition.modelEngineAdapter.adaptiveReasoning) : undefined;
   let activeRepairUsage: OllamaAttemptUsage[] | undefined;
+  let stage: "admission" | "edit_plan" | "agent" = "agent";
   const ollamaConfig = { ...config, localRoute, prepareAgentRequest: prepareOllamaAgentRequest,
+    ...(process.env.VDT_LOCAL_MODEL_TIMING === "1" ? {
+      observeTiming: (timing: OllamaAttemptTiming) => console.info("vdt.local.timing", JSON.stringify({ stage, ...timing }))
+    } : {}),
     ...(typeof definition.modelReasoning === "boolean" || typeof definition.modelReasoning === "string" ? { think: definition.modelReasoning } : {}),
     ...(adaptive ? { resolveThink: () => adaptive.effective(), observeAttempt: (usage: OllamaAttemptUsage) => activeRepairUsage?.push(usage) } : {})
   };
@@ -151,11 +158,15 @@ export function createLocalModelAgentProvider(
     ? new OllamaProvider(ollamaConfig)
     : new OpenAiCompatibleProvider({ ...config, timeoutMs: 180_000, retainInitialContext: true,
       ...(typeof definition.modelReasoning === "string" ? { reasoningEffort: definition.modelReasoning } : {}) });
+  // A separately constructed reviewer has no tool catalog, working history or
+  // turn conversion. The transport still enforces the pinned local route.
+  if (readOnlyReview) return provider;
   const nativeSchema = new LocalModelOutputSchema();
   const knowledge = new LocalModelKnowledge();
   let rejectedPlanCandidate: { call: VdtGatewayToolCall; rootNodeId: string; revision: number; skillReceiptId: string } | undefined;
   let planCorrectionUsed = false;
   const automaticAdmission = new OllamaAutomaticAdmission();
+  const quickEdit = new QuickEditPlan();
   return {
     id: backendId,
     name: manifest.label,
@@ -174,6 +185,7 @@ export function createLocalModelAgentProvider(
         knowledge.observePrompt(params.userPrompt);
         const initialBrief = knowledge.originalBrief();
         const steeredRequest = automaticAdmission.steeredRequest();
+        const unconfirmedAssistantOptions = steeredRequest === undefined ? knowledge.unconfirmedAssistantOptions() : undefined;
         const originalBrief = steeredRequest !== undefined && initialBrief
           ? { ...initialBrief, prompt: steeredRequest, businessContext: steeredRequest } : initialBrief;
         const rawWorkingContext = readWorkingContext?.();
@@ -208,10 +220,30 @@ export function createLocalModelAgentProvider(
           ? rejectedPlanResult(params.userPrompt, precedingPlan.call.externalCallId) : undefined;
         let localSchema = nativeSchema.forPrompt(schema, params.userPrompt, workingContext, rejection ? "plan_correction" : undefined);
         let discoveryOnly = false;
+        if (readQuickEdit) {
+          const next = await quickEdit.next({
+            prompt: params.userPrompt, read: readQuickEdit, schema: nativeSchema,
+            ready: observation?.projectReadyForFinish === true, pendingAdmission: admissionPending,
+            signal: params.signal,
+            infer: async ({ schema, systemPrompt, userPrompt }) => {
+              stage = "edit_plan";
+              return new OllamaProvider(ollamaConfig).completeStructured({
+                ...params, model: definition.modelId, schema, outputJsonSchema: schema,
+                maxTokens: Math.min(definition.modelEngineAdapter.maxTokens ?? 2048,
+                  (adaptive?.effective() ?? definition.modelReasoning) === false ? 96 : 2048),
+                temperature: 0, systemPrompt, userPrompt
+              });
+            }
+          });
+          if (next) return next as TOutput;
+        }
+        stage = admissionPending ? "admission" : "agent";
         if (admissionPending) {
           return await automaticAdmission.decide(params, initialBrief, observation?.outcomeAdmissionInstruction,
-            nativeSchema.admits(PROPOSE_OUTCOME), nativeSchema.admits("user.ask"), () => new OllamaProvider(ollamaConfig),
-            definition.modelId, definition.modelEngineAdapter.maxTokens, definition.modelEngineAdapter.temperature) as TOutput;
+            nativeSchema.admits(PROPOSE_OUTCOME),
+            nativeSchema.admits("user.ask") && !observation?.focusedBaselineEdit, () => new OllamaProvider(ollamaConfig),
+            definition.modelId, definition.modelEngineAdapter.maxTokens, definition.modelEngineAdapter.temperature,
+            unconfirmedAssistantOptions) as TOutput;
         }
         const relationship = brief?.outcome === "structural_model"
           ? localStructuralRelationshipContext(params.userPrompt, workingContext, brief) : undefined;
@@ -233,7 +265,8 @@ export function createLocalModelAgentProvider(
           };
           for (const retry of [false, true]) {
             const assessment = await assess(ollamaRelationshipAssessmentSchema, OLLAMA_STRUCTURAL_RELATIONSHIP_PROMPT, {
-              ...context, ...(retry ? { correction: "Choose a supported assessment and use exact user wording for a stated relationship." } : {})
+              ...context, unconfirmedAssistantOptions,
+              ...(retry ? { correction: "Choose a supported assessment and use exact user wording for a stated relationship." } : {})
             });
             const decision = ollamaRelationshipDecision(assessment, sources);
             if (!decision && !retry) continue;
@@ -295,6 +328,7 @@ export function createLocalModelAgentProvider(
         const skillPrompt = resolvingStructuralSkill ? JSON.stringify({
           exchangeId: typeof params.input === "object" && params.input && "exchangeId" in params.input ? params.input.exchangeId : undefined,
           originalBrief: brief,
+          unconfirmedAssistantOptions,
           latestUserInstruction: knowledge.latestScopeInstruction(),
           confirmedKnowledge: {
             recentUserAnswers: confirmedKnowledge.recentUserAnswers,
@@ -313,6 +347,7 @@ export function createLocalModelAgentProvider(
         }) : undefined;
         const selectedPlanPrompt = selectedPlan ? JSON.stringify({
           ...selectedPlan,
+          unconfirmedAssistantOptions,
           latestUserInstruction: knowledge.latestScopeInstruction(),
           hostObservation: { rootNodeId: initialStructuralRootId, revision: working?.revision,
             ...(Array.isArray(working?.nodes) ? { nodeColumns: working.nodeColumns, nodes: working.nodes } : {}) },
@@ -322,17 +357,28 @@ export function createLocalModelAgentProvider(
             literalUserQuantitiesTruncated: confirmedKnowledge.literalUserQuantitiesTruncated },
           toolSchemasAvailable: callableTools
         }) : undefined;
+        // Automatic admission uses a separate provider. Carry the original
+        // request into the edit instead of relying on history from that call.
+        // On a mismatch or rejection the ordinary full tool context is retained.
+        const focused = working?.focusedBaselineEdit && callableTools.length === 1
+          && (callableTools[0] === "vdt.update_node" || callableTools[0] === "run.request_finish")
+          ? { revision: working.revision, focusedBaselineEdit: working.focusedBaselineEdit,
+            projectReadyForFinish: working.projectReadyForFinish, calculation: working.calculation,
+            rootNodeId: working.rootNodeId, personalisation: working.personalisation } : undefined;
         const nativeParams = {
           ...params, model: definition.modelId, schema: localSchema,
           // Ollama's prediction budget includes private reasoning as well as
           // the compact JSON response; do not exhaust it before the action.
-          maxTokens: Math.min(definition.modelEngineAdapter.maxTokens ?? (definition.modelReasoning === false ? 4_096 : 8_192), 32_768),
+          maxTokens: Math.min(definition.modelEngineAdapter.maxTokens ?? (definition.modelReasoning === false ? 4_096 : 8_192),
+            focused && definition.modelReasoning === false ? 768 : 32_768),
           // A generic cloud-oriented 0.2 fallback is not the selected local
           // model's sampling policy. Keep explicit binding overrides only.
           temperature: definition.modelEngineAdapter.temperature,
           userPrompt: skillPrompt ?? selectedPlanPrompt ?? withWorkingContext(compactLocalModelPrompt(params.userPrompt, focusedPrompt ? new Set(callableTools) : undefined),
-            observedContext, callableTools, confirmedKnowledge, brief),
-          systemPrompt: selectedPlan ? OLLAMA_FIRST_SELECTED_PLAN : resolvingStructuralSkill ? OLLAMA_STRUCTURAL_SKILL_PROMPT
+            focused ?? observedContext, callableTools, confirmedKnowledge, brief, unconfirmedAssistantOptions),
+          systemPrompt: focused
+            ? "Check the explicit baseline edit in the original request against hostObservation.focusedBaselineEdit. Use vdt.update_node with patch.baselineValue in the input unit. Ask if ambiguous or units differ. Once the requested value is present, request finish. " + OLLAMA_FOCUSED_TURN
+            : selectedPlan ? OLLAMA_FIRST_SELECTED_PLAN : resolvingStructuralSkill ? OLLAMA_STRUCTURAL_SKILL_PROMPT
             : planningWithoutSpecialist ? OLLAMA_FIRST_STRUCTURAL_PLAN : focusedPrompt ?? OLLAMA_MODEL_AGENT_SYSTEM_PROMPT
         };
         let canRepairEnvelope = true;
@@ -500,7 +546,7 @@ class OllamaAutomaticAdmission {
 
   async decide<TInput>(params: AiCompletionParams<TInput>, originalBrief: Record<string, unknown> | undefined, instruction: unknown,
     allowProposal: boolean, allowQuestion: boolean, createProvider: () => OllamaProvider, model: string,
-    maxTokens: number | undefined, temperature: number | undefined) {
+    maxTokens: number | undefined, temperature: number | undefined, unconfirmedAssistantOptions: Record<string, unknown> | undefined) {
     const prompt = z.object({ exchangeId: z.string().regex(/^[A-Za-z0-9_.:-]{1,100}$/u), delta: z.record(z.string(), z.unknown()) })
       .parse(JSON.parse(params.userPrompt));
     this.request ??= typeof originalBrief?.prompt === "string" ? originalBrief.prompt : undefined;
@@ -545,6 +591,7 @@ class OllamaAutomaticAdmission {
       workspaceOperation: originalBrief?.mode,
       submittedRequest: this.request,
       submittedAnswers: recentAnswers,
+      unconfirmedAssistantOptions: this.steered ? undefined : unconfirmedAssistantOptions,
       evidence
     };
     const complete = async <T extends z.ZodType>(responseSchema: T, review?: unknown,
@@ -760,14 +807,22 @@ function withEnvelopeRepair(prompt: string): string {
   return `${prompt}\n\n${instruction}`;
 }
 
-function withWorkingContext(prompt: string, workingContext: unknown, toolSchemasAvailable: string[], knowledge: Record<string, unknown>, originalBrief?: Record<string, unknown>): string {
+function withWorkingContext(prompt: string, workingContext: unknown, toolSchemasAvailable: string[], knowledge: Record<string, unknown>,
+  originalBrief?: Record<string, unknown>, unconfirmedAssistantOptions?: Record<string, unknown>): string {
   let input: unknown;
   try { input = JSON.parse(prompt); } catch { return prompt; }
   const compactKnowledge = { ...knowledge };
   if (workingContext && typeof workingContext === "object" && "literalUserQuantities" in workingContext
     && Array.isArray(workingContext.literalUserQuantities)) delete compactKnowledge.literalUserQuantities;
   return JSON.stringify({ ...(input as Record<string, unknown>), toolSchemasAvailable,
-    ...(originalBrief?.outcome === "structural_model" ? { originalBrief: originalBrief.prompt === originalBrief.businessContext
+    // Explicit starts already include the options in the opening delta.
+    unconfirmedAssistantOptions: (input as { delta?: { type?: string } })?.delta?.type === "initial_context" ? undefined : unconfirmedAssistantOptions,
+    // Automatic admission and the optional edit plan use separate providers.
+    // The workspace provider can start with only a receipt and a cursor.
+    ...(originalBrief && (originalBrief.outcome === "structural_model"
+      || (originalBrief.mode === "continue_project" && originalBrief.outcomeSelection === "automatic")
+      || (workingContext && typeof workingContext === "object" && "focusedBaselineEdit" in workingContext))
+      ? { originalBrief: originalBrief.prompt === originalBrief.businessContext
       ? { ...originalBrief, businessContext: undefined } : originalBrief } : {}),
     ...(Object.keys(compactKnowledge).length ? { confirmedKnowledge: compactKnowledge } : {}),
     ...(workingContext ? { hostObservation: workingContext } : {}),

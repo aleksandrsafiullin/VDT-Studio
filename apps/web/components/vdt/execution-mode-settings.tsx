@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useId, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { ByokGateway, ByokProtocol } from "@/lib/execution-mode-catalog";
 import { appleIsExpected } from "@/lib/apple-first-launch";
 import { hasLocalAiUi, resolveVdtAppMode } from "@/lib/app-mode";
@@ -40,9 +40,13 @@ export function ExecutionModeSettings() {
     ? `API keys · ${PROTOCOL_LABELS[executionSettings.byokProtocol ?? "openai"]} · ${GATEWAY_LABELS[executionSettings.byokGateway ?? "none"]}`
     : activeTab === "cli_subscriptions" ? "CLI subscriptions · Provider account" : "Local runtime · Offline configuration unverified";
 
-  useEffect(() => {
-    if (!localExecutionAvailable && !appleExpected && executionSettings.executionMode !== "byok") setExecutionCategory("byok");
-  }, [localExecutionAvailable, appleExpected, executionSettings.executionMode, setExecutionCategory]);
+  if (!localExecutionAvailable && (appleExpected || executionSettings.executionMode !== "byok")) {
+    return <div className="space-y-3 text-sm">
+      <p data-testid="hosted-web-local-ai-note">Your selected connection needs VDT Studio Desktop. You can keep editing the tree here.</p>
+      <p>Using an API key sends chat context to your provider and may incur charges.</p>
+      <button type="button" className="font-medium underline" onClick={() => setExecutionCategory("byok")}>Switch to API keys</button>
+    </div>;
+  }
 
   function handleTabKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
     const index = tabs.findIndex((tab) => tab.id === activeTab);

@@ -159,6 +159,15 @@ export async function openSmartPanel(page: Page, rootId = "measured_output") {
   await page.mouse.move(12, 12); await rail.hover({ timeout: 10_000 }); const panel = page.getByTestId("smart-kpi-panel"); await expect(panel).toBeVisible(); return panel;
 }
 
+/** Cold fixture only. A warm panel must be usable without another paid request. */
+export async function prepareSmartPanel(page: Page, targetNodeId = "measured_output") {
+  const panel = await openSmartPanel(page, targetNodeId);
+  const prepare = panel.getByRole("button", { name: "Prepare", exact: true });
+  await expect(prepare).toBeEnabled();
+  await prepare.click();
+  return panel;
+}
+
 export async function waitForSmartAddition(page: Page) {
   await expect(page.getByTestId("smart-kpi-panel")).toHaveCount(0);
   const notice = page.getByTestId("smart-kpi-undo-notice");

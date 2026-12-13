@@ -4,7 +4,7 @@ import { constants } from "node:fs";
 import { open, realpath } from "node:fs/promises";
 import { isAbsolute, normalize } from "node:path";
 
-export const APPLE_FOUNDATION_MODELS_PROTOCOL_VERSION = 1;
+export const APPLE_FOUNDATION_MODELS_PROTOCOL_VERSION = 2;
 const PROFILE = "vdt-native-guided-v1";
 const MODEL = "SystemLanguageModel.default";
 const MAX_REQUEST_BYTES = 64 * 1024;
@@ -17,6 +17,21 @@ export interface AppleModelIdentity {
   readonly osBuild: string;
   readonly profile: typeof PROFILE;
   readonly modelRevision: null;
+  /** Omitted when the OS or the SDK does not expose the native variant. */
+  readonly variant?: { readonly id: "core3" | "coreAdvanced3"; readonly displayName: string };
+}
+
+/** Keep in sync with the helper's native token accounting. Other context
+ * sizes require a reviewed budget before they can be used for generation. */
+export function appleContextProfile(contextSize: number) {
+  if (contextSize !== 4_096 && contextSize !== 8_192) return undefined;
+  return { contextSize, maxOutputTokens: contextSize / 4 };
+}
+
+export function sameAppleModelIdentity(left: AppleModelIdentity, right: AppleModelIdentity): boolean {
+  return left.model === right.model && left.osBuild === right.osBuild && left.profile === right.profile
+    && left.modelRevision === right.modelRevision && left.variant?.id === right.variant?.id
+    && left.variant?.displayName === right.variant?.displayName;
 }
 
 export interface AppleModelCapability {
@@ -45,6 +60,7 @@ export interface AppleGuidedField {
 export interface AppleCompletionRequest {
   readonly locale: string;
   readonly expectedIdentity: AppleModelIdentity;
+  readonly expectedContextSize: number;
   readonly prompt: string;
   readonly schema: Extract<AppleGuidedShape, { kind: "object" }>;
   readonly maxOutputTokens: number;
@@ -68,6 +84,8 @@ const nativeErrors = {
   apple_intelligence_disabled: "Apple Intelligence is disabled.",
   model_not_ready: "The Apple model is not ready.",
   unsupported_locale: "The Apple model does not support the selected locale.",
+  unsupported_variant: "This Apple model variant is not supported in this build.",
+  unsupported_context: "This Apple model context size is not supported in this build.",
   stale_identity: "The Apple model execution identity changed.",
   token_api_unavailable: "The Apple SDK cannot verify this request's context budget.",
   context_exceeded: "The Apple model request exceeds the available context.",
@@ -108,7 +126,7 @@ interface AppleTransportOptions {
 
 type WireRequest =
   | { readonly op: "capabilities"; readonly locale: string }
-  | (Pick<AppleCompletionRequest, "locale" | "expectedIdentity" | "prompt" | "schema" | "maxOutputTokens"> & { readonly op: "generate" });
+  | (Pick<AppleCompletionRequest, "locale" | "expectedIdentity" | "expectedContextSize" | "prompt" | "schema" | "maxOutputTokens"> & { readonly op: "generate" });
 
 /** Private single-flight owner. The helper runner accepts exactly one bounded
  * request per process, and only an exited child can release the execution slot. */
@@ -129,7 +147,7 @@ export class AppleFoundationModelsTransport {
   async discover(locale: string, signal?: AbortSignal): Promise<AppleModelCapability> {
     validateLocale(locale);
     const capability = await this.#request({ op: "capabilities", locale }, 10_000, signal);
-    if (!record(capability) || capability.locale !== locale || !isIdentity(capability.identity)
+    if (!record(capability) || capability.locale !== locale || !isAppleModelIdentity(capability.identity)
       || !positiveInteger(capability.contextSize, 131_072) || typeof capability.tokenBudgetVerified !== "boolean") {
       throw new AppleTransportError("helper_protocol");
     }
@@ -143,21 +161,27 @@ export class AppleFoundationModelsTransport {
 
   async complete<T>(request: AppleCompletionRequest, validateCanonical: (proposal: unknown) => T): Promise<AppleCompletion<T>> {
     validateLocale(request.locale);
-    if (!isIdentity(request.expectedIdentity) || typeof request.prompt !== "string"
+    if (!isAppleModelIdentity(request.expectedIdentity) || typeof request.prompt !== "string"
       || request.prompt.trim().length === 0 || Buffer.byteLength(request.prompt) > 48 * 1024
       || !positiveInteger(request.maxOutputTokens, 2_048) || !positiveInteger(request.timeoutMs, MAX_TIMEOUT_MS)
       || request.schema?.kind !== "object") {
       throw new AppleTransportError("invalid_request");
     }
+    const budget = appleContextProfile(request.expectedContextSize);
+    if (!budget) throw new AppleTransportError("unsupported_context");
+    if (request.maxOutputTokens > budget.maxOutputTokens) throw new AppleTransportError("context_exceeded");
     validateShape(request.schema);
     const result = await this.#request({
       op: "generate", locale: request.locale, expectedIdentity: request.expectedIdentity,
-      prompt: request.prompt, schema: request.schema, maxOutputTokens: request.maxOutputTokens
+      expectedContextSize: request.expectedContextSize, prompt: request.prompt, schema: request.schema, maxOutputTokens: request.maxOutputTokens
     }, request.timeoutMs, request.signal);
-    if (!record(result) || !isIdentity(result.identity) || result.identity.osBuild !== request.expectedIdentity.osBuild
+    if (!record(result) || !isAppleModelIdentity(result.identity) || result.locale !== request.locale
       || !positiveInteger(result.contextSize, 131_072) || !positiveInteger(result.inputTokens, result.contextSize)
       || result.inputTokens + request.maxOutputTokens > result.contextSize || !record(result.proposal)) {
       throw new AppleTransportError("helper_protocol");
+    }
+    if (!sameAppleModelIdentity(result.identity, request.expectedIdentity) || result.contextSize !== budget.contextSize) {
+      throw new AppleTransportError("stale_identity");
     }
     if (request.signal?.aborted) throw new AppleTransportError("cancelled");
     let value: T;
@@ -290,9 +314,14 @@ function positiveInteger(value: unknown, max: number): value is number {
   return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= max;
 }
 
-function isIdentity(value: unknown): value is AppleModelIdentity {
-  return record(value) && Object.keys(value).length === 4 && value.model === MODEL && value.profile === PROFILE
-    && value.modelRevision === null && typeof value.osBuild === "string" && /^[\x20-\x7e]{1,120}$/.test(value.osBuild);
+export function isAppleModelIdentity(value: unknown): value is AppleModelIdentity {
+  if (!record(value) || value.model !== MODEL || value.profile !== PROFILE || value.modelRevision !== null
+    || typeof value.osBuild !== "string" || !/^[\x20-\x7e]{1,120}$/.test(value.osBuild)) return false;
+  if (!Object.hasOwn(value, "variant")) return Object.keys(value).length === 4;
+  const variant = value.variant;
+  return Object.keys(value).length === 5 && record(variant) && Object.keys(variant).length === 2
+    && (variant.id === "core3" || variant.id === "coreAdvanced3")
+    && typeof variant.displayName === "string" && /^[\p{L}\p{N}][\p{L}\p{M}\p{N} .()+-]{0,95}$/u.test(variant.displayName);
 }
 
 function validateLocale(locale: string): void {

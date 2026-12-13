@@ -9,7 +9,7 @@ import { openVdtDatabase, VdtStorageError } from "@vdt-studio/storage";
 import { previewChangeSet, VdtBuilderSession, type VdtChangeSet } from "@vdt-studio/vdt-core";
 import { AgentRunStore, createDefaultToolRegistry, type MutationProposal } from "@vdt-studio/vdt-agent-runtime";
 import { createStorageWriteActor } from "@/app/api/vdt/storage-write-adapter";
-import { createSqliteAgentRunPersistence, loadScopedConversationMessages, resolveCliSessionForbiddenRoots } from "./persistence";
+import { reviewedProjectHash, createLazySqliteAgentRunPersistence, createSqliteAgentRunPersistence, loadScopedConversationMessages, resolveCliSessionForbiddenRoots } from "./persistence";
 
 const tempDirs: string[] = [];
 
@@ -21,6 +21,32 @@ afterEach(() => {
 });
 
 describe("SQLite agent run persistence", { timeout: 30_000 }, () => {
+  it("keeps a generated draft private to the run through recovery and saves the exact reviewed revision once", () => {
+    const root = tempRoot();
+    const database = openVdtDatabase(root, { dataDir: path.join(root, "data") });
+    try {
+      const { store, run, draft } = createDraftRun(database, "tree_review");
+      const vdtId = testStorageVdtId(run.runId, draft);
+      const step = buildAppliedProposal(run.runId, draft, "review");
+      const project = step.previewProject;
+      store.updateRun(run.runId, { treeReview: { status: "staged" }, draftProject: draft });
+      store.updateRun(run.runId, { mutationProposals: [step], draftProject: project });
+      expect(database.getVdt(vdtId)).toBeFalsy();
+      const restored = new AgentRunStore({ persistence: createTestPersistence(database) });
+      expect(restored.getState(run.runId).treeReview).toEqual({ status: "staged" });
+      expect(database.getVdt(vdtId)).toBeFalsy();
+      restored.updateRun(run.runId, { treeReview: { status: "accepted", projectHash: reviewedProjectHash(project) } });
+      restored.updateRun(run.runId, { status: "succeeded" });
+      const [revision] = database.listVdtRevisions(vdtId);
+      expect(database.listVdtRevisions(vdtId)).toHaveLength(1);
+      expect(database.readVdtRevision(revision!)).toEqual(project);
+      expect(() => restored.updateRun(run.runId, { draftProject: draft })).toThrow(/changed after review/);
+      expect(database.listVdtRevisions(vdtId)).toHaveLength(1);
+    } finally {
+      database.close();
+    }
+  });
+
   it("shares an existing run-scoped conversation across distinct bindings and preserves legacy rows on replay", () => {
     const root = tempRoot();
     const dataDir = path.join(root, "data");
@@ -95,6 +121,37 @@ describe("SQLite agent run persistence", { timeout: 30_000 }, () => {
       expect(database.getConversation(conversationId)).toBeNull();
       expect(database.listMessages(conversationId)).toHaveLength(0);
       expect(database.getVdt(otherProjectVdt)?.projectId).toBe(otherProjectId);
+    } finally {
+      database.close();
+    }
+  });
+
+  it.each(["direct", "lazy"])("fills event gaps and ignores retries without reloading the journal (%s)", mode => {
+    const root = tempRoot();
+    const database = openVdtDatabase(root, { dataDir: path.join(root, "data") });
+    try {
+      const persistence = mode === "lazy"
+        ? createLazySqliteAgentRunPersistence(root, { databaseFactory: () => database, actorFactory: testStorageActor })
+        : createTestPersistence(database);
+      const store = new AgentRunStore({ persistence });
+      const run = store.createRun({ mode: "generate_vdt", input: { rootKpi: "Revenue" }, providerId: "mock" });
+      const other = store.createRun({ mode: "generate_vdt", input: { rootKpi: "Cost" }, providerId: "mock" });
+      const list = vi.spyOn(database, "listAgentEvents");
+      const append = (state: typeof run, seq: number, message: string) => persistence.appendEvent({
+        id: `${state.runId}:${seq}`, runId: state.runId, seq, type: "graph_patch", phase: "building_graph",
+        timestamp: state.createdAt, title: "Progress", message
+      }, state);
+      append(run, 3, "third");
+      append(other, 2, "other run");
+      append(run, 1, "first");
+      append(run, 3, "duplicate");
+      append(run, 2, "second");
+      append(run, 1, "late duplicate");
+      expect(list).not.toHaveBeenCalled();
+      expect(database.listAgentEvents(run.runId).map(event => [event.seq, event.message])).toEqual([
+        [1, "first"], [2, "second"], [3, "third"]
+      ]);
+      expect(database.listAgentEvents(other.runId).map(event => event.message)).toEqual(["other run"]);
     } finally {
       database.close();
     }
@@ -407,12 +464,23 @@ describe("SQLite agent run persistence", { timeout: 30_000 }, () => {
       )!
     );
     const nativeWrite = vi.spyOn(storage, "writeWindowsStorageProfileFile").mockImplementation(() => undefined);
+    const bytes = Buffer.from(`${JSON.stringify(previewProject, null, 2)}\n`);
+    const nativeDirectory = {
+      openChild: vi.fn().mockReturnThis(),
+      read: vi.fn().mockReturnValueOnce(Buffer.from("older preview")).mockReturnValue(bytes),
+      close: vi.fn()
+    };
+    const nativeProfile = vi.spyOn(storage, "getWindowsStorageForProfile")
+      .mockReturnValue(nativeDirectory as unknown as storage.WindowsStorageDirectory);
     const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
     Object.defineProperty(process, "platform", { ...platform, value: "win32" });
     try {
       store.updateRun(run.runId, { mutationProposals: [proposal] });
-      expect(nativeWrite).toHaveBeenCalledWith(database.dataDir, persistedProposal!.previewFilePath,
-        Buffer.from(`${JSON.stringify(previewProject, null, 2)}\n`), expect.any(Number));
+      expect(nativeWrite).toHaveBeenCalledWith(database.dataDir, persistedProposal!.previewFilePath, bytes, expect.any(Number));
+      store.updateRun(run.runId, { mutationProposals: [proposal] });
+      expect(nativeWrite).toHaveBeenCalledTimes(1);
+      expect(nativeDirectory.read).toHaveBeenCalledTimes(2);
+      expect(nativeDirectory.close.mock.calls.length).toBe(nativeDirectory.openChild.mock.calls.length);
       const fence = vi.spyOn(database, "getAgentRunSupervisorFence").mockReturnValue({
         sessionEpoch: 2, ownerToken: "unused", orphanTerminated: true
       });
@@ -424,6 +492,7 @@ describe("SQLite agent run persistence", { timeout: 30_000 }, () => {
     } finally {
       Object.defineProperty(process, "platform", platform);
       nativeWrite.mockRestore();
+      nativeProfile.mockRestore();
     }
     database.close();
   });
@@ -1074,6 +1143,102 @@ describe("SQLite agent run persistence", { timeout: 30_000 }, () => {
     );
     expect(database.getAgentRun(continueRun.runId)?.vdtId).toBe(existingVdt.id);
     database.close();
+  });
+
+  it("projects progress without recommitting or rewriting identical previews and repairs missing or changed bytes", () => {
+    const root = tempRoot();
+    const database = openVdtDatabase(root, { dataDir: path.join(root, "data") });
+    const writes = vi.spyOn(fs, "writeFileSync");
+    const nativeWrites = vi.spyOn(storage, "writeWindowsStorageProfileFile");
+    try {
+      const commits = vi.spyOn(database, "commitVdtRevision");
+      const updates = vi.spyOn(database, "updateMutationProposal");
+      const { store, runId, vdtId, proposal } = createLiveEditor(database);
+      const preview = path.join(database.dataDir, database.listMutationProposals(runId)[0]!.previewFilePath!);
+      const previewWrites = () => writes.mock.calls.filter(([file]) => file === preview).length
+        + nativeWrites.mock.calls.filter(([dir, file]) => path.join(dir, file) === preview).length;
+      const original = fs.readFileSync(preview);
+      const head = database.getVdtRevisionHead(vdtId)!;
+      for (let i = 0; i < 3; i++) {
+        store.updateRun(runId, { phase: "applying_graph" });
+        store.appendEvent(runId, { type: "graph_patch", title: "Updated", message: "Checking graph." });
+      }
+      expect(store.getState(runId).workspaceRevision?.head).toEqual(head);
+      expect(database.listAgentEvents(runId)).toHaveLength(3);
+      expect(commits).toHaveBeenCalledTimes(1);
+      expect(updates).toHaveBeenCalledTimes(1);
+      expect(previewWrites()).toBe(1);
+      fs.unlinkSync(preview);
+      store.updateRun(runId, { mutationProposals: [proposal] });
+      expect(fs.readFileSync(preview)).toEqual(original);
+      fs.writeFileSync(preview, Buffer.alloc(original.length));
+      store.updateRun(runId, { phase: "applying_graph" });
+      expect(fs.readFileSync(preview)).toEqual(original);
+      expect(previewWrites()).toBe(4);
+      expect(commits).toHaveBeenCalledTimes(1);
+
+      store.reloadPersistedRun(runId);
+      expect(commits).toHaveBeenCalledTimes(2);
+      store.updateRun(runId, { phase: "applying_graph" });
+      expect(commits).toHaveBeenCalledTimes(3);
+      store.updateRun(runId, { status: "succeeded", project: proposal.previewProject });
+      expect(commits).toHaveBeenCalledTimes(4);
+      store.reloadPersistedRun(runId);
+      expect(commits).toHaveBeenCalledTimes(4);
+      expect(database.listVdtRevisions(vdtId)).toHaveLength(2);
+    } finally {
+      writes.mockRestore();
+      nativeWrites.mockRestore();
+      database.close();
+    }
+  });
+
+  it("revalidates a live editor replay if its durable command changes under the same key", () => {
+    const root = tempRoot();
+    const database = openVdtDatabase(root, { dataDir: path.join(root, "data") });
+    try {
+      const { store, runId, vdtId } = createLiveEditor(database);
+      const internalState = database.getAgentRun(runId)!.internalState!;
+      const replay = internalState.__vdtStorageReplayStateV1 as {
+        proposals: Array<{ command: { intent: { summary: string } } }>;
+      };
+      replay.proposals[0]!.command.intent.summary = "changed under the same key";
+      database.updateAgentRun(runId, { internalState });
+      expect(() => store.updateRun(runId, { phase: "applying_graph" }))
+        .toThrowError(expect.objectContaining({ code: "IDEMPOTENCY_KEY_REUSE" }));
+      expect(database.listVdtRevisions(vdtId)).toHaveLength(2);
+    } finally {
+      database.close();
+    }
+  });
+
+  it("rejects a progress update after an intervening editor commit even with a warm replay tip", () => {
+    const root = tempRoot();
+    const database = openVdtDatabase(root, { dataDir: path.join(root, "data") });
+    try {
+      const { store, runId, vdtId, projectId, proposal } = createLiveEditor(database);
+      const head = database.getVdtRevisionHead(vdtId)!;
+      const runtime = database.getProjectRuntimeState(projectId)!;
+      const winner = database.commitVdtRevision({
+        projectId, vdtId, actor: testStorageActor(projectId),
+        command: {
+          schemaVersion: "revision_commit.v2",
+          expectedActiveRevisionId: head.activeRevisionId,
+          expectedActiveContentIdentity: head.activeContentIdentity,
+          expectedCommitGeneration: head.commitGeneration,
+          expectedRuntimeGeneration: runtime.runtimeGeneration,
+          expectedGenerationVersion: runtime.generationVersion,
+          idempotencyKey: "external-editor",
+          intent: { source: "user", summary: "Manual descendant", validation: null, calculation: null }
+        },
+        project: previewChangeSet(proposal.previewProject, addOperatingHoursChangeSet())
+      });
+      expect(() => store.updateRun(runId, { phase: "applying_graph" }))
+        .toThrowError(expect.objectContaining({ code: "REVISION_CONFLICT" }));
+      expect(database.getVdtRevisionHead(vdtId)).toEqual(winner.head);
+    } finally {
+      database.close();
+    }
   });
 
   it("applies two continue proposals against the persisted head in one updateRun", () => {
@@ -1843,6 +2008,32 @@ describe("SQLite agent run persistence", { timeout: 30_000 }, () => {
     database.close();
   });
 });
+
+function createLiveEditor(database: ReturnType<typeof openVdtDatabase>) {
+  const { store, run, draft, projectId } = createDraftRun(database, "active_editor");
+  store.updateRun(run.runId, { status: "running", draftProject: draft });
+  const vdtId = database.listVdts(projectId)[0]!.id;
+  const head = database.getVdtRevisionHead(vdtId)!;
+  const runtime = database.getProjectRuntimeState(projectId)!;
+  const { runId } = store.createRun({
+    providerId: "mock", mode: "continue_project",
+    input: { project: draft, prompt: "Add working time." },
+    workspace: {
+      projectId, vdtId,
+      expectedRevision: {
+        expectedActiveRevisionId: head.activeRevisionId,
+        expectedActiveContentIdentity: head.activeContentIdentity,
+        expectedCommitGeneration: head.commitGeneration,
+        expectedRuntimeGeneration: runtime.runtimeGeneration,
+        expectedGenerationVersion: runtime.generationVersion
+      }
+    }
+  });
+  store.updateRun(runId, { status: "running", draftProject: draft });
+  const proposal = buildAppliedProposal(runId, draft, "live");
+  store.updateRun(runId, { draftProject: proposal.previewProject, mutationProposals: [proposal] });
+  return { store, runId, vdtId, projectId, proposal };
+}
 
 function createDraftRun(
   database: ReturnType<typeof openVdtDatabase>,

@@ -3,7 +3,7 @@ import { VdtBuilderSession } from "@vdt-studio/vdt-core";
 import { AgentRunStore } from "../run-store";
 import { AgentToolError, type AgentToolContext } from "../tool-registry";
 import { groundedAnswerRecord } from "../chat-messages";
-import { collectLiteralUserQuantities } from "../value-provenance-contract";
+import { collectLiteralUserQuantities, literalUserNumberSpans } from "../value-provenance-contract";
 import { assertUserProvidedValueGrounded, runHasUserAnswerForNode } from "./value-provenance";
 
 describe("value provenance", () => {
@@ -78,6 +78,32 @@ describe("value provenance", () => {
       { value: 10, quote: "10" },
       { value: 10, quote: "15 экскаваторов" }
     ]) expect(() => assertUserProvidedValueGrounded(context, "trucks", evidence)).toThrow(AgentToolError);
+  });
+
+  it.each([
+    ["14 400 USD", 14400, "USD"],
+    ["USD 1\u202f500 per unit", 1500, "USD/item"],
+    ["1\u00a0200\u00a0500,78 EUR", 1200500.78, "EUR"],
+    ["-10\u2009000.50 USD", -10000.5, "USD"]
+  ] as const)("keeps triads in %s together without rewriting the quote", (quote, value, unit) => {
+    const { context, store, runId } = provenanceContext();
+    store.getState(runId).request.input.prompt = quote;
+    expect(collectLiteralUserQuantities([quote])).toMatchObject({ complete: true, quantities: [{ quote, value, unit }] });
+    expect(() => assertUserProvidedValueGrounded(context, "amount", { quote, value })).not.toThrow();
+  });
+
+  it("rejects fragments, reformatted quotes and ungrounded values for amounts with spaces", () => {
+    const { context, store, runId } = provenanceContext();
+    store.getState(runId).request.input.prompt = "По отчёту 14 400 USD.";
+    for (const evidence of [
+      { value: 14, quote: "По отчёту 14" },
+      { value: 400, quote: "400 USD" },
+      { value: 14400, quote: "14400 USD" },
+      { value: 400, quote: "14 400 USD" }
+    ]) expect(() => assertUserProvidedValueGrounded(context, "amount", evidence)).toThrow(AgentToolError);
+    for (const sample of ["14\t400", "14\n400", "14  400", "14 40", "14 4000", "2026 400"]) {
+      expect(literalUserNumberSpans(sample)).toHaveLength(2);
+    }
   });
 
   it("suggests only literal excerpts for the rejected number without interpreting its target", () => {

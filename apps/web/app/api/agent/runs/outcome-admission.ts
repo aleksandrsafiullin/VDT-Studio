@@ -7,6 +7,9 @@ import {
 } from "@vdt-studio/vdt-agent-runtime";
 import { openVdtStorageDatabase } from "../../vdt/storage-database";
 import { toProviderJsonSchema } from "./provider-json-schema";
+import { quickEditGroup } from "./quick-edit-group";
+import { quickEditCandidate, quickEditNeedsCalculation } from "./quick-edit-candidate";
+import { requestedWorkspaceEffects } from "./workspace-completion";
 import { requestedSuccessorWorkbook } from "./workspace-operation-tools";
 
 type WorkbookRevisionReader = Pick<VdtDatabase, "getVdt" | "getVdtRevisionHead" | "getProjectRuntimeState" | "getVdtRevision" | "readVdtRevision">;
@@ -83,6 +86,19 @@ export function registerOutcomeAdmission(tools: ToolRegistry): void {
       const versionName = artifact?.versionName ?? undefined;
       const instruction = currentMessages.filter(message => message.role === "user" && message.kind === "instruction").at(-1);
       const currentInstruction = instruction?.text ?? "";
+      if (state.request.mode === "continue_project" && workspace?.vdtId
+        && artifactProject && !Object.keys(state.answers).length && !state.manualChanges.length) {
+        const edit = quickEditCandidate(currentInstruction, artifactProject, artifactProject, state.request.input.activeScenarioId);
+        const group = !edit && quickEditGroup(currentInstruction, artifactProject, artifactProject, state.request.input.activeScenarioId);
+        if (proposal.outcome === "answer" && (edit || group || requestedWorkspaceEffects(currentInstruction, artifactProject).length)) {
+          throw new AgentToolError("OUTCOME_SCOPE_MISMATCH",
+            "This request contains an explicit workspace edit. Propose a writable outcome or ask for clarification.");
+        }
+        if (proposal.outcome === "structural_model" && ((edit && quickEditNeedsCalculation(currentInstruction)) || (group && group.needsCalculation))) {
+          throw new AgentToolError("OUTCOME_SCOPE_MISMATCH",
+            "The edit explicitly requests a calculated result. Propose a calculated baseline or ask for clarification.");
+        }
+      }
       const successor = state.request.mode === "continue_project" && artifactProject && instruction
         ? requestedSuccessorWorkbook(artifactProject, currentInstruction) : undefined;
       if (successor && instruction && artifactProject) {

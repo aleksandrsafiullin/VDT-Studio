@@ -21,7 +21,7 @@ const focusableSelector = 'button:not(:disabled), input:not(:disabled), textarea
 
 export function SmartKpiPreparationNotice({ reason, limitations }: { reason: string; limitations?: string[] | undefined }) {
   return <div role="status" aria-live="polite" data-testid="smart-kpi-preparation-notice" className="py-2 text-xs text-muted">
-    <p>{reason}</p>
+    <p className="break-words">{reason}</p>
     {limitations?.length ? <details className="mt-1"><summary className="cursor-pointer">Details</summary>
       <ul className="mt-1 list-disc space-y-1 pl-4">{limitations.map((limitation, index) => <li key={index}>{limitation}</li>)}</ul>
     </details> : null}
@@ -193,9 +193,13 @@ export function SmartKpiPanel({ controller, viewportRevision }: { controller: Sm
   const applied = appliedInput === input && controller.mutation?.canUndo === true;
   const preparing = canvasPreview && !sourceProposal && !entry?.dirty && (state.status === "preparing" || controller.admission.status === "preparing" || controller.contextPending);
   const showDefinition = !applied && !preparationMismatch && (!canvasPreview || !!sourceProposal || !!entry?.dirty);
+  const execution = controller.admission.selection?.execution;
+  const prepareNotice = !execution ? "Prepare suggestions for this KPI."
+    : execution.backendId === "apple_foundation_models" ? "Prepare uses Apple on-device for this KPI."
+    : `Prepare sends the KPI context and modelling skill to ${execution.modelId} via ${execution.mode === "api" ? "the configured API. Usage charges may apply." : execution.mode === "cli" ? "the selected CLI. Usage limits may apply." : "the local model connection."}`;
   const statusReason = preparationMismatch ? "A decomposition needs at least two component KPIs. Refresh suggestions."
     : controller.contextError ?? ("reason" in state ? state.reason : state.status === "preparing" || controller.admission.status === "preparing" ? "Preparing suggestions…" :
-      state.status === "idle" ? "Prepare suggestions for this KPI." : "");
+      state.status === "idle" ? prepareNotice : "");
   const actionFeedback = controller.feedback ?? (controller.mutation?.targetNodeId === active.targetNodeId
     && !["failed", "succeeded"].includes(controller.mutation.status) ? controller.mutation.message : undefined);
   const stop = (event: { stopPropagation(): void }) => event.stopPropagation();

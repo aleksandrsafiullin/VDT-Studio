@@ -14,14 +14,14 @@ const excavation = "mining.excavation";
 const haulage = "mining.haulage_truck_cycle";
 const workspace = { projectId: "skill_resolution_project", vdtId: "skill_resolution_tree" };
 
-function skillRun(options: Partial<VdtAgentStartRequest> = {}, assertSkillSelectionScope?: () => void) {
+function skillRun({ legacy = false, ...options }: Partial<VdtAgentStartRequest> & { legacy?: boolean } = {}, assertSkillSelectionScope?: () => void) {
   const store = new AgentRunStore();
   const builder = new VdtBuilderSession();
   builder.createDraft({ rootKpi: "Output", projectTitle: "Output", ...(options.input?.unit ? { unit: options.input.unit } : {}) });
   const state = store.createRun({
     mode: "continue_project", providerId: "model_agent",
     input: { rootKpi: "Output", project: builder.getProject() },
-    skillResolution: { selectionRevision: 0 },
+    ...(legacy ? {} : { skillResolution: { selectionRevision: 0 } }),
     options: { autoApplyPatches: true },
     ...options
   });
@@ -76,7 +76,7 @@ describe("semantic skill selection on the local tool registry", () => {
     expect(await scoped.call("skill.read", { skillId: longId })).toMatchObject({
       ok: true, output: { excerpt: `${longBody.slice(0, 2_396).trimEnd()}...` }
     });
-    const legacy = skillRun({ skillResolution: undefined });
+    const legacy = skillRun({ legacy: true });
     expect(await legacy.call("skill.read", { skillId: regularId })).toMatchObject({
       ok: true, output: { excerpt: `${regularBody.slice(0, 1_797).trimEnd()}...` }
     });
@@ -121,7 +121,7 @@ describe("semantic skill selection on the local tool registry", () => {
     expect(repository.getSelection(workspace.projectId, workspace.vdtId)).toBeFalsy();
     expect(run.builder.getProject()).toEqual(project);
 
-    const legacy = skillRun({ skillResolution: undefined,
+    const legacy = skillRun({ legacy: true,
       input: { rootKpi: "Output", prompt: "Model how panoramic the displayed image remains after adjustment." } });
     expect(await legacy.call("skill.search", { rootKpi: "Displayed image" })).toMatchObject({
       ok: true, output: { candidates: [{ id: "generic.logical_kpi_decomposition", score: 1 }] }

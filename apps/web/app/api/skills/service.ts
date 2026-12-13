@@ -1,5 +1,6 @@
-import { LocalSkillRepository, SkillLibraryError } from "@vdt-studio/storage";
-import { pinAvailableSkill, resolveVdtSkill } from "@vdt-studio/vdt-agent";
+import { LocalSkillRepository, SkillLibraryError, type ProjectRecord, type VdtDatabase } from "@vdt-studio/storage";
+import type { VdtProject } from "@vdt-studio/vdt-core";
+import { pinAvailableSkill, resolveVdtSkill, UNIVERSAL_SKILL_ID } from "@vdt-studio/vdt-agent";
 import { aiRouteGuardStatus, readAiRouteBody } from "@/lib/ai-route-body";
 import { openVdtStorageDatabase } from "../vdt/storage-database";
 import { resolveTrustedStorageWriteMode } from "../vdt/storage-write-adapter";
@@ -22,18 +23,45 @@ export function skillErrorResponse(error: unknown): Response {
   return Response.json({ ok: false, error: { code, message: error instanceof Error ? error.message : "Skill operation failed." } }, { status });
 }
 
-export function requireVdt(projectId: string, vdtId: string) {
+function requireVdtScope(database: VdtDatabase, projectId: string, vdtId: string) {
+  const vdt = database.getVdt(vdtId);
+  const project = database.getProject(projectId);
+  if (!vdt || vdt.projectId !== projectId || !project) throw new SkillLibraryError("VDT_NOT_FOUND", "VDT was not found in this project.");
+  return { project, vdt };
+}
+
+export function requireStoredVdtScope(projectId: string, vdtId: string) {
   const database = openVdtStorageDatabase(process.cwd());
-  try {
-    const vdt = database.getVdt(vdtId);
-    if (!vdt || vdt.projectId !== projectId || !database.getProject(projectId)) throw new SkillLibraryError("VDT_NOT_FOUND", "VDT was not found in this project.");
-    return vdt;
-  } finally { database.close(); }
+  try { return requireVdtScope(database, projectId, vdtId); }
+  finally { database.close(); }
+}
+
+export function requireVdt(projectId: string, vdtId: string) {
+  return requireStoredVdtScope(projectId, vdtId).vdt;
+}
+
+export function preliminarySkillContext(project: Pick<ProjectRecord, "industry" | "description">, model?: Pick<VdtProject, "industry" | "businessContext">) {
+  return project.industry?.trim() || model?.industry?.trim() || model?.businessContext?.trim() || project.description?.trim() || "";
 }
 
 export async function getVdtSkill(projectId: string, vdtId: string, rootKpi?: string) {
-  const vdt = requireVdt(projectId, vdtId);
-  return resolveVdtSkill({ projectId, vdtId, rootKpi: rootKpi ?? vdt.rootKpi ?? vdt.name });
+  const database = openVdtStorageDatabase(process.cwd());
+  try {
+    const { project, vdt } = requireVdtScope(database, projectId, vdtId);
+    const root = rootKpi ?? vdt.rootKpi ?? vdt.name;
+    const repository = new LocalSkillRepository();
+    let model: VdtProject | undefined;
+    if (!project.industry?.trim() && vdt.activeRevisionId) {
+      // Suggested KPI revalidates the selection frequently. Skip snapshot I/O
+      // for explicit and unchanged universal pins, which need no scope check.
+      const current = repository.getSelection(projectId, vdtId);
+      if (!current || (current.source === "auto" && (current.rootKpi !== root || current.skillId !== UNIVERSAL_SKILL_ID))) {
+        const revision = database.getVdtRevision(vdt.activeRevisionId);
+        if (revision?.vdtId === vdtId) model = database.readVdtRevision(revision);
+      }
+    }
+    return resolveVdtSkill({ projectId, vdtId, rootKpi: root, context: preliminarySkillContext(project, model) }, repository);
+  } finally { database.close(); }
 }
 
 export async function setVdtSkill(input: { projectId: string; vdtId: string; skillId: string; version?: number | undefined; expectedRevision: number }) {

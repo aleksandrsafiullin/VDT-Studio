@@ -3,7 +3,8 @@ import path from "node:path";
 import { inflateRawSync } from "node:zlib";
 import { expect, type Page, type Route } from "@playwright/test";
 import { selectCanvasKpi, test, type ProductionWorkspace } from "./workspace-fixture";
-import type { AgentWorkspaceRevision, VdtAgentPublicStartRequest } from "../../packages/vdt-agent-runtime/src/types";
+import type { VdtAgentQuestion } from "../../packages/vdt-agent/src/skill-questions";
+import type { AgentAnswerPayload, AgentWorkspaceRevision, VdtAgentPublicStartRequest } from "../../packages/vdt-agent-runtime/src/types";
 import {
   calculateGraph,
   calculateIsolatedRootEffect,
@@ -480,9 +481,9 @@ function mockRuntimeAfterSmallerStepSnapshot() {
   };
 }
 
-function mockRuntimeNeedsInputSnapshot() {
+function mockRuntimeNeedsInputSnapshot(customQuestions?: VdtAgentQuestion[]) {
   const timestamp = "2026-06-24T10:00:05.000Z";
-  const questions = [
+  const questions: VdtAgentQuestion[] = customQuestions ?? [
     {
       id: "fleet_in_scope",
       question: "What fleet is in scope?",
@@ -606,10 +607,10 @@ function mockRuntimeNeedsInputSnapshot() {
 }
 
 function mockRuntimeRunningAfterAnswersSnapshot(
-  answers: Array<{ questionId: string; fields?: Record<string, string | number>; freeText?: string }> = []
+  answers: AgentAnswerPayload[] = [],
+  base = mockRuntimeNeedsInputSnapshot()
 ) {
   const timestamp = "2026-06-24T10:00:07.000Z";
-  const base = mockRuntimeNeedsInputSnapshot();
   return {
     ...base,
     status: "running",
@@ -1148,8 +1149,8 @@ async function sendMockAgentInstruction(page: Page, prompt: string) {
   await page.getByTestId("agent-send-instruction").click();
 }
 
-async function startMockAgentAwaitingInput(page: Page) {
-  let snapshot = mockRuntimeNeedsInputSnapshot();
+async function startMockAgentAwaitingInput(page: Page, questions?: VdtAgentQuestion[]) {
+  let snapshot = mockRuntimeNeedsInputSnapshot(questions);
   await page.route("**/api/agent/runs", route => {
     if (route.request().method() === "GET") return route.fallback();
     snapshot = { ...snapshot, request: route.request().postDataJSON() };
@@ -1157,7 +1158,7 @@ async function startMockAgentAwaitingInput(page: Page) {
   });
   await page.route(`**/api/agent/runs/${snapshot.runId}`, route => route.fulfill({ json: { ok: true, snapshot } }));
   await sendMockAgentInstruction(page, snapshot.request.input.prompt);
-  await expect(page.getByTestId("agent-answer-field-fleet_in_scope-excavator_count")).toBeVisible();
+  await expect(page.getByTestId("generate-questions")).toBeVisible();
   await expect.poll(async () => (await readPersistedState(page))?.state?.agentRun?.runId).toBe(snapshot.runId);
   return snapshot;
 }
@@ -1475,7 +1476,74 @@ test("submits structured agent answers after reload and shows immediate progress
     }
   ]);
   await expect(page.getByTestId("generate-activity-panel")).toContainText("Reading your answer...");
-  await expect(page.getByTestId("agent-chat-thread")).toContainText("fleet_in_scope");
+  await expect(page.getByTestId("agent-answer-summary")).toContainText("Excavators: 5 units");
+});
+
+test("retains decimal and conditional answers only for the failed question", { tag: "@chromium" }, async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "chromium", "Structured answer retry uses the desktop viewport.");
+  const snapshot = await startMockAgentAwaitingInput(page, [
+    { id: "inputs", question: "Which inputs?", reason: "Use the measured rate.", required: true,
+      answerKind: "field_group", freeTextAllowed: false, fields: [
+        { id: "rate", label: "Rate", kind: "number", required: true },
+        { id: "downtime", label: "Downtime", kind: "number", required: false }
+      ] },
+    { id: "shift", question: "Which shift?", reason: "Select the period.", required: true,
+      answerKind: "single_choice", freeTextAllowed: false, options: [
+        { id: "day", label: "Day", value: "day", revealsFields: [
+          { id: "details", label: "Details", kind: "text", required: true }
+        ] },
+        { id: "night", label: "Night", value: "night" }
+      ] }
+  ]);
+  const submissions: AgentAnswerPayload[][] = [];
+  await page.route(`**/api/agent/runs/${snapshot.runId}/messages`, async route => {
+    const { structuredAnswers } = route.request().postDataJSON();
+    submissions.push(structuredAnswers);
+    if (submissions.length === 1) {
+      await route.fulfill({ status: 503, json: { ok: false, error: "Temporary delivery failure" } });
+      return;
+    }
+    const resumed = mockRuntimeRunningAfterAnswersSnapshot(structuredAnswers, snapshot);
+    const timestamp = "2026-06-24T10:00:08.000Z";
+    await route.fulfill({ json: { ok: true, snapshot: {
+      ...snapshot, updatedAt: timestamp,
+      events: [...resumed.events, { ...snapshot.events[0], id: "second-question", seq: 3, timestamp }],
+      chatMessages: [...resumed.chatMessages, { ...snapshot.chatMessages[2], id: "second-card", createdAt: timestamp }]
+    } } });
+  });
+
+  const card = page.getByTestId("generate-questions").last();
+  const rate = card.getByTestId("agent-answer-field-inputs-rate");
+  const day = card.getByTestId("agent-answer-option-shift-day");
+  const details = card.getByTestId("agent-answer-field-shift-details");
+  const send = card.getByTestId("continue-agent");
+  await rate.fill("2.7");
+  await day.check();
+  await expect(send).toBeDisabled();
+  await details.fill("Team D");
+  await send.click();
+  await expect(page.getByTestId("generate-activity-panel")).toContainText("Temporary delivery failure");
+  expect(submissions[0]).toEqual([
+    { questionId: "inputs", fields: { rate: 2.7 } },
+    { questionId: "shift", selectedOptionIds: ["day"], fields: { details: "Team D" } }
+  ]);
+  await expect(rate).toHaveValue("2.7");
+  await expect(day).toBeChecked();
+  await expect(details).toHaveValue("Team D");
+  await card.getByTestId("agent-answer-option-shift-night").check();
+  await expect(details).toHaveCount(0);
+  await rate.fill("2,7");
+  await card.getByTestId("agent-answer-field-inputs-downtime").fill("0");
+  await send.click();
+  await expect(page.getByTestId("agent-answer-summary")).toContainText("Downtime: 0");
+  expect(submissions[1]).toEqual([
+    { questionId: "inputs", fields: { rate: 2.7, downtime: 0 } },
+    { questionId: "shift", selectedOptionIds: ["night"] }
+  ]);
+  await expect(rate).toBeEnabled();
+  await expect(rate).toHaveValue("");
+  await expect(card.getByTestId("agent-answer-option-shift-night")).not.toBeChecked();
+  await expect(send).toBeDisabled();
 });
 
 test("creates a saved VDT from the project workspace and restores its brief", { tag: "@chromium" }, async ({ page, productionWorkspace }, testInfo) => {

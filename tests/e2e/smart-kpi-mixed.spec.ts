@@ -2,7 +2,7 @@ import { mkdir } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 import { calculateGraph } from "../../packages/vdt-core/src/formula/calculate";
 import { calculateScenarioGraph } from "../../packages/vdt-core/src/scenario/scenario";
-import { createSmartBrowserFixture, openSmartPanel, readSmartBrowserProject, waitForSmartAddition } from "./smart-kpi-fixture";
+import { createSmartBrowserFixture, prepareSmartPanel, readSmartBrowserProject, waitForSmartAddition } from "./smart-kpi-fixture";
 
 const artifacts = process.env.VDT_SMART_E2E_ARTIFACTS ?? "output/smart-kpi-formula-mixed";
 test.beforeAll(async () => { await mkdir(artifacts, { recursive: true }); });
@@ -11,7 +11,7 @@ for (const unknownTargetValue of [false, true]) test(`@chromium illustrative est
   test.setTimeout(180_000);
   const fixture = await createSmartBrowserFixture(page, "ratio", 1, { haulageTarget: true, unknownTargetValue });
   try {
-    const panel = await openSmartPanel(page, fixture.targetNodeId);
+    const panel = await prepareSmartPanel(page, fixture.targetNodeId);
     await expect(panel.getByRole("checkbox", { name: "Use estimates", exact: true })).toBeChecked();
     const before = await readSmartBrowserProject(page);
     const reference = unknownTargetValue ? 0.2 : 4;
@@ -55,7 +55,7 @@ for (const unknownTargetValue of [false, true]) test(`@chromium numeric ratio pr
   test.setTimeout(180_000);
   const fixture = await createSmartBrowserFixture(page, "ratio", 1, { haulageTarget: true, unknownTargetValue });
   try {
-    const panel = await openSmartPanel(page, fixture.targetNodeId), add = panel.getByTestId("smart-kpi-add-selected");
+    const panel = await prepareSmartPanel(page, fixture.targetNodeId), add = panel.getByTestId("smart-kpi-add-selected");
     await expect(panel.getByRole("textbox", { name: "Value for Measured trips", exact: true })).toBeVisible();
     await fixture.waitForPreparationIdle();
     await panel.getByRole("checkbox", { name: "Use estimates", exact: true }).uncheck();
@@ -94,7 +94,7 @@ test("@chromium minimal Smart repairs a historical input type with real Add, rel
   test.setTimeout(180_000);
   const fixture = await createSmartBrowserFixture(page, "formula", 1, { haulageTarget: true, staleInputType: true });
   try {
-    const panel = await openSmartPanel(page, fixture.targetNodeId);
+    const panel = await prepareSmartPanel(page, fixture.targetNodeId);
     await panel.getByRole("checkbox", { name: "Use estimates", exact: true }).uncheck();
     await expect(panel.getByTestId("smart-kpi-add-selected")).toBeDisabled();
     await panel.getByRole("textbox", { name: "Value for QA component A", exact: true }).fill("1");
@@ -139,7 +139,7 @@ test("@chromium mixed partial proposal and own KPI apply one visible formula, pe
   try {
     const target = page.locator(`.react-flow__node[data-id="${fixture.targetNodeId}"]`);
     await target.getByRole("button", { name: "Select Measured moving distance", exact: true }).click();
-    const panel = await openSmartPanel(page, fixture.targetNodeId);
+    const panel = await prepareSmartPanel(page, fixture.targetNodeId);
     await panel.getByRole("checkbox", { name: "Use estimates", exact: true }).uncheck();
     await panel.getByRole("textbox", { name: "Value for QA component A", exact: true }).fill("1");
     await expect(panel.getByTestId("smart-kpi-add-selected")).toBeEnabled();
@@ -252,7 +252,7 @@ test("@chromium formula editor preserves invalid raw text and caret replacement 
   test.setTimeout(150_000);
   const fixture = await createSmartBrowserFixture(page);
   try {
-    const panel = await openSmartPanel(page);
+    const panel = await prepareSmartPanel(page);
     await panel.getByRole("checkbox", { name: "Use estimates", exact: true }).uncheck();
     await panel.getByRole("textbox", { name: "Value for QA component A", exact: true }).fill("25");
     await expect(panel.getByTestId("smart-kpi-add-selected")).toBeEnabled();
@@ -280,7 +280,7 @@ test("@chromium historical context-only proposals remain readable and cannot sil
   test.setTimeout(150_000);
   const fixture = await createSmartBrowserFixture(page, "contextual");
   try {
-    const before = await readSmartBrowserProject(page), panel = await openSmartPanel(page);
+    const before = await readSmartBrowserProject(page), panel = await prepareSmartPanel(page);
     await expect(panel.getByRole("checkbox", { name: "QA availability", exact: true })).toBeVisible();
     await expect(panel.getByTestId("smart-kpi-add-selected")).toBeDisabled();
     await panel.getByText("Edit", { exact: true }).click();

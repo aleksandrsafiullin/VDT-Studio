@@ -12,7 +12,9 @@ import {
   AgentRunStore,
   AgentRunStateSupervisorPersistence,
   createDefaultToolRegistry,
+  registerInputEditsTool,
   createVdtAgentRuntime,
+  resolveResearchProviderFromEnv,
   type AgentDecisionProvider,
   type AgentExecutionEngine,
   type AgentExecutionSummaryV2,
@@ -49,13 +51,14 @@ import {
   type LegacyModelAgentExecutionBindingDefinition
 } from "./execution-bindings";
 import { TARGET_MODEL_AGENT_TOOLS, modelAgentToolCatalogHash, registerModelAgentSchemaTool } from "./model-agent-tool-catalog";
-import { cliSessionModelBindingId } from "./cli-session-model-binding";
+import { createCliQuickEdit } from "./cli-quick-edit";
+import { WarmCliPool, isolatedCliReview, type CliWorkerProfile } from "./warm-cli-pool";
+import { cliSessionModelBindingId, matchesCliSessionBinding } from "./cli-session-model-binding";
 import { LocalModelAgentBindingRegistrar, localModelAgentBindingsEnabled } from "./local-model-bindings";
 import { registerOutcomeAdmission } from "./outcome-admission";
 import { registerWorkspaceOperationTools } from "./workspace-operation-tools";
 import { registerEditorHandoffTools } from "./editor-handoff-tools";
 import { retainedDatasetProvider } from "./dataset-provider";
-import { resolveSessionAwareResearch } from "./session-research";
 import { createPackagedCursorBinding, packagedCursorActivations } from "./packaged-cursor-binding";
 import { standardPackagedCursorProfile, type PackagedCursorAuthStatus } from "./packaged-cursor-profile";
 
@@ -68,6 +71,9 @@ const runtimeGlobal = globalThis as typeof globalThis & {
   __vdtSqliteBackedAgentRunStores?: WeakSet<AgentRunStore>;
   __vdtAgentSupervisorReadAuthorities?: WeakMap<AgentRunStore, AgentSupervisorPersistence>;
   __vdtExternalAgentEngines?: Map<string, AgentExecutionEngine>;
+  __vdtWarmCliPool?: WarmCliPool;
+  __vdtActiveCliPlans?: Set<string>;
+  __vdtWarmCliProfiles?: WeakMap<AgentExecutionEngine, CliWorkerProfile>;
   __vdtCursorSessionBindingProbe?: Promise<void>;
   __vdtPackagedCursorConnection?: PackagedCursorConnection;
   __vdtCliSessionRegistrationOutcomes?: Map<CliSessionRegistrarKey, CliSessionRegistrationOutcome>;
@@ -131,6 +137,7 @@ export const agentRuntime =
 
 registerWorkspaceOperationTools(agentRuntime.tools, undefined, readScenarioRevision);
 registerOutcomeAdmission(agentRuntime.tools);
+registerInputEditsTool(agentRuntime.tools);
 registerEditorHandoffTools(agentRuntime.tools);
 registerModelAgentSchemaTool(agentRuntime.tools);
 
@@ -168,6 +175,16 @@ export const agentExecutionBindingRegistry =
   });
 
 const externalAgentEngines = runtimeGlobal.__vdtExternalAgentEngines ?? new Map<string, AgentExecutionEngine>();
+// Next loads separate route modules. Use the same host lifetime as the engine
+// registry so a selection in /bindings/warm reaches the actual /runs worker.
+const warmPool = runtimeGlobal.__vdtWarmCliPool ??= new WarmCliPool();
+const activeCliPlans = runtimeGlobal.__vdtActiveCliPlans ??= new Set<string>();
+export const hasCliEditPlan = (runId: string) => activeCliPlans.has(runId);
+const warmProfiles = runtimeGlobal.__vdtWarmCliProfiles ??= new WeakMap<AgentExecutionEngine, CliWorkerProfile>();
+export function boundCliReview(engine: AgentExecutionEngine, modelId: string) {
+  const profile = warmProfiles.get(engine);
+  return profile && isolatedCliReview(profile, modelId);
+}
 const localModelBindingRegistrar = new LocalModelAgentBindingRegistrar(
   agentExecutionBindingRegistry,
   modelAgentToolCatalogHash(agentRuntime.tools)
@@ -190,6 +207,22 @@ if (process.env.NODE_ENV !== "production" || standardCursorProfile) {
 export const CURSOR_SESSION_EXECUTION_BINDING_ID = "cursor_session_canary";
 export const CODEX_SESSION_EXECUTION_BINDING_ID = "codex_session_canary";
 export const CLAUDE_SESSION_EXECUTION_BINDING_ID = "claude_session_canary";
+
+export async function selectWarmCliBinding(bindingId: string | null): Promise<boolean> {
+  if (bindingId === null) return warmPool.select();
+  if (!isCliSessionCanaryEnabled() || !resolveTrustedStorageWriteMode() || process.env.VDT_CLI_WARM_ENABLED === "false") return false;
+  // The client already resolved the exact binding via GET /runs. Never run
+  // provider discovery or trust caller-provided model, executable or auth.
+  const engine = externalAgentEngines.get(bindingId);
+  const profile = engine && warmProfiles.get(engine);
+  if (!profile) return false;
+  const definition = agentExecutionBindingRegistry.resolve(bindingId);
+  const base = profile.slug === "claude" ? CLAUDE_SESSION_EXECUTION_BINDING_ID : CODEX_SESSION_EXECUTION_BINDING_ID;
+  if (!isExternalCliExecutionBinding(definition)
+    || definition.capability.backendId !== `${profile.slug}_subscription`
+    || !matchesCliSessionBinding(bindingId, base, definition.modelId, definition.reasoningEffort)) return false;
+  return warmPool.select(profile, definition.modelId);
+}
 
 export async function ensureServerManagedExecutionBindings(): Promise<void> {
   if (localModelAgentBindingsEnabled()) await localModelBindingRegistrar.refresh();
@@ -462,7 +495,7 @@ export function createAgentToolRegistryFromEnv(
   env: ResearchProviderEnv = process.env,
   options: ResearchProviderResolverOptions = {}
 ): ToolRegistry {
-  const researchProvider = resolveSessionAwareResearch(env, options);
+  const researchProvider = resolveResearchProviderFromEnv(env, options);
   return createDefaultToolRegistry({ researchProvider, datasetProvider:retainedDatasetProvider });
 }
 
@@ -658,16 +691,18 @@ async function registerCodexSessionCanary(bridge: ModelBridgeNode): Promise<CliS
       executable, validatedCliVersion: cliVersion, reasoningEffort,
       timeoutMs: readPositiveIntegerEnv("VDT_CODEX_SESSION_SEGMENT_TIMEOUT_MS", 180_000)
     });
-    return new CodexResumeCheckpointEngine({
+    const profile: CliWorkerProfile = {
+      slug: "codex", transport, credentials: codexCredentialEnvironment, forbiddenRoots: resolveCliSessionForbiddenRoots
+    };
+    const engine = new CodexResumeCheckpointEngine({
       transport, cliVersion, toolCatalogHash,
       allowedToolNames: TARGET_MODEL_AGENT_TOOLS,
       enableUnverifiedCanary: true,
-      sessionEnvironmentFactory: async ({ binding, recovery }) => createCliSessionEnvironment({
-        bindingId: binding.bindingId, slug: "codex", recovery,
-        credentialEnvironment: codexCredentialEnvironment(), preauthorizeEmptyWorkspace: false
-      }),
+      sessionEnvironmentFactory: (input) => cliWorkerEnvironment(profile, input),
       resolveBinding: resolveDurableSessionBinding
     });
+    warmProfiles.set(engine, profile);
+    return engine;
   }
   const engine = createEngine();
   const reasoningEngines = new Map<ReasoningEffort, AgentExecutionEngine>();
@@ -724,26 +759,27 @@ async function registerClaudeSessionCanary(bridge: ModelBridgeNode): Promise<Cli
   if (!detection.installed || !detection.executable || !detection.version) return "absent";
 
   const { executable, version: cliVersion } = detection;
-  const createEngine = (reasoningEffort?: ClaudeReasoningEffort) => new ClaudeResumeCheckpointEngine({
-    transport: new ClaudeResumeCheckpointTransport({
+  function createEngine(reasoningEffort?: ClaudeReasoningEffort) {
+    const transport = new ClaudeResumeCheckpointTransport({
       executable,
       ...(reasoningEffort ? { reasoningEffort } : {}),
       validatedCliVersion: cliVersion,
       timeoutMs: readPositiveIntegerEnv("VDT_CLAUDE_SESSION_SEGMENT_TIMEOUT_MS", 180_000)
-    }),
-    cliVersion: cliVersion,
-    toolCatalogHash: modelAgentToolCatalogHash(agentRuntime.tools),
-    allowedToolNames: TARGET_MODEL_AGENT_TOOLS,
-    enableUnverifiedCanary: true,
-    sessionEnvironmentFactory: async ({ binding, recovery }) => createCliSessionEnvironment({
-      bindingId: binding.bindingId,
-      slug: "claude",
-      recovery,
-      credentialEnvironment: claudeCredentialEnvironment(),
-      preauthorizeEmptyWorkspace: false
-    }),
-    resolveBinding: resolveDurableSessionBinding
-  });
+    });
+    const profile: CliWorkerProfile = {
+      slug: "claude", transport, credentials: claudeCredentialEnvironment, forbiddenRoots: resolveCliSessionForbiddenRoots
+    };
+    const engine = new ClaudeResumeCheckpointEngine({
+      transport, cliVersion,
+      toolCatalogHash: modelAgentToolCatalogHash(agentRuntime.tools),
+      allowedToolNames: TARGET_MODEL_AGENT_TOOLS,
+      enableUnverifiedCanary: true,
+      sessionEnvironmentFactory: (input) => cliWorkerEnvironment(profile, input),
+      resolveBinding: resolveDurableSessionBinding
+    });
+    warmProfiles.set(engine, profile);
+    return engine;
+  }
   const engine = createEngine();
   registerCliSessionBinding({
     bindingId: CLAUDE_SESSION_EXECUTION_BINDING_ID,
@@ -816,6 +852,39 @@ function registerCliSessionBinding(input: {
   } as const;
   agentExecutionBindingRegistry.register(definition);
   externalAgentEngines.set(definition.bindingId, input.engine);
+}
+
+async function cliWorkerEnvironment(
+  profile: CliWorkerProfile,
+  input: import("@vdt-studio/model-bridge/node").ResumeCheckpointEnvironmentFactoryInput
+) {
+  const environment = await warmPool.acquire(profile, input);
+  if (environment) {
+    if (!input.recovery && process.env.VDT_CLI_QUICK_EDITS !== "false") {
+      const { runId } = input.binding;
+      try {
+        const plan = createCliQuickEdit(() => agentRuntime.store.getState(runId));
+        if (plan) {
+          const release = environment.close;
+          activeCliPlans.add(runId);
+          environment.proposalPlan = plan;
+          environment.close = () => {
+            activeCliPlans.delete(runId);
+            delete environment.proposalPlan;
+            return release?.();
+          };
+        }
+      } catch (error) {
+        await environment.close?.();
+        throw error;
+      }
+    }
+    return environment;
+  }
+  return createCliSessionEnvironment({
+    bindingId: input.binding.bindingId, slug: profile.slug, recovery: input.recovery,
+    credentialEnvironment: profile.credentials(), preauthorizeEmptyWorkspace: false
+  });
 }
 
 async function createCliSessionEnvironment(input: {

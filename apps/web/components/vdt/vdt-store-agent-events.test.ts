@@ -17,6 +17,88 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it.each(["history", "resume", "rejected"] as const)("ignores a late %s read when another chat is live", async mode => {
+  let resolveOld!: (response: Response) => void;
+  const oldRead = new Promise<Response>(resolve => { resolveOld = resolve; });
+  const current = { ...running, runId: "other-run" };
+  const fetcher = vi.fn().mockReturnValueOnce(oldRead)
+    .mockResolvedValueOnce(Response.json({ ok: true, snapshot: { ...current, status: "succeeded" } }));
+  vi.stubGlobal("fetch", fetcher);
+  const source = Object.assign(new EventTarget(), { close: vi.fn() });
+  vi.stubGlobal("EventSource", function TestEventSource() { return source; });
+
+  store.getState().applyAgentGraphPatch(running);
+  if (mode === "resume") {
+    void store.getState().resumePersistedAgentRun();
+  } else {
+    store.getState().startNewAgentChat();
+    expect(store.getState().openAgentChat(runId)).toBe(true);
+  }
+  expect(fetcher).toHaveBeenCalledOnce();
+  store.getState().startNewAgentChat();
+  store.getState().applyAgentGraphPatch(current);
+  store.getState().connectAgentEvents(current.runId);
+  source.dispatchEvent(new Event("open"));
+  resolveOld(mode === "rejected" ? Response.json({ ok: false }, { status: 404 }) : Response.json({ ok: true, snapshot: running }));
+  await new Promise(resolve => setImmediate(resolve));
+  expect(source.close).not.toHaveBeenCalled();
+  expect(store.getState()).toMatchObject({ activeAgentRunId: current.runId, agentConnectionStatus: "connected", isGenerating: true });
+  expect(store.getState().aiError).toBeUndefined();
+  source.dispatchEvent(new MessageEvent("agent_event", { data: JSON.stringify({
+    schemaVersion: 2, runId: current.runId, type: "runtime_status", seq: 1, payload: { code: "RUN_SUCCEEDED", state: "succeeded" }
+  }) }));
+  await vi.waitFor(() => expect(store.getState().generateActivity).toMatchObject({ runId: current.runId, status: "ready" }));
+});
+
+it("does not replace a second open of the same chat with the first open's late response", async () => {
+  let resolveOld!: (response: Response) => void;
+  const oldRead = new Promise<Response>(resolve => { resolveOld = resolve; });
+  vi.stubGlobal("fetch", vi.fn().mockReturnValueOnce(oldRead)
+    .mockResolvedValueOnce(Response.json({ ok: true, snapshot: running })));
+  const source = Object.assign(new EventTarget(), { close: vi.fn() });
+  vi.stubGlobal("EventSource", function TestEventSource() { return source; });
+  store.getState().applyAgentGraphPatch(running);
+  store.getState().startNewAgentChat();
+  expect(store.getState().openAgentChat(runId)).toBe(true);
+  expect(store.getState().openAgentChat(runId)).toBe(true);
+  await new Promise(resolve => setImmediate(resolve));
+  source.dispatchEvent(new Event("open"));
+  expect(store.getState().agentConnectionStatus).toBe("connected");
+  resolveOld(Response.json({ ok: true, snapshot: running }));
+  await new Promise(resolve => setImmediate(resolve));
+  expect(source.close).not.toHaveBeenCalled();
+  expect(store.getState().agentConnectionStatus).toBe("connected");
+});
+
+it.each([true, false])("ignores a late manual edit response after New chat (success: %s)", async ok => {
+  let finish!: (response: Response) => void;
+  const pending = new Promise<Response>(resolve => { finish = resolve; });
+  vi.stubGlobal("fetch", vi.fn().mockReturnValueOnce(pending));
+  store.getState().applyAgentGraphPatch(running);
+  const sent = store.getState().sendManualProjectChange({ kind: "node_position_updated", nodeId: "sales", summary: "Moved a KPI" });
+  store.getState().startNewAgentChat();
+  finish(ok ? Response.json({ ok: true, snapshot: running }) : Response.json({ ok: false }, { status: 500 }));
+  await sent;
+  expect(store.getState().agentRun).toBeUndefined();
+  expect(store.getState().agentError).toBeUndefined();
+});
+
+it("recovers a missed completion when live updates reconnect", async () => {
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ ok: true, snapshot: { ...running, status: "succeeded" } }));
+  vi.stubGlobal("fetch", fetcher);
+  const source = Object.assign(new EventTarget(), { close: vi.fn() });
+  vi.stubGlobal("EventSource", function TestEventSource() { return source; });
+  store.getState().applyAgentGraphPatch(running);
+  store.getState().connectAgentEvents(runId);
+  source.dispatchEvent(new Event("open"));
+  expect(fetcher).not.toHaveBeenCalled();
+  source.dispatchEvent(new Event("error"));
+  expect(store.getState().aiError).toContain("interrupted");
+  source.dispatchEvent(new Event("open"));
+  await vi.waitFor(() => expect(store.getState().generateActivity?.status).toBe("ready"));
+  expect(store.getState().aiError).toBeUndefined();
+});
+
 it("refreshes the visible final after a Supervisor completion arrives during an earlier snapshot read", async () => {
   const finalText = "Итог расчёта «Выручка» — 4 900 USD.";
   const completed: VdtAgentRunSnapshot = {

@@ -1,5 +1,27 @@
 # Product Specification
 
+## Chat, changes and updates in the current source
+
+The composer explains connection scope, keeps a draft during setup and supports
+typed answers for eligible pending questions. A typed reply cannot approve a
+mutation. Progress is derived from real operations. The change card uses the
+confirmed revision and reports the recalculated baseline when comparable.
+Undo checks the last command against the current editor and head. After an
+intervening edit the comparison remains available. Review of a new tree or
+an open-ended edit can consume an additional model call. Manual update
+checks are under Help. [Scope and limitations](implementation/AI_FIRST_DELIVERY_2026-12-13.md).
+
+## Preparing CLI chat
+
+On a trusted development host, restoring or choosing a signed-in Codex or
+Claude Code model prepares it after the exact model and effort are verified.
+The composer stays available during startup. Changing the selection or
+leaving the page releases the idle process. The active run keeps its model.
+For a saved tree, automatic application can commit up to three unambiguous
+baseline values in one revision. Questions, approvals, attached sources and
+custom instructions retain the general workflow. Installed release support
+and a five-second response guarantee remain open.
+
 ## Feedback-alpha recovery and support (2026-11-13)
 
 For a structured Model Agent run whose local controller is unavailable, the
@@ -263,15 +285,11 @@ hard CLI token/isolation guarantees or native packaging. See
 [validation](PRODUCTION_READINESS.md#smart-kpi-validation) and
 [ADR-008](adr/ADR-008-smart-kpi-preparation-and-explicit-apply.md).
 
-Opened Suggested targets enter the scheduler before viewport/new-child prewarming.
-Automatic visible/new-child requests wait 350 ms; hover, selection and explicit
-Prepare do not. A different eligible hover can cancel active visible/new-child
-work, retaining the slot until terminal cleanup is acknowledged. Active hover,
-selected and explicit requests are protected. Cancelled attempts still count
-toward the eight automatic attempts and are not automatically retried. Unknown
-cleanup blocks that execution. Warm hits require no new model request; cold
-provider time remains separate from these queue improvements. See the
-[latency investigation](implementation/SMART_KPI_LATENCY_2026-11-02.md).
+When a Suggested target opens, the editor may use the selected reference or a
+validated cache entry. Hover, selection, touch, viewport changes and adding a
+child do not authorize generation. On a miss, the user can check the model and
+select **Prepare**. Refresh and Retry are also explicit. Connection and metadata
+checks may still contact the provider. Add requires a separate action.
 
 Smart proposals still contain definitions, without model-invented numbers. Before
 **Add & calculate**, the panel requires numeric inputs and shows the current and
@@ -287,14 +305,13 @@ may mark **Reference is an estimate**. Baseline equality uses floating-point
 tolerance; saved scenario overrides remain explicit. Illustrative allocations
 are not measured data, benchmark evidence or model-authored conversion factors.
 
-Ordinary **Cancel** on a structured agent persists the same scoped stop marker as
-the selected-layer handoff and waits for confirmed Supervisor cleanup before
-unlocking Smart Add. Failed cancellation restores the Cancel button and keeps
-status updates connected. Reload restores a retryable button while retaining
-unconfirmed cleanup. Terminal cancellation clears pending questions, preserves
-the edited graph and fences late callbacks. A long human pause does not prevent
-cancellation of the still-owned current epoch; controller-loss recovery remains
-a separate limitation.
+Ordinary **Stop** becomes available during connection checks. A second start
+is blocked. If the start POST is in flight, the editor awaits its ID before
+requesting terminal cleanup. A lost start response can leave ownership
+unconfirmed. The scoped stop marker normally survives reload. If browser storage
+is full the editor still requests cancellation, keeps the marker in memory and
+warns on retry failure. Reload can lose that retry. The selected-layer handoff
+retains its stricter durable checks. Late callbacks cannot replace the open chat.
 
 Future Smart/Manual incoming additions show a concise editable definition: selected proposal rows, own named/unit rows, retained references and the final formula are one atomic **Add & calculate**. Partial selections are allowed after repairing the formula; invalid raw text remains editable and Add stays disabled. New rows use a 64-row processing ceiling, separate from sixteen existing references. Manual-only editing/Add requires no model or key. Each proposal source and its dirty draft remain separate; background replies and explicit preparation refresh cannot silently overwrite user edits.
 
@@ -509,7 +526,26 @@ Restoration requires an inline confirmation and creates a checkpoint of the curr
 
 ### In-product VDT agent
 
-When a VDT opens with an empty chat and a ready connection, the selected model generates three short prompts for that tree in the interface language. Each prompt is a complete question or request of at most 100 characters. Prompts are scoped to the full tree and name any KPI they refer to. Clicking a prompt fills the draft for editing and sending. The welcome panel appears once all three prompts pass validation. The conversation area stays empty while waiting or if generation fails, and the composer remains available. Smart KPI preparation waits until the starter request settles, including when generation fails.
+In a saved calculation-ready tree, use the exact factor name or ID, e.g.
+“Set Planned Downtime to 35” or “Установи Nominal Rate на 240, Planned
+Downtime на 30 и Calendar Time на 710. Пересчитай.” Ollama and the direct
+OpenAI API can propose one to three absolute baseline assignments in one
+request. Grouped assignments and the direct OpenAI shortcut require automatic
+application without first-patch confirmation. A verified group is applied
+in one revision. The reply lists previous and confirmed numbers and, when
+requested, the calculated result. When the main comparison overrides an input,
+specify the baseline explicitly. Relative edits, conversions, repeated targets,
+ambiguous names and mixed operations use the regular conversation. Speed varies.
+
+In the chat composer, the outcome selector can wrap below its label to keep the selected value readable in a narrow panel.
+
+Three local starters use the selected KPI or tree, formula, unit and data availability. Browser language and Cyrillic KPI text select Russian or English. A click fills an empty editable draft. Voice capture and nonempty drafts are protected. The editor does not start model generation to populate the welcome panel.
+
+Structured answers accept a decimal point or comma. A comma always separates decimals, including in `1,025`. Thousands grouping is unsupported. Empty optional fields and hidden alternatives are omitted. Zero is a value. A failed send keeps the answers on the same question card in this page session. History shows submitted values. The composer provides a direct path to provider settings.
+
+A layout-only drag retains coordinates on the updated model. A conflicting local content edit stays on the canvas with a warning to export the draft before reloading the committed revision. The editor does not merge competing semantic edits. Root name and unit edits in saved trees update the Context fields. Reconnected event streams reconcile against the latest run snapshot.
+
+A request to delete nodes present at run start needs approval even with automatic patch application. A direct continuation request can be checked for explicit named saves and baseline edits at finish. General natural-language coverage is partial. See [AI-first acceptance](implementation/AI_FIRST_REMEDIATION_2026-12-13.md).
 
 The chat rail has a compact header, a collapsed **Context** editor for the current
 root KPI and unit in one row, without a repeated Current brief label or Period field,
@@ -738,6 +774,7 @@ In the project workspace, **New VDT** can start from a blank brief or a built-in
 ### Export
 
 - The editor’s **Export to Excel** button uses the visible snapshot and selected scenario, including unsaved edits.
+- An empty planned reference heading also displays `Reference group` in Excel. Its children retain individual values. A missing numerical input still produces an unavailable result for dependent calculations.
 - Chat exports the saved revision and the scenario named in a clear Excel request. When the request omits a scenario, it uses the editor's active scenario. A named workbook must be available before the chat run finishes.
 - **More exports** downloads the visible VDT as JSON or Markdown, including unsaved edits. Chat can open the same format chooser for the current VDT. **Import JSON** accepts a model file up to 4 MiB and detaches external source bindings before import. Full project archives with attachments remain planned.
 - Download `<VDT display name>.xlsx`, preserving ordinary spaces and Unicode. Replace filesystem-unsafe characters, remove trailing Windows dots/spaces, protect reserved Windows filenames and use a fallback for empty/invalid names.

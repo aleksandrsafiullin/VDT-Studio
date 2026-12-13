@@ -11,6 +11,59 @@ no entries and the release workflow listed CLI assets only. A source archive,
 CLI tarball, successful static desktop test or unsigned CI build is not an
 accepted end-user installer.
 
+## Joint desktop release and update notices
+
+**Decision of 13 December 2026.** Windows and macOS have equal priority.
+Use GitHub Releases as the sole distribution channel for this cycle. Stage
+the two accepted installers under one version and source commit and publish
+them together after approval. Hold the joint release if either installer fails
+acceptance. The website can link to the same versioned release. A Mac App
+Store edition and Private Cloud Compute are deferred.
+
+**Implemented in the shared desktop source. Installed acceptance is pending.**
+In **Settings → Help & feedback → This installation**, choose **Check for
+updates**. The panel shows the installed and available versions and an excerpt
+of the release notes. **Copy release link** copies the versioned GitHub page
+for use in a system browser. If clipboard access fails, the panel selects
+the address for manual copying. Download and installation remain manual.
+WebView navigation permissions are unchanged.
+
+Only this button requests the desktop-only, same-origin
+`POST /api/support/updates`. The host reads the
+[public release list](https://docs.github.com/en/rest/releases/releases#list-releases)
+of `aleksandrsafiullin/VDT-Studio` without authentication or redirects.
+GitHub receives the connection's IP address and a fixed application user
+agent. The query omits the installed version and platform, installation IDs,
+credentials, diagnostics, conversations and project data. There are no
+background checks or automatic retries. A check has an eight-second deadline
+and reads at most three pages of 100 releases, each limited to 2 MiB. If the
+list exceeds the limits, the check stops without recommending a release.
+
+The release gate for update notices is **macOS arm64 and Windows x64 in
+one published release**. Include both nonempty, uploaded installers named
+exactly as in the artifact table below. Publish a version tag such as
+`v0.1.0-alpha.10` and set the prerelease flag consistently. Put a short list
+of changes first in the release body. The app displays up to 800 characters
+as plain text. The checker validates the release and asset addresses against
+the fixed repository and constructs its own release-page address from the
+validated tag. This checks listing metadata only. Signatures, checksums and
+installed acceptance are still required.
+
+The checker ranks compatible versions by [SemVer precedence](https://semver.org/).
+Stable installations see only stable updates. Prerelease installations can
+also see newer prereleases, including `alpha.9` to `alpha.10`. Drafts and
+incomplete pairs are skipped. The list is necessary because
+[GitHub's latest release](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)
+excludes prereleases.
+
+Source tests cover both platform identities with simulated listings. A Chrome
+component check with simulated platform and release replies exercised manual
+requests, link copying, an invalid tag, offline handling and a GitHub rate
+limit. For P1.6, repeat on both installed candidates with the actual desktop
+session and system clipboard. Check equal, older, newer and incomplete
+releases, confirm startup and chat work offline, then upgrade and reopen a
+saved project to verify settings and data retention.
+
 ## Prepare the local handoff
 
 Use a new candidate directory. Keep the per-platform output intact and assemble
@@ -42,6 +95,43 @@ authorize the public release. The package metadata's `qualification: "unverified
 is intentional: artifact integrity/trust and installed-app/live acceptance are
 separate. W6 must supply the latter for the exact hashes; do not convert the field
 to a pass merely because static or source tests succeeded.
+
+## Check the two desktop packages together
+
+Run the existing strict `verify-native-alpha-artifact.mjs` check on each native
+host first. Keep its report with the matching installer and package metadata.
+Use the full commit and exact alpha version from the reviewed release decision.
+Both packaging scripts use `git archive`, so uncommitted fixes are excluded.
+
+```text
+node scripts/verify-desktop-release-pair.mjs MAC_OUTPUT WINDOWS_OUTPUT --source-commit FULL_SHA --version VERSION
+```
+
+Pass two separate native output directories. Each must contain its single
+versioned installer, `SOURCE_COMMIT`, `SHA256SUMS`, `native-artifact-verification.json`
+and the platform's `macos-package.json` or `windows-package.json`. Keep the
+directories unchanged. The script streams both installer hashes, checks the
+metadata and native reports against the reviewed identity and requires the
+strict native trust results. It rejects unsigned validation packages, missing
+Mac notarization, inconsistent Windows signing evidence and extra installers.
+There is no unsigned mode. On success, save the JSON from standard output in
+a fresh delivery directory. It contains the file names, sizes and SHA-256
+hashes of the installers and hashes of the corresponding reports and metadata.
+
+This read-only comparison runs on either host. It does not execute package
+contents, revalidate another operating system's signatures or authenticate
+the provenance of the supplied reports. Obtain the reports directly from
+the trusted builds and confirm the intended production publisher on each
+platform independently of any local test certificate. A successful result
+keeps `releaseReady: false`. Installed acceptance, artifact provenance,
+publication approval and independent review remain separate gates.
+
+**13 December 2026 rehearsal.** The two archived 1 December validation
+packages both had version `0.1.0-alpha.2`. The comparison rejected the pair.
+The Mac package used commit `44bccfe` and the Windows package used `f3de484`.
+Both reports recorded validation-only trust. This is a negative test of the
+gate. A signed pair from one reviewed commit still requires acceptance on
+macOS arm64 and native Windows x64.
 
 ## Match the claims to the evidence
 

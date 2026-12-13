@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "studio-ru",
+      "persona": "novice",
+      "setup": { "rootKpi": "Выручка", "unit": "USD", "timePeriod": "April 2026", "industry": "Фотостудия" },
+      "prompt": "Помоги мне построить дерево выручки фотостудии и посчитать её за апрель 2026 года. Мы провели 76 съёмок по 85 USD за съёмку. Других услуг, скидок и возвратов не было. Считаем без налогов."
+    },
+    {
+      "id": "assembly-en",
+      "persona": "professional",
+      "setup": { "rootKpi": "Line capacity", "unit": "units", "timePeriod": "shift", "industry": "Packaging" },
+      "prompt": "Build a driver tree for the most finished units our packaging line can deliver in one shift and give me the figure. Every unit passes through filling and then labelling. The machines can run simultaneously at 690 units/hour for filling and 540 units/hour for labelling. Both stations operate for 7 hours per shift. Use steady-state throughput with no losses or interruptions."
+    },
+    {
+      "id": "hotel-ru",
+      "persona": "professional",
+      "setup": { "rootKpi": "Выручка", "unit": "USD", "timePeriod": "June 2026", "industry": "Гостиница" },
+      "prompt": "Построй дерево выручки гостиницы за июнь 2026 года и посчитай итог без налогов по факту оказания услуг. В июне продали 230 ночей в стандартных номерах по 95 USD за ночь и 48 ночей в люксах по 170 USD за ночь. В тарифы уже включён завтрак стоимостью 12 USD за ночь. Других доходов, скидок и возвратов не было. Покажи вклад каждой категории номеров."
+    },
+    {
+      "id": "freight-en",
+      "persona": "novice",
+      "setup": { "rootKpi": "Delivered freight", "unit": "tonnes", "timePeriod": "week", "industry": "Road freight" },
+      "prompt": "Can you build a tree showing how much freight we delivered last week and tell me the total in tonnes? We had 14 trucks in service. Each truck worked 5 days and completed 3 loaded trips per working day. Each loaded trip delivered 18 tonnes. The trucks came back empty."
+    },
+    {
+      "id": "laundry-en",
+      "persona": "professional",
+      "setup": { "rootKpi": "Service revenue", "unit": "USD", "timePeriod": "May 2026", "industry": "Laundry services" },
+      "prompt": "Build a revenue driver tree and calculate actual May 2026 service revenue in USD for our laundry. Use services delivered in May, before tax. We washed 850 kg for clients, all billed at the same rate per kg. There were no other services, discounts or refunds."
+    }
+  ]
+}

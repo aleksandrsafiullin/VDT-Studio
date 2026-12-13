@@ -66,6 +66,7 @@ describe("SHARED_PROMPT_RULES", () => {
     expect(SHARED_PROMPT_RULES.research).toContain("RESEARCH_PROVIDER_NOT_CONFIGURED");
     expect(SHARED_RESUME_CONSTRAINTS.research).toContain(AGENT_NATIVE_WEB_SEARCH_PROVENANCE_PROMPT_RULE);
     expect(SHARED_RESUME_CONSTRAINTS.response).toContain(CHECKPOINT_RESPONSE_ENVELOPE_PROMPT_RULE);
+    expect(SHARED_RESUME_CONSTRAINTS.response).toContain("exactly three top-level keys on every turn, including the final reply: protocolVersion, assistantMessage, action");
     expect(SHARED_RESUME_CONSTRAINTS.response).toContain(CHECKPOINT_ACTION_TYPE_PROMPT_RULE);
     expect(SHARED_RESUME_CONSTRAINTS.response).toContain("assistantMessage only");
     expect(SHARED_RESUME_CONSTRAINTS.response).not.toContain("or stated assumptions");
