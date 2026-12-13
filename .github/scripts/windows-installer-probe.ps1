@@ -1,5 +1,5 @@
 # Copied into a short, read-only stage and run under its disposable local user.
-param([Parameter(Mandatory)] [string] $ExpectedSid)
+param([Parameter(Mandatory)] [string] $ExpectedSid, [switch] $CheckProviders)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $result = [ordered]@{
@@ -20,7 +20,7 @@ try {
   $receipt = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'identity.json') | ConvertFrom-Json
   $private = Join-Path $PSScriptRoot 'private'
   foreach ($item in @(Get-ChildItem Env:)) {
-    if ($item.Name -match '^(GITHUB_|ACTIONS_|RUNNER_|VDT_|NODE_|OPENAI_|ANTHROPIC_)') {
+    if ($item.Name -match '^(GITHUB_|GH_|ACTIONS_|RUNNER_|VDT_|NODE_|OPENAI_|ANTHROPIC_|OLLAMA_|CLAUDE_|CODEX_)') {
       Remove-Item -LiteralPath "Env:$($item.Name)"
     }
   }
@@ -122,6 +122,9 @@ try {
     if ($remaining.Count) { throw 'A desktop child remained after shutdown.' }
     $result.launches++
   }
+  if ($CheckProviders) {
+    & (Join-Path $PSScriptRoot 'windows-installed-providers.ps1') -Installed $installed -Private $private -Report $result
+  }
   $result.phase = 'completed'
 } catch {
   # Paths and process output can contain profile data. Only record safe diagnostics.
@@ -131,5 +134,5 @@ try {
   throw
 } finally {
   if ($process -and !$process.HasExited) { $process.Kill($true); $process.WaitForExit() }
-  $result | ConvertTo-Json -Compress
+  $result | ConvertTo-Json -Depth 6 -Compress
 }

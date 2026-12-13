@@ -1,7 +1,13 @@
-name: Diagnose verified Windows package startup
+name: Diagnose a verified Windows package
 
 on:
   workflow_dispatch:
+    inputs:
+      probe:
+        description: Run an installation check against a reviewed archive
+        type: choice
+        options: [startup, connections]
+        default: startup
   push:
     branches: ["codex/windows-package-diagnostic-*"]
 
@@ -11,6 +17,7 @@ permissions:
 
 jobs:
   diagnose:
+    if: inputs.probe != 'connections'
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
@@ -32,3 +39,28 @@ jobs:
           name: windows-package-diagnostic-${{ github.run_id }}
           path: output/windows-diagnostic/evidence/
           if-no-files-found: warn
+  connections:
+    if: github.event_name == 'workflow_dispatch' && inputs.probe == 'connections'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-windows-validation-76a43b33cf03ce44e960144ca0424754a23dd95e
+          run-id: 49122353344
+          github-token: ${{ github.token }}
+          path: output/connections/input
+      - name: Install the pinned candidate and test a local model as a standard user
+        shell: pwsh
+        run: ./.github/scripts/windows-installer-standard-user.ps1 -Candidate output/connections/input/windows -Evidence output/connections/evidence -CheckProviders
+      - name: Preserve identity, installation, connection and cleanup evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installed-providers-${{ github.run_id }}
+          path: output/connections/evidence/*.json
+          if-no-files-found: error
+          retention-days: 14

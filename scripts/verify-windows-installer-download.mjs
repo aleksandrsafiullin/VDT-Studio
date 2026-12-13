@@ -14,8 +14,15 @@ async function checkedFile(directory, name, limit = Infinity) {
   return path;
 }
 
-// The build job sends its hashes separately from the archive. Only validation
-// installers from the same workflow run are eligible for this smoke test.
+// The ordinary installation smoke uses the same run's build outputs. The
+// manual connection diagnostic replays one reviewed archive independently.
+export const providerCandidate = Object.freeze({
+  sourceCommit: "76a43b33cf03ce44e960144ca0424754a23dd95e",
+  version: "0.1.0-alpha.3",
+  installerSha256: "96895b4a091324c7e2014d823524baf1bdcf4009d072339805e791b3aba6fda2",
+  applicationSha256: "6096c3afae0a24527f7b92e88068d98c48ce34d2dab250f22d05c8fea5895ac0"
+});
+
 export async function verifyInstallerDownload(directory, { sourceCommit, version, installerSha256, applicationSha256 }) {
   if (!/^[a-f0-9]{40}$/.test(sourceCommit) || !alpha.test(version)
     || !sha256.test(installerSha256) || !sha256.test(applicationSha256)) {
@@ -45,7 +52,8 @@ export async function verifyInstallerDownload(directory, { sourceCommit, version
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { version } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
-  const result = await verifyInstallerDownload(process.argv[2], { version, sourceCommit: process.env.GITHUB_SHA,
+  const result = await verifyInstallerDownload(process.argv[2], process.argv[3] === "--provider-candidate" ? providerCandidate :
+    { version, sourceCommit: process.env.GITHUB_SHA,
     installerSha256: process.env.INSTALLER_SHA256, applicationSha256: process.env.APPLICATION_SHA256 });
   console.log(JSON.stringify(result));
 }
