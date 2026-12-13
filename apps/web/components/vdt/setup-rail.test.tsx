@@ -85,6 +85,17 @@ describe("SetupRail agent composer", () => {
     });
   });
 
+  it("offers a read-only check after a lost acknowledgement in a stored tree", () => {
+    dialogueFixture.phase = "idle";
+    useVdtStudioStore.setState(state => ({
+      workspace: { ...state.workspace, activeProjectId: "owner", activeVdtId: "saved_tree" },
+      aiError: "The previous start could not be confirmed."
+    }));
+    const html = renderToStaticMarkup(<SetupRail />);
+    expect(html).toContain('data-testid="agent-stored-requests"');
+    expect(html).toContain("Check saved changes");
+  });
+
   it("leaves the chat area blank until starter prompts are ready", () => {
     const html = renderToStaticMarkup(<SetupRail />);
 

@@ -2,6 +2,14 @@
 
 ## Chat, changes and updates in the current source
 
+Chat history and the start error offer **Check saved changes** for a saved
+tree. It lists up to 20 recent commands with a time, status and shortened
+conversation and command identifiers. A user picks one report explicitly.
+The editor keeps local changes when looking up an old report. A confirmed
+save, a missing closing message and an undelivered workbook have separate
+states. If evidence is incomplete, inspect version history before retrying.
+Opening an existing workbook link again only downloads the saved export.
+
 The composer explains connection scope, keeps a draft during setup and supports
 typed answers for eligible pending questions. A typed reply cannot approve a
 mutation. Progress is derived from real operations. The change card uses the

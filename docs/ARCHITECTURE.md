@@ -2,6 +2,20 @@
 
 ## Staged workspace changes
 
+The server can recover a missing tab receipt from the existing SQLite run,
+conversation and revision records. The same-origin recovery endpoint uses
+a bounded JSON POST for both listing and inspection. A scoped lookup
+cannot start an execution, reclaim a live controller or approve a mutation.
+An interrupted single commit needs a matching run, proposal, idempotency
+key, original head, generation and stored content hash. Opening the store
+can finalize an existing expired revision attempt through normal recovery.
+The run report remains separate from the current editor draft.
+
+Repeated checkpoints reuse validated content identities within the same
+live run. The adapter rechecks file bytes by SHA-256, checks the working
+snapshot and keeps the revision and ownership checks. The weakly keyed
+cache contains no model inputs or project snapshots. [Profile](../eval/quick-edit-scale/checkpoint-profile/README.md).
+
 The Supervisor owns an in-memory reviewer per admitted execution. The runtime
 stores the private draft and a staged or accepted marker with its internal
 checkpoint. The SQLite adapter skips staged project writes. It binds the final

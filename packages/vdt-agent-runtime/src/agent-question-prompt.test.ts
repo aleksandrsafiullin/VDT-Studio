@@ -75,6 +75,17 @@ describe("agent prompt writeback and finish rules", () => {
     expect(CHECKPOINT_FINISH_ORDER_PROMPT_RULE).not.toMatch(/request_finish first/i);
   });
 
+  it("names the exact receipt field without imposing the CLI final payload on other providers", () => {
+    expect(CHECKPOINT_FINISH_ORDER_PROMPT_RULE).toContain("the finishReceiptId field");
+    expect(CHECKPOINT_FINISH_ORDER_PROMPT_RULE).toContain("Keep internal IDs out of all user-facing text.");
+    expect(CHECKPOINT_FINISH_ORDER_PROMPT_RULE).not.toMatch(/protocol field|action\.text|action\.protocol/);
+    expect(CHECKPOINT_ACTION_TYPE_PROMPT_RULE).toContain("assistantMessage to null");
+    expect(CHECKPOINT_ACTION_TYPE_PROMPT_RULE).toContain("exactly type, messageId, finishReceiptId and text");
+    expect(CHECKPOINT_ACTION_TYPE_PROMPT_RULE).toContain("action.finishReceiptId to the exact receipt ID");
+    expect(CHECKPOINT_ACTION_TYPE_PROMPT_RULE).toContain("original top-level protocolVersion");
+    expect(CHECKPOINT_ACTION_TYPE_PROMPT_RULE).toContain("Never add action.protocol");
+  });
+
   it("requires populated leaves before finish instead of allowing a stated gap", () => {
     expect(AGENT_FINISH_MISSING_VALUE_PROMPT_RULE).toContain("rejects any vdt.calculate missing_value");
     expect(AGENT_FINISH_MISSING_VALUE_PROMPT_RULE).toContain("finite rootValue");

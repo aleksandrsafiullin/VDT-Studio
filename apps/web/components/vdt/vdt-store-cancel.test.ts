@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { kpiCanonicalJson } from "@vdt-studio/vdt-core";
 import { createIncomingGraphFixture } from "../../../../packages/vdt-core/src/suggestions/incoming-contract.fixtures";
 import { AgentStartUnconfirmed, type VdtAgentRunSnapshot } from "@/lib/agent-client";
+import { forgetStart, retainStart } from "@/lib/agent-start-ticket";
 import { smartKpiBlockedReason } from "@/lib/smart-kpi-transaction";
 
 const { cancel, getRun, subscribe, disconnect, getExecutionBindings, startRun, recoverStart } = vi.hoisted(() => ({
@@ -121,6 +122,60 @@ describe("Stop before a run ID is available", () => {
     expect(store.getState().agentError).toContain("invalid run ID");
     expect(store.getState().agentStartPending).toBeUndefined();
     expect(store.getState().isGenerating).toBe(false);
+  });
+
+  it("does not forward a pending Stop to a consistent response for the other window", async () => {
+    const ticket = { id: crypto.randomUUID(), hash: "a".repeat(64) };
+    startRun.mockImplementationOnce(async (_request, onDispatch) => {
+      onDispatch(ticket);
+      store.getState().cancelGenerate();
+      return { runId: "paused_agent", snapshot: snapshot("needs_user_input") };
+    });
+    expect(await store.getState().startAgentRun("Add a driver", options)).toBe(false);
+    expect(cancel).not.toHaveBeenCalled();
+    expect(store.getState().agentRun).toBeUndefined();
+    recoverStart.mockReset().mockResolvedValueOnce(undefined);
+    expect(await store.getState().checkPendingAgentStart()).toBe(true);
+    expect(recoverStart).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...ticket, stop: true }));
+    expect(cancel).not.toHaveBeenCalled();
+    expect(startRun).toHaveBeenCalledOnce();
+  });
+
+  it("does not transfer an unconfirmed Stop to another conversation in the same tree", async () => {
+    const key = JSON.stringify({ workspaceId: "owner", vdtId: "tree" });
+    const ticket = { id: crypto.randomUUID(), hash: "a".repeat(64), conversationId: "first", stop: true, createdAt: Date.now() };
+    store.setState(state => ({ workspace: { ...state.workspace, activeVdtId: "tree" } }));
+    retainStart(key, ticket);
+    try {
+      const other = snapshot("needs_user_input");
+      other.request = { ...other.request, conversationId: "second", workspace: { projectId: "owner", vdtId: "tree" } };
+      recoverStart.mockReset().mockResolvedValueOnce({ runId: other.runId, snapshot: other });
+      expect(await store.getState().checkPendingAgentStart()).toBe(true);
+      expect(store.getState().agentRun).toBeUndefined();
+      expect(store.getState().agentStartPending).toBeUndefined();
+      expect(store.getState().agentError).toContain("could not be confirmed");
+      expect(cancel).not.toHaveBeenCalled();
+      expect(startRun).not.toHaveBeenCalled();
+    } finally { forgetStart(key, ticket); }
+  });
+
+  it("offers a history check after sixteen offline minutes without automatically resending on wake", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    const ticket = { id: crypto.randomUUID(), hash: "a".repeat(64) };
+    startRun.mockImplementationOnce(async (_request, onDispatch) => {
+      onDispatch(ticket);
+      throw new AgentStartUnconfirmed();
+    });
+    recoverStart.mockReset().mockRejectedValueOnce(new Error("Still offline"));
+    expect(await store.getState().startAgentRun("Add a driver", options)).toBe(false);
+    clock.mockReturnValue(Date.now() + 16 * 60_000);
+    await store.getState().resumePersistedAgentRun();
+    expect(store.getState().aiError).toContain("Review chat history");
+    expect(await store.getState().checkPendingAgentStart()).toBe(false);
+    await store.getState().resumePersistedAgentRun();
+    expect(startRun).toHaveBeenCalledOnce();
+    expect(recoverStart).toHaveBeenCalledOnce();
+    expect(cancel).not.toHaveBeenCalled();
   });
 
   it.each([true, false])("recovers a lost receipt across a second connectivity failure without another start (stop: %s)", async stop => {

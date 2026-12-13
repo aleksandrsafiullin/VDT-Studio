@@ -2,6 +2,12 @@
 
 ## AI-first remediation · 13 December 2026
 
+The `0.1.0-alpha.3` source corrects the stale runtime and adds the Windows SDK
+synchronization library. [Native Windows storage on cf75bc6](https://github.com/aleksandrsafiullin/VDT-Studio/actions/runs/49117522582)
+passed under a standard x64 account. The first rerun also exposed outdated
+test expectations about Codex billing. A generic successful login provides
+no evidence of a subscription or payment method. [Current plan and evidence](implementation/AI_FIRST_PRE_RELEASE_2026-12-13.md).
+
 **HOLD** for public release. The [source implementation report](implementation/AI_FIRST_DELIVERY_2026-12-13.md)
 separates local integration checks from installed qualification. Current blockers
 include missing signed packages at a common revision, native Windows x64

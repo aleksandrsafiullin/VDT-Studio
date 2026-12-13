@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "laundry-en",
+      "persona": "professional",
+      "setup": { "rootKpi": "Service revenue", "unit": "USD", "timePeriod": "May 2026", "industry": "Laundry services" },
+      "prompt": "Build a revenue driver tree and calculate actual May 2026 service revenue in USD for our laundry. Use services delivered in May, before tax. We washed 850 kg for clients, all billed at the same rate per kg. There were no other services, discounts or refunds.",
+      "reply": { "value": 3.2, "text": "Our May rate was 3.20 USD per kg before tax." }
+    },
+    {
+      "id": "archive-ru",
+      "persona": "professional",
+      "setup": { "rootKpi": "Носители, принятые архивом", "unit": "шт.", "timePeriod": "August 2026", "industry": "Реставрация исторических звукозаписей" },
+      "prompt": "В нашей мастерской готовим записи для фонотеки. Построй дерево и посчитай, сколько физических носителей архив принял в августе 2026 года. Покажи вклад каждого участка. Участок магнитных лент получил за август 96 катушек. После осмотра 8 вернули владельцам без обработки, с 5 другими к концу месяца ещё работали. Остальные архив принял в августе. Участок шеллачных пластинок ведёт отдельный журнал. Архив принял в августе 61 пластинку с первого раза и ещё 7 после повторной очистки. В журнале также отмечено 12 операций повторной очистки, одну пластинку могли чистить несколько раз. Других носителей не было, незавершённых работ на начало месяца тоже."
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 import { evaluateModelReadiness, readNodeBaselineValue, type VdtNode, type VdtProject } from "@vdt-studio/vdt-core";
 import type { PublicAgentStatus, VdtAgentRunSnapshot } from "@/lib/agent-client";
+import { createAgentClient } from "@/lib/agent-client";
 import { formatNumber } from "@/lib/format";
 import type { GenerateActivityState } from "./vdt-store";
 
@@ -112,6 +113,31 @@ function rootEffect(before: VdtProject, after: VdtProject, reportedValue: number
   return { id: root.id, name: root.name, detail: `${display(now)}${root.unit ? ` ${root.unit}` : ""}${change}` };
 }
 
+/** Inspect the existing run only. Never adopt its tree as the current draft,
+ * send another turn or switch to the latest run in this conversation. */
+export async function checkAgentSave(previous: VdtAgentRunSnapshot, fetcher: typeof fetch = fetch) {
+  const scope = previous.request.workspace;
+  const expected = scope?.expectedRevision;
+  if (!scope?.vdtId || !expected || !previous.runId) return;
+  const client = createAgentClient((url, init) => fetcher(url, {
+    ...init, cache: "no-store", signal: AbortSignal.timeout(12_000)
+  }));
+  const run = await client.getRun(previous.runId);
+  const workspace = run.request?.workspace;
+  const base = workspace?.expectedRevision;
+  if (run.runId !== previous.runId || run.request?.conversationId !== previous.request.conversationId
+    || run.updatedAt < previous.updatedAt || (run.events.at(-1)?.seq ?? 0) < (previous.events.at(-1)?.seq ?? 0)
+    || (previous.executionSummary && run.executionSummary?.sessionEpoch !== previous.executionSummary.sessionEpoch)
+    || workspace?.projectId !== scope.projectId || workspace.vdtId !== scope.vdtId || !base
+    || base.expectedActiveRevisionId !== expected.expectedActiveRevisionId
+    || base.expectedActiveContentIdentity?.scheme !== expected.expectedActiveContentIdentity?.scheme
+    || base.expectedActiveContentIdentity?.hash !== expected.expectedActiveContentIdentity?.hash
+    || base.expectedCommitGeneration !== expected.expectedCommitGeneration
+    || base.expectedRuntimeGeneration !== expected.expectedRuntimeGeneration
+    || base.expectedGenerationVersion !== expected.expectedGenerationVersion) return;
+  return run;
+}
+
 /** Only workspaceRevision attests the saved snapshot. Proposed/applied events,
  * final text and successful runs alone do not prove a new workspace revision. */
 export function agentRevisionResult(run: VdtAgentRunSnapshot) {
@@ -136,9 +162,20 @@ export function agentRevisionResult(run: VdtAgentRunSnapshot) {
   const before = run.request.input.project;
   const comparable = before && before.id === project.id && before.rootNodeId === project.rootNodeId;
   const changes = comparable ? changedNodes(before, project) : [];
+  const missingComment = (run.status === "recovery_required" || run.status === "failed" || run.status === "cancelled")
+    && run.executionSummary?.finishState === "verified" && !run.finishOutcome && !run.finalReport;
+  let effect = comparable && changes.length ? rootEffect(before, project, run.finishOutcome?.rootValue) : undefined;
+  // A newly built root has no comparable old formula. Its checked baseline
+  // still belongs on the save card when no final answer can report it.
+  if (!effect && missingComment && run.request.outcome === "calculated_baseline") {
+    const root = project.graph.nodes.find(node => node.id === project.rootNodeId);
+    const value = baseline(project);
+    if (root && value !== undefined) {
+      effect = { id: root.id, name: root.name, detail: `${display(value)}${root.unit ? ` ${root.unit}` : ""}` };
+    }
+  }
   return {
-    kind: "saved" as const, head, runtime,
-    changes,
-    effect: comparable && changes.length ? rootEffect(before, project, run.finishOutcome?.rootValue) : undefined
+    kind: "saved" as const, head, runtime, project,
+    missingComment, changes, effect
   };
 }

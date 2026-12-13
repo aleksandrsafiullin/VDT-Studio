@@ -11,6 +11,7 @@ import { Panel, PanelCollapseTab, PanelToggleButton } from "@/components/ui/pane
 import { appleIsExpected, appleRecoveryMessage, isAppleAnalyticalChoice } from "@/lib/apple-first-launch";
 import { validateByokSettings } from "@/lib/byok-validation";
 import { composerReply } from "./agent-question-form";
+import { checkStoredStart, type StoredStart } from "@/lib/agent-client";
 import type { CliRequestReadiness } from "@/lib/cli-readiness";
 import { formatExecutionModeSummary } from "@/lib/format-execution-summary";
 import { resolveExecutionSettings } from "@/lib/execution-mode-resolver";
@@ -77,6 +78,67 @@ function chatStatusLabel(status: AgentChatHistoryEntry["status"]) {
     case "running":
       return "Running";
   }
+}
+
+function StoredCommandRecovery({ projectId, vdtId, onOpen }: { projectId: string; vdtId: string; onOpen: () => void }) {
+  const [starts, setStarts] = useState<StoredStart[]>([]);
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const lookup = useRef<AbortController | null>(null);
+  useEffect(() => () => lookup.current?.abort(), []);
+  const pending = useVdtStudioStore(state => Boolean(state.agentStartPending));
+
+  async function check(selected?: StoredStart) {
+    if (lookup.current || pending) return;
+    const controller = new AbortController();
+    lookup.current = controller;
+    setBusy(true);
+    setNotice("");
+    const unavailable = "Could not verify this request. Check Versions before sending again.";
+    try {
+      const state = useVdtStudioStore.getState();
+      if (selected) {
+        const { runId, conversationId } = selected;
+        const result = await state.inspectAgentCommand({ projectId, vdtId, conversationId, runId }, controller.signal);
+        if (controller.signal.aborted) return;
+        if (result === "opened") onOpen();
+        else setNotice(result === "active"
+          ? "This request may still be running. Check the original window or check again later."
+          : unavailable);
+        return;
+      }
+      setStarts([]);
+      if (await state.checkPendingAgentStart()) {
+        if (!controller.signal.aborted) onOpen();
+        return;
+      }
+      const { starts } = await checkStoredStart({ projectId, vdtId });
+      if (!controller.signal.aborted) {
+        setStarts(starts);
+        setNotice(starts.length ? "Choose a recent request for this tree. Opening a report keeps your current draft."
+          : "No matching requests were found. Check Versions before sending again.");
+      }
+    } catch {
+      if (!controller.signal.aborted) setNotice(unavailable);
+    } finally {
+      lookup.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+  return (
+    <div className="space-y-2 text-xs text-muted" data-testid="agent-stored-requests">
+      <Button type="button" variant="secondary" size="sm" disabled={busy || pending} onClick={() => void check()}>
+        {busy ? "Checking…" : "Check saved changes"}
+      </Button>
+      {notice && <p role="status">{notice}</p>}
+      {starts.map(row => (
+        <button type="button" className={styles.historyItem} key={row.runId} disabled={busy || pending} onClick={() => void check(row)}>
+          <span className="block font-semibold text-ink">{formatChatTime(row.createdAt)} · Last status {row.status.replaceAll("_", " ")}</span>
+          Chat {row.conversationId.slice(-6)} · Request {row.runId.slice(-6)}
+        </button>
+      ))}
+    </div>
+  );
 }
 
 function formatChatTime(value: string) {
@@ -875,6 +937,9 @@ ${text}` : text),
                   <h3 className={styles.sectionLabel}>Recent conversations <span className="ml-1 font-normal">{scopedAgentChatHistory.length}</span></h3>
                   <button type="button" className={styles.iconButton} aria-label="Close chat history" onClick={() => setHistoryOpen(false)}><X size={14} /></button>
                 </div>
+                {activeProjectId && activeVdtId && hasLocalAiUi() && (
+                  <StoredCommandRecovery key={draftScope} projectId={activeProjectId} vdtId={activeVdtId} onOpen={() => setHistoryOpen(false)} />
+                )}
                 {scopedAgentChatHistory.length > 0 ? (
                   <div className="space-y-2">
                     {scopedAgentChatHistory.map((entry) => {
@@ -990,6 +1055,9 @@ ${text}` : text),
                 <span>{aiError}</span>
               </div>
             ) : null}
+            {aiError && !historyOpen && activeProjectId && activeVdtId && hasLocalAiUi() && (
+              <StoredCommandRecovery key={draftScope} projectId={activeProjectId} vdtId={activeVdtId} onOpen={() => setHistoryOpen(false)} />
+            )}
             {aiActionError ? (
               <div role="alert" className="mt-3 flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm leading-5 text-red-700">
                 <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />

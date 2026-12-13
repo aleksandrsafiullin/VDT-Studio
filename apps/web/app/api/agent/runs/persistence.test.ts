@@ -1145,6 +1145,77 @@ describe("SQLite agent run persistence", { timeout: 30_000 }, () => {
     database.close();
   });
 
+  it("checks the current graph bytes on progress even after a successful strict import", () => {
+    const root = tempRoot();
+    const database = openVdtDatabase(root, { dataDir: path.join(root, "data") });
+    try {
+      const { store, runId, vdtId, proposal } = createLiveEditor(database);
+      const head = database.getVdtRevisionHead(vdtId)!;
+      const project = structuredClone(proposal.previewProject);
+      const progress = () => store.updateRun(runId, { phase: "applying_graph" }).workspaceRevision;
+      store.updateRun(runId, { project });
+      expect(progress()?.head).toEqual(head);
+      const originalName = project.name;
+      project.name = "A different draft using the same object";
+      expect(progress()).toBeUndefined();
+      project.name = originalName;
+      expect(progress()?.head).toEqual(head);
+      // A JSON-omitted field must still fail the strict density check.
+      Object.assign(project, { extra: undefined });
+      expect(progress()).toBeUndefined();
+      expect(database.getVdtRevisionHead(vdtId)).toEqual(head);
+      expect(database.listVdtRevisions(vdtId)).toHaveLength(2);
+    } finally {
+      database.close();
+    }
+  });
+
+  it("rejects a tampered base file on the next progress update and recovers once after restoration", () => {
+    const root = tempRoot();
+    const database = openVdtDatabase(root, { dataDir: path.join(root, "data") });
+    try {
+      const { store, runId, vdtId } = createLiveEditor(database);
+      for (let i = 0; i < 2; i++) store.updateRun(runId, { phase: "applying_graph" });
+      const head = database.getVdtRevisionHead(vdtId)!;
+      const base = database.listVdtRevisions(vdtId).find(record => record.id !== head.activeRevisionId)!;
+      const file = path.join(database.dataDir, base.filePath);
+      const bytes = fs.readFileSync(file);
+      const before = database.getAgentRun(runId);
+      fs.writeFileSync(file, Buffer.alloc(bytes.length));
+      expect(() => store.updateRun(runId, { phase: "reporting" })).toThrow(/hash mismatch/);
+      expect(database.getAgentRun(runId)).toEqual(before);
+      fs.writeFileSync(file, bytes);
+      const restored = new AgentRunStore({ persistence: createTestPersistence(database) });
+      expect(restored.reloadPersistedRun(runId).workspaceRevision?.head).toEqual(head);
+      expect(database.getVdtRevisionHead(vdtId)).toEqual(head);
+      expect(database.listVdtRevisions(vdtId)).toHaveLength(2);
+    } finally {
+      database.close();
+    }
+  });
+
+  it("does not trust a replacement file and matching new file hash under an already verified revision ID", () => {
+    const root = tempRoot();
+    const database = openVdtDatabase(root, { dataDir: path.join(root, "data") });
+    try {
+      const { store, runId, vdtId } = createLiveEditor(database);
+      for (let i = 0; i < 2; i++) store.updateRun(runId, { phase: "applying_graph" });
+      const head = database.getVdtRevisionHead(vdtId)!;
+      const base = database.listVdtRevisions(vdtId).find(record => record.id !== head.activeRevisionId)!;
+      const replacement = JSON.stringify({ ...database.readVdtRevision(base), name: "A different valid tree" });
+      const graphHash = createHash("sha256").update(replacement).digest("hex");
+      const read = database.getVdtRevision.bind(database);
+      vi.spyOn(database, "getVdtRevision").mockImplementation(id => id === base.id ? { ...base, graphHash } : read(id));
+      fs.writeFileSync(path.join(database.dataDir, base.filePath), replacement);
+      expect(() => store.updateRun(runId, { phase: "applying_graph" }))
+        .toThrowError(expect.objectContaining({ code: "AMBIGUOUS_REVISION_RECOVERY" }));
+      expect(database.getVdtRevisionHead(vdtId)).toEqual(head);
+      expect(database.listVdtRevisions(vdtId)).toHaveLength(2);
+    } finally {
+      database.close();
+    }
+  });
+
   it("projects progress without recommitting or rewriting identical previews and repairs missing or changed bytes", () => {
     const root = tempRoot();
     const database = openVdtDatabase(root, { dataDir: path.join(root, "data") });

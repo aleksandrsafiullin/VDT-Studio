@@ -152,7 +152,17 @@ interface ExecutedStorageReplayStateV1 {
 }
 
 type VerifiedTip = Pick<ExecutedStorageReplayStateV1, "tipRevisionId" | "tipContentIdentity">;
-type LiveReplayTips = WeakMap<AbortController, VerifiedTip & { fingerprint: string; commitGeneration: number }>;
+// Remember only hashes of values that passed strict import on this controller.
+// No mutable graph, request, authority or authorization decision is retained.
+type ValidatedContent = {
+  base?: { vdtId: string; revisionId: string; graphHash: string; identity: RevisionContentIdentityV1 };
+  workspace?: { digest: string; identity: RevisionContentIdentityV1 };
+};
+type LiveReplayEntry = {
+  content: ValidatedContent;
+  tip?: VerifiedTip & { fingerprint: string; commitGeneration: number };
+};
+type LiveReplayTips = WeakMap<AbortController, LiveReplayEntry>;
 
 interface PersistMutationProposalResultV1 {
   replayState: AgentStorageReplayStateV1;
@@ -407,7 +417,8 @@ function persistRunArtifacts(
   liveTips: LiveReplayTips,
   run: AgentRunProgress | null = database.getAgentRun(state.runId)
 ): { replayState?: AgentStorageReplayStateV1 | undefined; workspaceRevision?: AgentWorkspaceRevision | undefined } {
-  const cached = liveTips.get(state.abortController);
+  const previous = liveTips.get(state.abortController);
+  const cached = previous?.tip;
   liveTips.delete(state.abortController);
   const project = state.draftProject ?? state.project;
   const existingReplayState = replayStateFromInternalState(run?.internalState);
@@ -443,6 +454,7 @@ function persistRunArtifacts(
   // and recovery always go through the storage idempotency protocol.
   const liveEditor = usesEditorBase && (state.status === "running" || state.status === "succeeded")
     && replayState.initial.kind === "existing_head_verified";
+  const content = liveEditor && run?.status === state.status ? previous?.content ?? {} : undefined;
   const proposals = state.treeReview?.status === "accepted"
     ? initial.replay.kind === "existing_head_verified" ? reviewedSnapshot(state, project) : []
     : state.mutationProposals ?? [];
@@ -458,7 +470,7 @@ function persistRunArtifacts(
     if (cached.fingerprint === fingerprint && head?.commitGeneration === cached.commitGeneration && !head.pendingRevisionId
       && runtime.writeState === "enabled" && runtime.runtimeGeneration === expected.expectedRuntimeGeneration
       && runtime.generationVersion === expected.expectedGenerationVersion) {
-      executeInitialReplay(database, actor, replayState.initial, false);
+      executeInitialReplay(database, actor, replayState.initial, false, content);
       executed = cached;
     }
   }
@@ -469,7 +481,8 @@ function persistRunArtifacts(
           existingReplayState,
           () => actor,
           !usesEditorBase && (existingReplayState.initial.kind === "existing_head_verified" ||
-            existingReplayState.proposals.length > 0)
+            existingReplayState.proposals.length > 0),
+          content
         )
       : initial.executed;
   } catch (error) {
@@ -508,14 +521,18 @@ function persistRunArtifacts(
     tipRevisionId = persisted.tipRevisionId;
     tipContentIdentity = persisted.tipContentIdentity;
   }
-  const workspaceRevision = verifiedWorkspaceRevision(database, state, replayState, tipRevisionId, tipContentIdentity);
-  if (liveEditor && workspaceRevision && replayState.proposals.length > 0) {
-    liveTips.set(state.abortController, {
-      fingerprint: fingerprint ?? replayFingerprint(state, actor, replayState),
-      commitGeneration: workspaceRevision.head.commitGeneration,
-      tipRevisionId,
-      tipContentIdentity: { ...tipContentIdentity }
-    });
+  const workspaceRevision = verifiedWorkspaceRevision(database, state, replayState, tipRevisionId, tipContentIdentity, content);
+  if (liveEditor && workspaceRevision) {
+    const next: LiveReplayEntry = { content: content ?? {} };
+    if (replayState.proposals.length > 0) {
+      next.tip = {
+        fingerprint: fingerprint ?? replayFingerprint(state, actor, replayState),
+        commitGeneration: workspaceRevision.head.commitGeneration,
+        tipRevisionId,
+        tipContentIdentity: { ...tipContentIdentity }
+      };
+    }
+    liveTips.set(state.abortController, next);
   }
   return { replayState, workspaceRevision };
 }
@@ -537,7 +554,8 @@ function verifiedWorkspaceRevision(
   state: VdtAgentRunState,
   replayState: AgentStorageReplayStateV1,
   tipRevisionId: string,
-  tipContentIdentity: RevisionContentIdentityV1
+  tipContentIdentity: RevisionContentIdentityV1,
+  content?: ValidatedContent
 ): AgentWorkspaceRevision | undefined {
   const expected = state.request.workspace?.expectedRevision;
   const snapshot = state.project ?? state.draftProject;
@@ -552,7 +570,19 @@ function verifiedWorkspaceRevision(
   // the only differences from that commit are the positions and timestamps
   // written by VdtBuilderSession.layout.
   try {
-    if (!contentIdentityEqual(validateStrictVdtProjectCommit(snapshot).contentIdentity, tipContentIdentity)) {
+    // The editor may mutate objects in place. Revalidate dense JSON and hash
+    // fresh canonical bytes before reusing a successful importer round-trip.
+    const prior = content?.workspace;
+    if (prior && contentIdentityEqual(prior.identity, tipContentIdentity)
+      && prior.digest === createHash("sha256").update(canonicalizeJson(snapshot as unknown as JsonValue)).digest("hex")) {
+      return { head, runtime: { runtimeGeneration: runtime.runtimeGeneration, generationVersion: runtime.generationVersion } };
+    }
+    const strict = validateStrictVdtProjectCommit(snapshot);
+    if (contentIdentityEqual(strict.contentIdentity, tipContentIdentity)) {
+      if (content) content.workspace = {
+        digest: createHash("sha256").update(strict.bytes).digest("hex"), identity: { ...strict.contentIdentity }
+      };
+    } else {
       const revision = database.getVdtRevision(tipRevisionId);
       if (!revision || revision.vdtId !== vdtId) return undefined;
       const stored = database.readVdtRevision(revision);
@@ -1001,7 +1031,8 @@ function executeInitialReplay(
   database: VdtDatabase,
   actor: ActorContextV1,
   replay: AgentInitialReplayV1,
-  requireActiveHead: boolean
+  requireActiveHead: boolean,
+  content?: ValidatedContent
 ): { revisionId: string; contentIdentity: RevisionContentIdentityV1 } {
   if (replay.kind === "combined_create") {
     const committed = database.createVdtWithInitialSnapshot({
@@ -1042,7 +1073,7 @@ function executeInitialReplay(
         `Bound VDT head ${replay.vdtId} is no longer exact for continue replay.`
       );
     }
-    verifyRevisionContentIdentity(database, revision, replay.contentIdentity);
+    verifyRevisionContentIdentity(database, revision, replay.contentIdentity, content);
     if (
       requireActiveHead &&
       (!head ||
@@ -1111,13 +1142,15 @@ function executeStorageReplayState(
   database: VdtDatabase,
   replayState: AgentStorageReplayStateV1,
   actorFactory: (projectId: string) => ActorContextV1,
-  requireExactTip = true
+  requireExactTip = true,
+  content?: ValidatedContent
 ): ExecutedStorageReplayStateV1 {
   const initial = executeInitialReplay(
     database,
     actorFactory(replayState.initial.projectId),
     replayState.initial,
-    requireExactTip && replayState.proposals.length === 0
+    requireExactTip && replayState.proposals.length === 0,
+    content
   );
   let expectedRevisionId = initial.revisionId;
   let expectedContentIdentity = initial.contentIdentity;
@@ -1214,9 +1247,16 @@ function replayRevisionFromCommit(
 function verifyRevisionContentIdentity(
   database: VdtDatabase,
   revision: VdtRevisionRecord,
-  expected: RevisionContentIdentityV1
+  expected: RevisionContentIdentityV1,
+  content?: ValidatedContent
 ): void {
+  // Always re-open the revision. SQLite verifies the path and the file's
+  // SHA-256 on every read. Only identical, previously imported bytes can skip
+  // the importer. Recovery and status transitions never supply this cache.
   const project = database.readVdtRevision(revision);
+  const base = content?.base;
+  if (base && base.vdtId === revision.vdtId && base.revisionId === revision.id
+    && base.graphHash === revision.graphHash && contentIdentityEqual(base.identity, expected)) return;
   const actual: RevisionContentIdentityV1 = expected.scheme === "legacy_graph_sha256"
     ? {
         scheme: "legacy_graph_sha256",
@@ -1228,6 +1268,9 @@ function verifyRevisionContentIdentity(
       "AMBIGUOUS_REVISION_RECOVERY",
       `Revision ${revision.id} no longer matches its recorded content identity.`
     );
+  }
+  if (content && database instanceof SqliteVdtDatabase && expected.scheme === "vdt_revision_payload_hash.v1") {
+    content.base = { vdtId: revision.vdtId, revisionId: revision.id, graphHash: revision.graphHash, identity: { ...actual } };
   }
 }
 

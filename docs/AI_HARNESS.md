@@ -2,6 +2,12 @@
 
 ## Independent review in the editor
 
+The read-only projection includes a shared input's primary parent and
+additional formula users for relevant edits. The reviewer checks references
+and arithmetic without asking for duplicate links. The checkpoint prompt
+names the exact final response fields. A missing comment after a verified
+save leads to a local revision check without another paid request.
+
 The editor requests semantic review on compatible bindings. The provider
 receives a fresh structured request with the user's facts, affected objects,
 their local context and computed effects. The model can pass, request

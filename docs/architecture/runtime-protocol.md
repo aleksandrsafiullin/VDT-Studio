@@ -1,5 +1,13 @@
 # Runtime Protocol
 
+## Reading interrupted runs
+
+The web host accepts a same-origin `POST /api/agent/runs/recovery` with a
+project ID and VDT ID. The list can be scoped by conversation. Reading one
+report requires both conversation and run IDs. The endpoint returns
+non-cacheable JSON and does not transfer execution authority. It adds no
+sidecar message or new on-disk schema.
+
 ## Apple capability and update status
 
 The preview can report the system model display name and variant when

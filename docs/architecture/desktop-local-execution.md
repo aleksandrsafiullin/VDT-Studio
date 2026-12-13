@@ -2,6 +2,11 @@
 
 ## Desktop source changes under qualification
 
+Both desktop foundation jobs verify the checked-in runtime and parser
+before regeneration and check the tracked files afterwards. The Windows
+validation workflow runs a second hosted x64 installation on the downloaded
+installer under a standard account. See [installed smoke scope](../implementation/OPEN_ALPHA_W8_2026-11-13.md).
+
 A manual update check uses the same-origin desktop web route and a fixed
 GitHub release feed. The host never launches an installer. The macOS preview
 reports the observed system variant and supported context profile. No new

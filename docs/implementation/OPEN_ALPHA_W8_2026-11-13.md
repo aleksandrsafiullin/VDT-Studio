@@ -2,6 +2,35 @@
 
 **Status: implementation and native process fixture passed; no installed Windows qualification.** W7's storage admission guard is still enforced.
 
+## Installed validation build smoke, 13 December 2026
+
+After a successful Windows build, the manual [Desktop Candidate Build](../../.github/workflows/package-desktop.yml)
+runs `windows-installer-smoke` on a second hosted Windows x64 runner.
+It downloads the current run's archive and checks the installer against
+the source version and SHA, package metadata, native verification report,
+checksum list and a digest passed separately from the build job.
+The installed executable must match the build job's staged executable.
+The storage add-on digest must match the native report.
+
+The [controller](../../.github/scripts/windows-installer-standard-user.ps1)
+creates a disposable standard user. The [probe](../../.github/scripts/windows-installer-probe.ps1)
+checks its token, installs with NSIS, then opens and closes the installed
+app twice with the same private data path containing Cyrillic and a space.
+Each launch requires a window, WebView2, two embedded Node processes,
+a nonempty SQLite file, the app's loopback listener, rejection of a request
+without a session cookie, and orderly exit with child cleanup. Inspect
+`windows-installer-smoke-<SHA>` for the identity, last phase, launch times
+and cleanup result. Failure before the probe starts can leave only partial evidence.
+
+This check targets an unsigned validation build on Windows Server with
+developer tools present. It does not qualify Windows client versions,
+Authenticode trust, the rendered editor, real provider workflows, project
+preservation or upgrade. Those still require the exact release installer,
+clean native Windows x64 environments and independent acceptance. Windows
+on Arm emulation is supplemental. The first hosted run remains pending.
+
+## Packaged architecture
+
 The Windows build uses an NSIS current-user installer and includes the production Next standalone server, verified pinned Node 24 x64, sidecar, skills, and the traced parser worker. The Windows config has no frontendDist or development build command; the Rust host opens the packaged server itself. It chooses a per-user local application directory, with an absolute VDT_DATA_DIR override. WebView2 is included as an offline installer. The packaging script defaults to signing; unsigned validation needs an explicit flag.
 
 Packaging stages the Windows x64 Node-API 8 storage add-on alongside Node.

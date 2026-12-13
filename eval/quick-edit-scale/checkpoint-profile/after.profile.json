@@ -1,0 +1,22 @@
+{
+  "samples": 18446,
+  "inclusiveMs": {
+    "persistence.ts:persistProjection": 14677,
+    "persistence.ts:persistedRunPayload": 1047,
+    "persistence.ts:persistRunArtifacts": 4437,
+    "persistence.ts:verifyRevisionContentIdentity": 635,
+    "persistence.ts:verifiedWorkspaceRevision": 1633,
+    "canonical.ts:validateStrictVdtProjectCommit": 1001,
+    "canonical.ts:canonicalizeJson": 1204,
+    "canonical.ts:assertDensePlainJson": 1440,
+    "sqlite.ts:readVdtRevision": 348,
+    "sqlite.ts:updateAgentRun": 6753,
+    "sqlite.ts:writeAgentRunUpdate": 4647,
+    "sqlite.ts:getAgentRunProgress": 1511,
+    "sqlite.ts:redactSecrets": 1638,
+    "sqlite.ts:transaction": 6752,
+    "json.ts:encodeJson": 936,
+    "json.ts:decodeJson": 809,
+    "run-store.ts:redactSecrets": 429
+  }
+}

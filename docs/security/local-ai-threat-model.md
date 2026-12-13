@@ -7,6 +7,11 @@ corrections and project facts. Send it only through the selected connection.
 The separate request has no Gateway, approval or search authority. Treat
 review output as untrusted data. Reject malformed replies and stale results.
 The local recovery proof binds the exact request to one start identifier.
+The same-origin history lookup returns a bounded list of identifiers, timestamps
+and statuses for one saved project and tree. It checks conversation ownership
+before serving a report. Unknown owner liveness blocks recovery of an active
+run. No prompt or credential is copied to a separate recovery log.
+
 A manual GitHub update check shares normal network metadata with GitHub.
 It sends no project, chat, local credentials or installation ID. The host
 uses a fixed repository, bounds pages, bytes and time, and refuses redirects.

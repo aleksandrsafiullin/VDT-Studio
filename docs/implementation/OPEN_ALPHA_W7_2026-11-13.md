@@ -9,6 +9,36 @@ accepted the standard-user local NTFS results at commit
 `110c24c762c83d3e88bc22ae7dfd320fdc72951b` repeated the result. Compiled Next
 standalone activation and installed Windows qualification remain pending.
 
+## Windows linker regression and repair, 13 December 2026
+
+The [18 November storage run](https://github.com/aleksandrsafiullin/VDT-Studio/actions/runs/44232401471)
+passed. The [28 November run](https://github.com/aleksandrsafiullin/VDT-Studio/actions/runs/46156523462)
+and [13 December run](https://github.com/aleksandrsafiullin/VDT-Studio/actions/runs/49116208675)
+failed with LNK2019 before exercising the add-on. The storage builder and
+Node 24.22.2 pin were unchanged. The runner inventories moved from
+[Rust 1.99.1, Visual Studio 18.11](https://github.com/actions/runner-images/blob/win25-vs2026/20261103.298/images/windows/Windows2025-VS2026-Readme.md)
+to [Rust 1.100.1, Visual Studio 18.12](https://github.com/actions/runner-images/blob/win25-vs2026/20261207.335/images/windows/Windows2025-VS2026-Readme.md).
+Both list SDK 10.0.26100.0. Earlier logs did not capture the selected MSVC
+toolset and SDK versions, so the exact toolchain change responsible is uncertain.
+
+MSVC links the C shim and Rust static library. The shared
+[builder](../../packages/vdt-storage/native/build-windows-storage-addon.ps1)
+now names the Windows SDK import library `synchronization.lib` for
+[WaitOnAddress](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitonaddress),
+[WakeByAddressSingle](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-wakebyaddresssingle)
+and [WakeByAddressAll](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-wakebyaddressall).
+Both desktop packaging and standard-user storage CI use this command. Build
+logs now include Rust, MSVC and SDK versions. A minimal x64 COFF link on Mac
+with LLD reproduced all three unresolved imports and resolved them with
+the SDK 10.0.26100.9457 library.
+
+[Windows Native Storage on `cf75bc6`](https://github.com/aleksandrsafiullin/VDT-Studio/actions/runs/49117522582)
+passed with Rust 1.100.1, MSVC 14.52.37025 and Windows SDK 10.0.26100.0.
+The x64 add-on imports `api-ms-win-core-synch-l1-2-0.dll`. A non-elevated
+user with a protected, user-owned directory passed all 34 native tests.
+The Sequence 3 verifier accepted 65 cases. The cleanup report recorded
+no retained account or staging directory. Installed acceptance remains open.
+
 ## Implemented behavior
 
 The existing migration guard ran after `openVdtDatabase` had created/resolved

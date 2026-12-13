@@ -10,6 +10,27 @@ const check = (call: ConstructorParameters<typeof SemanticReviewer>[0], timeoutM
 const signal = new AbortController().signal;
 
 describe("read-only semantic review", () => {
+  it("shows the reviewer a shared input and its primary parent when another formula user is edited", () => {
+    const before = structuredClone(productionVolumeProject);
+    const root = before.graph.nodes.find(n => n.id === before.rootNodeId)!;
+    root.decompositionPlan = { version: 1, goal: "Output", nodes: [
+      { nodeId: "nominal_rate", parentNodeId: "average_productivity", kind: "input", sharedWith: ["effective_working_time"] }
+    ] };
+    const state = new AgentRunStore().createRun({ mode: "continue_project", providerId: "mock",
+      input: { prompt: "Check how the shared input is used.", project: before } });
+    const project = structuredClone(before);
+    project.graph.nodes.find(n => n.id === "effective_working_time")!.description = "Updated definition";
+    const { after } = JSON.parse(reviewPacket(state, project));
+    expect(after.nodes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "nominal_rate", input: 220 }),
+      expect.objectContaining({ id: "average_productivity" }),
+      expect.objectContaining({ id: "production_volume", plan: { goal: "Output", nodes: [
+        ["nominal_rate", "average_productivity", "input", ["effective_working_time"]]
+      ] } })
+    ]));
+    expect(after.nodes).not.toContainEqual(expect.objectContaining({ id: "yield_factor" }));
+  });
+
   it("deduplicates pending and completed verdicts and permits only the reviewed draft", async () => {
     const call = vi.fn(async () => pass);
     const reviewer = check(call);

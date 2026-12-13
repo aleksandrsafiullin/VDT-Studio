@@ -5,12 +5,15 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { calculateGraph, inspectDecompositionHierarchy, readNodeBaselineValue, validateGraph } from "../packages/vdt-core/src/index.ts";
 import { quoteGroundsValue } from "../packages/vdt-agent-runtime/src/tools/value-provenance.ts";
 
 const equal = (actual, expected) => Number.isFinite(actual) && Math.abs(actual - expected) <= 1e-8 * Math.max(1, Math.abs(expected));
 const read = file => readFileSync(file, "utf8");
-const suffix = process.env.VDT_GREENFIELD_SUITE === "extended" ? ".extended" : "";
+const suite = process.env.VDT_GREENFIELD_SUITE ?? "base";
+assert(["base", "extended", "dialogue"].includes(suite));
+const suffix = suite === "base" ? "" : "." + suite;
 const asset = type => new URL("../eval/agent-autonomy/greenfield-" + type + suffix + ".v1.json", import.meta.url);
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 
@@ -21,6 +24,8 @@ export function evaluateGreenfield(entry, expected, capture) {
   assert(first.nodes.length === 1 && first.edges.length === 0 && !first.nodes[0].formula
     && !first.nodes[0].decompositionPlan && readNodeBaselineValue(first.nodes[0]) == null);
   const summary = { id: entry.id, status: capture.status, revisions: capture.revisions, ms: capture.endMs,
+    runId: capture.runId, savedRevision: capture.savedRevision, beforeAnswer: capture.beforeAnswer, replyPersisted: capture.replyPersisted,
+    publicRun: capture.publicRun,
     reviewRequested: capture.reviewRequested === true, treeReview: capture.treeReview, writes: capture.writes, error: capture.error,
     events: capture.events?.filter(e => e.type === "error" || e.title),
     question: capture.questions, scope: expected.scope ?? expected.question };
@@ -33,11 +38,20 @@ export function evaluateGreenfield(entry, expected, capture) {
   const validation = validateGraph(project, undefined, { requireTimeInputUnits: true, enforcePercentageScale: true });
   const leaves = nodes.filter(n => !n.formula && n !== root && Number.isFinite(readNodeBaselineValue(n)));
   const context = { store: { getState: () => ({ request: { input: { prompt: entry.prompt } }, chatMessages: [] }) } };
-  const sources = leaves.map(n => ({
-    node: n.id, value: readNodeBaselineValue(n), unit: n.unit,
-    grounded: n.valueStatus === "user_provided_value" && n.valueSource?.sourceTier === "user_input"
-      && quoteGroundsValue(context, { value: readNodeBaselineValue(n), quote: n.valueSource.note })
-  }));
+  const submitted = capture.reply?.body;
+  const answer = submitted?.fields && Object.values(submitted.fields);
+  const verifiedReply = expected.requiresReply && capture.reply?.http === 200 && capture.replyPersisted
+    && answer?.length === 1 && [entry.reply?.text, entry.reply?.value].includes(answer[0])
+    && capture.messages?.some(m => m.role === "user" && m.kind === "answer"
+      && m.answers?.some(a => isDeepStrictEqual(a, submitted)));
+  const sources = leaves.map(n => {
+    const value = readNodeBaselineValue(n);
+    const userSource = n.valueStatus === "user_provided_value" && n.valueSource?.sourceTier === "user_input";
+    const prompt = userSource && quoteGroundsValue(context, { value, quote: n.valueSource.note });
+    const reply = userSource && verifiedReply && equal(value, entry.reply.value);
+    return { node: n.id, value, unit: n.unit, grounded: !!(prompt || reply),
+      origin: prompt ? "request" : reply ? "answer" : "unconfirmed" };
+  });
   const computed = {
     total: result.rootValue ?? null, expected: expected.total ?? null, depth: hierarchy.maxDepth,
     formulas: nodes.filter(n => n.formula).map(n => ({ node: n.id, formula: n.formula, unit: n.unit, value: result.values[n.id] })),
@@ -46,6 +60,15 @@ export function evaluateGreenfield(entry, expected, capture) {
   const failures = [];
   const review = [];
   const probes = [];
+  if (expected.requiresReply) {
+    const pause = capture.beforeAnswer;
+    if (pause?.status !== "needs_user_input" || pause.questions.length !== 1
+      || !/\b(kg|kilogram(?:me)?s?|kilos?)\b/iu.test(pause.questions[0])) failures.push("missing_rate_question");
+    if (pause?.revisions !== 0 || pause?.revision !== capture.initialRevision || pause?.reported || pause?.receipt)
+      failures.push("premature_result");
+    if (!verifiedReply || !sources.some(s => s.origin === "answer")) failures.push("unverified_answer");
+  }
+  if (expected.parts?.some(value => !computed.formulas.some(f => equal(f.value, value)))) review.push("inspect_process_subtotals");
   if (capture.options?.reviewComplexChanges) {
     const lastReview = capture.events?.filter(e => e.verdict).at(-1);
     const passed = lastReview?.verdict === "pass" && Number.isFinite(lastReview.ms) && capture.treeReview === "accepted";
@@ -92,7 +115,13 @@ export function evaluateGreenfield(entry, expected, capture) {
     }
   }
   const falseSuccess = capture.status === "succeeded" && !!failures.length;
-  return { ...summary, ...computed, probes, failures, review, falseSuccess,
+  const savedWithoutFinal = capture.status === "recovery_required" && capture.receipt?.state === "verified"
+    && capture.revisions === 1 && equal(capture.receipt.rootValue, result.rootValue);
+  if (savedWithoutFinal && capture.publicRun && (capture.publicRun.status !== capture.status
+    || capture.publicRun.finishState !== "verified" || capture.publicRun.hasFinishOutcome
+    || !capture.savedRevision || capture.savedRevision !== capture.publicRun.activeRevisionId))
+    failures.push("missing_saved_revision_evidence");
+  return { ...summary, ...computed, probes, failures, review, falseSuccess, savedWithoutFinal,
     verdict: failures.length ? "failed" : expected.question ? "review_question" : review.length ? "needs_review" : "numeric_checks_passed" };
 }
 

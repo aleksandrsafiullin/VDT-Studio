@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { cell, workbookParts } from "./workbook-test-helpers";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { calculateGraph, calculateScenario, createVersionSnapshot, getExcelWorkbookCells, importProjectJson } from "@vdt-studio/vdt-core";
@@ -14,21 +14,6 @@ function request(path: string, body?: object) {
   return new Request(new URL(path, "http://localhost:3000"), body
     ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }
     : undefined);
-}
-
-function workbookParts(bytes: Uint8Array) {
-  const requireCoreDependency = createRequire(createRequire(import.meta.url).resolve("@vdt-studio/vdt-core"));
-  const { unzipSync, strFromU8 } = requireCoreDependency("fflate") as {
-    unzipSync(data: Uint8Array): Record<string, Uint8Array>;
-    strFromU8(data: Uint8Array): string;
-  };
-  return Object.fromEntries(Object.entries(unzipSync(bytes)).map(([name, part]) => [name, strFromU8(part)]));
-}
-
-function cell(sheet: string, address: string) {
-  const content = sheet.match(new RegExp(`<c r="${address}"[^>]*>[\\s\\S]*?<\\/c>`))?.[0];
-  expect(content, `Cell ${address}`).toBeDefined();
-  return { value: Number(content?.match(/<v>(.*?)<\/v>/)?.[1]), formula: content?.match(/<f>(.*?)<\/f>/)?.[1] };
 }
 
 type Turn = { exchangeId: string; delta: { type: string; results?: Array<{

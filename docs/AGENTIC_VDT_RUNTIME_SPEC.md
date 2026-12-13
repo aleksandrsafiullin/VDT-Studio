@@ -1,5 +1,16 @@
 # Agentic VDT Runtime Implementation Spec
 
+## Interruption and multi-step delivery
+
+For a combined workspace and Excel instruction, the finish check reports
+unfulfilled workspace effects before asking which file to export when the
+requested scenario has yet to be created. The workbook must correspond to
+the selected scenario at the verified saved revision. Reopening its link
+does not repeat any workspace actions. A failed final response may coexist
+with a verified save. The report can expose the revision while retaining
+`recovery_required` and leaving the finish outcome unset. Recovery never
+creates a successful finish or authorizes a new model call.
+
 ## Review of complex edits in the source build
 
 [ADR-018](adr/ADR-018-semantic-review-before-save.md) defines the accepted

@@ -1,4 +1,4 @@
-import { VdtStorageError } from "@vdt-studio/storage";
+import { VdtStorageError, type VdtDatabase } from "@vdt-studio/storage";
 import { AppleTransportError } from "@vdt-studio/local-runner/apple-foundation-models";
 import { APPLE_NATIVE_PROVIDER_ID, packagedAppleNativePort, revalidateAppleNativeCapability } from "./apple-native-host";
 import { AppleNativeTurnTransport, type AppleNativeStage } from "./apple-native-turn";
@@ -14,7 +14,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { builtinHarness } from "@vdt-studio/model-bridge/harness-catalog";
 import { isAdmittedHarnessSession } from "./harness-session-bindings";
-import type { ReasoningEffort } from "@vdt-studio/model-bridge";
+import { isClaudeReasoningEffort, REASONING_EFFORTS, type ReasoningEffort } from "@vdt-studio/model-bridge";
 import { awaitingOutcome, outcomeRecoveryQuestion, OUTCOME_ADMISSION_PROMPT, PROPOSE_OUTCOME, readExplicitWorkbookRevisionIds } from "./outcome-admission";
 import { toProviderJsonSchema } from "./provider-json-schema";
 import type { AiProvider } from "@vdt-studio/ai-harness";
@@ -89,6 +89,7 @@ import {
 } from "./model-agent-tool-catalog";
 import { writeCanaryMetricsSidecarAtTerminal } from "./canary-metrics-sidecar";
 import { authoritativeAgentRunProjectId, reviewedProjectHash } from "./persistence";
+import { readInterruptedRevision } from "./interrupted-revision";
 import { matchesCliSessionBinding } from "./cli-session-model-binding";
 import { isLocalModelAgentBackend } from "./local-model-bindings";
 import { createLocalModelAgentProvider } from "./local-model-provider";
@@ -117,6 +118,7 @@ import {
   agentExecutionBindingRegistry,
   agentRuntime,
   boundCliReview,
+  checkInterruptedRevision,
   hasCliEditPlan,
   createAgentSupervisorPersistence,
   createAgentSupervisorReadPersistence,
@@ -603,8 +605,19 @@ async function startSupervisorAgentRun(input: {
       const requireDerivedRoot = requiresDerivedRootForRun(request);
       const directOpenAiConstruction = requireDerivedRoot && usesOpenAiNativeTurns(bindingDefinition);
       const sourceFacts = requireDerivedRoot ? constructionFinishEvidence(project, current) : undefined;
+      const pendingWorkspaceEffects = () => request.mode === "continue_project" && request.workspace?.vdtId && outcome !== "answer"
+        ? workspaceCompletionBlocker(excelScenarioRequestPrompt(current) ?? "", initialProject, project, current)
+        : undefined;
       const delivery = verifyRequestedExcelDelivery(current, project);
-      if (delivery && "blocker" in delivery) return delivery.blocker;
+      if (delivery && "blocker" in delivery) {
+        // A requested scenario or version may be part of this same instruction.
+        // Report unfinished mutations before asking for an alternative export.
+        const { code } = delivery.blocker;
+        if (code === "EXCEL_SCENARIO_UNAVAILABLE" || code === "EXCEL_REQUESTED_ARTIFACT_MISSING") {
+          return pendingWorkspaceEffects() ?? delivery.blocker;
+        }
+        return delivery.blocker;
+      }
       const verification = verifyDeterministicRunFinish({
         binding: active.supervisor.binding,
         project,
@@ -630,10 +643,8 @@ async function startSupervisorAgentRun(input: {
           : {})
       });
       if (!verification.accepted) return verification;
-      if (request.mode === "continue_project" && request.workspace?.vdtId && outcome !== "answer") {
-        const incomplete = workspaceCompletionBlocker(excelScenarioRequestPrompt(current) ?? "", initialProject, project, current);
-        if (incomplete) return incomplete;
-      }
+      const incomplete = pendingWorkspaceEffects();
+      if (incomplete) return incomplete;
       const missingWorkbook = !request.outcomeSelection && !request.outcome && !request.artifactIntent
         ? namedExcelFinishBlocker(project.scenarios, excelScenarioRequestPrompt(current),
           current.workspaceRevision?.head.activeRevisionId, current.artifacts)
@@ -852,9 +863,10 @@ export async function isPersistedSupervisorRun(runId: string): Promise<boolean> 
  * the engine contract, but this route intentionally does not auto-resume after
  * process loss until a fenced epoch-bump/recovery coordinator is implemented. */
 export async function compactSupervisorAwareSnapshot(
-  snapshot: VdtAgentRunSnapshot
+  snapshot: VdtAgentRunSnapshot,
+  database?: VdtDatabase
 ): Promise<PublicAgentRunSnapshot> {
-  const durable = await loadSupervisorAuthority(snapshot.runId);
+  const durable = await loadSupervisorAuthority(snapshot.runId, true);
   const terminal = durable?.eventOutbox?.at(-1);
   // A different process may have ended this run while this reader held an
   // older nonterminal cache. Expose the transaction's committed projection.
@@ -867,7 +879,13 @@ export async function compactSupervisorAwareSnapshot(
     snapshot = agentRuntime.store.getSnapshot(snapshot.runId);
   }
   const compact = compactPublicAgentSnapshot(snapshot);
-  if (!durable) return compact;
+  if (!durable) {
+    if (compact.executionSummary?.finishState === "verified"
+      && (compact.status === "recovery_required" || compact.status === "failed" || compact.status === "cancelled")) {
+      compact.workspaceRevision = undefined;
+    }
+    return compact;
+  }
   compact.executionSummary = summarizeAgentSupervisorPersistenceState(durable);
   const active = activeRuns.get(snapshot.runId);
   if (active) compact.executionSummary.executionMode = hostExecutionAdmission(active.bindingDefinition).mode;
@@ -899,6 +917,17 @@ export async function compactSupervisorAwareSnapshot(
       recoveryStatus: "recovery_required"
     };
   }
+  const lostAcknowledgement = !receipt && !active && compact.status === "recovery_required" && !compact.workspaceRevision;
+  if ((receipt?.state === "verified" || lostAcknowledgement) && compact.request.workspace?.expectedRevision
+    && (compact.status === "recovery_required" || compact.status === "failed" || compact.status === "cancelled")) {
+    const bound = (!receipt || receipt.bindingId === durable.binding.bindingId) && durable.binding.runId === compact.runId
+      && durable.binding.projectId === compact.request.workspace.projectId;
+    const checked = !bound ? undefined : database
+      ? readInterruptedRevision(database, compact, receipt, hashJson)
+      : checkInterruptedRevision(agentRuntime.store, compact, receipt, hashJson);
+    compact.workspaceRevision = checked?.revision;
+    if (lostAcknowledgement && checked) compact.draftProject = checked.stored;
+  }
   return compact;
 }
 
@@ -907,29 +936,34 @@ export async function getPersistedSupervisorEvents(runId: string): Promise<Agent
   return structuredClone(durable?.eventOutbox ?? []);
 }
 
-async function loadSupervisorAuthority(runId: string) {
+async function loadSupervisorAuthority(runId: string, readingSnapshot = false) {
   const active = activeRuns.get(runId);
   if (active) return active.persistence.load(runId);
 
   const normalized = await createAgentSupervisorReadPersistence(agentRuntime.store).load(runId);
   if (normalized || !agentRuntime.store.has(runId)) return normalized;
 
-  // The development Codex canary writes its Supervisor authority inside the
-  // durable run state. A released controller must still use that authority.
+  // Development CLI canaries keep receipts in the durable run state. A
+  // Claude receipt is evidence for the read-only projection only. It grants
+  // no permission to resume a session or issue another model exchange.
   const state = agentRuntime.store.getState(runId);
   const executionBindingId = state.request.executionBindingId;
   const binding = state.supervisorPersistenceV2?.binding;
   if (!executionBindingId || !binding || binding.runId !== runId
     || binding.projectId !== authoritativeAgentRunProjectId(state)
     || binding.bindingId !== deriveModelAgentSessionBindingId(executionBindingId, runId)
-    || binding.executionProfile !== "external_cli_agent"
-    || binding.backendId !== "codex_subscription"
-    || binding.engineAdapterId !== "codex-resume-checkpoint-v1"
-    || binding.protocolVersion !== "codex-exec-jsonl-checkpoint-v1"
-    || binding.qualificationStatus !== "unverified"
-    || !matchesCliSessionBinding(executionBindingId, "codex_session_canary", binding.modelId)) {
-    return null;
-  }
+    || binding.executionProfile !== "external_cli_agent" || binding.qualificationStatus !== "unverified") return null;
+  const codex = binding.backendId === "codex_subscription" && binding.engineAdapterId === "codex-resume-checkpoint-v1"
+    && binding.protocolVersion === "codex-exec-jsonl-checkpoint-v1"
+    && matchesCliSessionBinding(executionBindingId, "codex_session_canary", binding.modelId);
+  const claude = readingSnapshot && binding.backendId === "claude_subscription"
+    && state.supervisorPersistenceV2?.finishReceipt?.state === "verified"
+    && binding.engineAdapterId === "claude-resume-checkpoint-v1"
+    && binding.protocolVersion === "claude-stream-json-checkpoint-v1"
+    && (matchesCliSessionBinding(executionBindingId, "claude_session_canary", binding.modelId)
+      || REASONING_EFFORTS.some(effort => isClaudeReasoningEffort(effort)
+        && matchesCliSessionBinding(executionBindingId, "claude_session_canary", binding.modelId, effort)));
+  if (!codex && !claude) return null;
   return new AgentRunStateSupervisorPersistence(agentRuntime.store).load(runId);
 }
 

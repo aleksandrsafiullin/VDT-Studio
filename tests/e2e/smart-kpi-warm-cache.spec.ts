@@ -22,6 +22,21 @@ test.describe("Smart KPI warm cache timing", () => {
         let panel = await prepareSmartPanel(page); await expect(panel.getByTestId("smart-kpi-add-selected")).toBeEnabled(); await page.keyboard.press("Escape");
         const targetRequests = () => fixture.calls.filter(context => context.targetNodeId === fixture.targetNodeId);
         expect(targetRequests().at(-1)?.selectedSkill).toBeDefined();
+        // A ready panel is an in-memory result. The IndexedDB write runs off
+        // the render path. Establish a *persisted* warm fixture before reload.
+        await expect.poll(() => page.evaluate(target => new Promise<boolean>((resolve, reject) => {
+          const open = indexedDB.open("vdt-smart-kpi-cache");
+          open.onerror = () => reject(open.error);
+          open.onsuccess = () => {
+            const db = open.result;
+            try {
+              const read = db.transaction("proposals", "readonly").objectStore("proposals").getAll();
+              read.onsuccess = () => resolve(read.result.some(row => row.proposal?.targetNodeId === target));
+              read.onerror = () => reject(read.error);
+            } catch (error) { reject(error); }
+            finally { db.close(); }
+          };
+        }), fixture.targetNodeId), { message: "A checked proposal persists before testing reload" }).toBe(true);
         const beforeReload = targetRequests().length;
         await page.reload(); await expect(page.getByTestId("vdt-canvas")).toBeVisible();
         panel = await openSmartPanel(page);

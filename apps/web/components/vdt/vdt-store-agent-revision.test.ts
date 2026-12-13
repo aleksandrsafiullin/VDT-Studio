@@ -17,7 +17,7 @@ import { GenerateActivityPanel } from "./generate-activity-panel";
 import { navigateAfterWorkspaceSave } from "./workspace-navigation";
 import { canUndoAgentCommand, useVdtStudioStore as store } from "./vdt-store";
 
-const undoCases = ["group", "stale", "in-flight", "retry", "other-tree"] as const;
+const undoCases = ["group", "stale", "in-flight", "retry", "retry-after-move", "retry-after-edit", "other-tree"] as const;
 it.each([
   ...undoCases.map(undo => ({ terminal: "succeeded" as const, editedDuringRun: false, drag: false, quota: false, undo })),
   { terminal: "succeeded", editedDuringRun: false, drag: false, quota: false },
@@ -79,7 +79,7 @@ it.each([
         if (init?.method === "POST" && String(init.body).includes("agent-undo:")) {
           undoWrites.push(String(init.body));
           const saved = await commit(request, params);
-          if (undo === "retry" && undoWrites.length === 1) throw new Error("Response lost");
+          if (undo?.startsWith("retry") && undoWrites.length === 1) throw new Error("Response lost");
           if (undo === "in-flight") store.getState().updateNodeBaselineValue("manual_driver", 42);
           return saved;
         }
@@ -288,6 +288,35 @@ it.each([
         expect(store.getState().project).toBe(afterReceipt.project);
         expect(storage.getVdtRevisionHead(vdtId)).toEqual(other.head);
         expect(canUndoAgentCommand(store.getState())).toBe(false);
+        return;
+      }
+      if (undo === "retry-after-move" || undo === "retry-after-edit") {
+        expect(await afterReceipt.undoAgentCommand()).toBe(false);
+        const saved = storage.listVdtRevisions(vdtId);
+        expect(saved).toHaveLength(3);
+        const restored = storage.readVdtRevision(saved.at(-1)!);
+        expect(restored.graph).toEqual(stale.project.graph);
+        if (undo === "retry-after-edit") {
+          store.getState().updateNodeBaselineValue("manual_driver", 87);
+          expect(await store.getState().undoAgentCommand()).toBe(false);
+          expect(undoWrites).toHaveLength(1);
+          expect(store.getState().project.graph.nodes.find(node => node.id === "manual_driver")?.baselineValue).toBe(87);
+          expect(storage.listVdtRevisions(vdtId)).toHaveLength(3);
+          return;
+        }
+        // A second window commits a new position on top of the unseen Undo.
+        const other = await saveStoredVdtRevision(vdtId, { ...afterReceipt.workspace.draftRevisionBase!,
+          expectedHead: revisionCasFromHead(storage.getVdtRevisionHead(vdtId)!),
+          idempotencyKey: "other-tab-position", summary: "Move a node",
+          project: { ...restored, graph: { ...restored.graph, nodes: restored.graph.nodes.map(node =>
+            node.id === "manual_driver" ? { ...node, position } : node) } } });
+        expect(await store.getState().undoAgentCommand()).toBe(false);
+        expect(undoWrites).toEqual([undoWrites[0], undoWrites[0]]);
+        expect(storage.getVdtRevisionHead(vdtId)).toEqual(other.head);
+        expect(storage.listVdtRevisions(vdtId)).toHaveLength(4);
+        expect(canUndoAgentCommand(store.getState())).toBe(false);
+        expect(await store.getState().selectWorkspaceVdt(vdtId, { discardLocalEdits: true })).toBe(true);
+        expect(store.getState().project.graph.nodes.find(node => node.id === "manual_driver")?.position).toEqual(position);
         return;
       }
       if (undo === "retry") expect(await afterReceipt.undoAgentCommand()).toBe(false);

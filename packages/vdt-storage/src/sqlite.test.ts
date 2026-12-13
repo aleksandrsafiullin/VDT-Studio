@@ -57,6 +57,27 @@ describe("shared conversation transactions", () => {
     }
   });
 
+  it("redacts shared snapshot branches independently and preserves literal prototype keys", () => {
+    const { database, firstRun } = openSharedConversation();
+    try {
+      const nested = { apiKey: "hidden", entries: [{ pairing_token: "hidden" }], visible: "original" };
+      const shared = { nested, ["__proto__"]: { password: "hidden", field: 7 }, secret: nested };
+      const payload = { publicSnapshot: shared, internalState: { snapshot: shared } };
+      const saved = database.updateAgentRun(firstRun.id, payload);
+      expect(Object.getPrototypeOf(saved.publicSnapshot)).toBe(Object.prototype);
+      expect(Object.hasOwn(saved.publicSnapshot!, "__proto__")).toBe(true);
+      expect(saved.publicSnapshot!["__proto__"]).toEqual({ password: "[redacted]", field: 7 });
+      expect(saved.publicSnapshot!.secret).toBe("[redacted]");
+      expect(JSON.stringify(saved)).not.toContain("hidden");
+      (saved.publicSnapshot!.nested as typeof nested).visible = "changed";
+      expect(nested.visible).toBe("original");
+      expect(saved.internalState).toMatchObject({ snapshot: { nested: { visible: "original" } } });
+      expect(database.getAgentRun(firstRun.id)?.internalState).toEqual(saved.internalState);
+    } finally {
+      database.close();
+    }
+  });
+
   it("serializes overlapping writers from separate SQLite connections", async () => {
     const { root, dataDir, database, scope, firstRun, secondRun } = openSharedConversation();
     const writer = launchConversationWriter(root, dataDir, firstRun.id, "concurrent", projection("first_a", "first_b"));

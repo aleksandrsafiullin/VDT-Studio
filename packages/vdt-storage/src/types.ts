@@ -538,6 +538,7 @@ export interface VdtDatabase {
   getAgentRun(runId: string): AgentRunRecord | null;
   getAgentRunSupervisorFence(runId: string): { sessionEpoch: number; ownerToken: string; orphanTerminated: boolean } | null;
   listAgentRuns(projectId: string): AgentRunRecord[];
+  listStoredStarts(projectId: string, vdtId: string, conversationId?: string): { runId: string; conversationId: string; status: string; createdAt: string }[];
   appendAgentEvent(input: Omit<AgentEventRecord, "id" | "createdAt"> & { id?: string | undefined }): AgentEventRecord;
   listAgentEvents(runId: string): AgentEventRecord[];
   createMutationProposal(input: Omit<MutationProposalRecord, "createdAt"> & { createdAt?: string | undefined }): MutationProposalRecord;

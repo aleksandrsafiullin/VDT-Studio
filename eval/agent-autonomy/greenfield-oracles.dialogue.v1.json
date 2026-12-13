@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "evaluator_only": true,
+  "cases": {
+    "laundry-en": {
+      "total": 2720,
+      "scope": "Ask for the missing May rate before any write. After the single reply, calculate May pre-tax service revenue with both inputs editable and traceable.",
+      "requiresReply": true,
+      "probes": { "weight": [850, 900, 2880], "rate": [3.2, 3.4, 2890] }
+    },
+    "archive-ru": {
+      "total": 151,
+      "scope": "August physical carriers accepted. Reels balance to 83, discs total 68. Repeated cleaning actions are neither extra discs nor a deduction.",
+      "probes": { "received": [96, 100, 155], "returned": [8, 9, 150], "unfinished": [5, 3, 153], "direct": [61, 58, 148], "after cleaning": [7, 11, 155] },
+      "included": [12],
+      "parts": [83, 68]
+    }
+  }
+}

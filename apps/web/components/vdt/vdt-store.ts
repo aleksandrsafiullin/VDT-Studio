@@ -57,10 +57,12 @@ import {
 } from "@/lib/agent-start-resolver";
 import { FAST_LOCAL_REASONING } from "@vdt-studio/model-bridge/reasoning";
 import { prepareProviderAgentBinding } from "@/lib/provider-agent-binding";
-import { forgetStart, pendingStart, retainStart, type AgentStartTicket } from "@/lib/agent-start-ticket";
+import { expectedStartRunId, forgetStart, pendingStart, retainStart, type AgentStartTicket } from "@/lib/agent-start-ticket";
 import {
   AgentStartUnconfirmed,
+  checkStoredStart,
   createAgentClient,
+  type StoredStartSelection,
   type AgentExecutionBindingSelection,
   type PublicAgentExecutionBindingSummary,
   type AgentAnswerPayload as RuntimeAgentAnswerPayload,
@@ -572,6 +574,8 @@ export interface VdtStudioState {
     }
   ) => Promise<boolean>;
   resumePersistedAgentRun: () => Promise<void>;
+  checkPendingAgentStart: () => Promise<boolean>;
+  inspectAgentCommand: (selection: StoredStartSelection, signal: AbortSignal) => Promise<"opened" | "active" | "unavailable">;
   connectAgentEvents: (runId: string) => void;
   sendAgentAnswers: (answers: Record<string, string | number | string[]> | RuntimeAgentAnswerPayload[],
     spoken?: { runId: string; checkpoint: import("@vdt-studio/vdt-agent-runtime").AgentQuestionExpectation },
@@ -1054,14 +1058,32 @@ async function submitAgentStart(
   try {
     const response = await client.startRun(request, ticket => {
       receipt = ticket;
-      retainStart(scope, { ...ticket, createdAt: Date.now(), stop: signal?.aborted === true });
+      retainStart(scope, { ...ticket, createdAt: Date.now(), stop: signal?.aborted === true, conversationId: request.conversationId });
     });
+    // A late response may still have a consistent envelope while naming a
+    // different run. Never forward an early Stop on the envelope alone.
+    if (receipt && signal?.aborted && response.runId !== await expectedStartRunId(receipt.id)) {
+      throw new AgentStartUnconfirmed();
+    }
     if (receipt) forgetStart(scope, receipt);
     return response;
   } catch (error) {
     if (receipt && !(error instanceof AgentStartUnconfirmed)) forgetStart(scope, receipt);
     throw error;
   }
+}
+
+/** Opening a saved report grants no right to apply an old draft or construct
+ * a new Undo receipt, even if two editors share a base. Publish the selected
+ * run and its activity together, only if the snapshot passes all guards. */
+function restoreAgentReport(state: VdtStudioState, set: (patch: Partial<VdtStudioState>) => void, snapshot: RuntimeAgentRunSnapshot) {
+  applyAgentSnapshot(update => {
+    const patch = typeof update === "function"
+      ? update({ ...state, activeAgentRunId: snapshot.runId, agentWorkspaceDraft: undefined }) : update;
+    if (patch.agentRun !== snapshot) return;
+    detachAgentEvents();
+    set({ ...patch, agentWorkspaceDraft: undefined, agentConnectionStatus: "disconnected", aiError: undefined, agentStartPending: undefined });
+  }, snapshot, true);
 }
 
 /** A retry checks the preceding start only. Never send the draft as a second
@@ -1084,15 +1106,17 @@ async function reconcileAgentStart(get: () => VdtStudioState, set: (patch: Parti
     const { runId, snapshot } = response;
     const owner = snapshot.request.workspace;
     if (!runId || runId !== snapshot.runId || (owner?.vdtId ?? undefined) !== state.workspace.activeVdtId
+      || receipt.conversationId !== undefined && receipt.conversationId !== snapshot.request.conversationId
       || owner && state.workspace.activeProjectId && owner.projectId !== state.workspace.activeProjectId) {
       throw new AgentStartUnconfirmed();
     }
     const stop = receipt.stop || controller.signal.aborted;
-    set({ activeAgentRunId: runId, agentStartPending: undefined, agentWorkspaceDraft: undefined, aiError: undefined });
-    applyAgentSnapshot(update => set(typeof update === "function" ? update(get()) : update), snapshot, true);
+    if (get().activeAgentRunId && get().activeAgentRunId !== runId) throw new AgentStartUnconfirmed();
+    restoreAgentReport(get(), set, snapshot);
+    if (get().agentRun !== snapshot) throw new AgentStartUnconfirmed();
     forgetStart(scope, receipt);
-    if (!isActiveRuntimeRun(snapshot)) set({ agentConnectionStatus: "disconnected" });
-    else if (stop) await get().cancelAgentRun();
+    if (!isActiveRuntimeRun(snapshot)) return;
+    if (stop) await get().cancelAgentRun();
     else get().connectAgentEvents(runId);
   } catch {
     if (!owns()) return;
@@ -3673,6 +3697,36 @@ export const useVdtStudioStore = create<VdtStudioState>()(
           subscribed = false;
           unsubscribe();
         };
+      },
+      checkPendingAgentStart: async () => {
+        if (!pendingStart(agentStartScope(get()))) return false;
+        await reconcileAgentStart(get, set);
+        return true;
+      },
+      inspectAgentCommand: async (selection, signal) => {
+        const before = get();
+        const { projectId, vdtId, conversationId, runId } = selection;
+        const current = () => {
+          const state = get();
+          return !signal.aborted && state.workspace.activeProjectId === projectId && state.workspace.activeVdtId === vdtId
+            && !state.workspace.isLoading && !state.workspace.isMutating && !state.workspace.pendingRevisionCommit
+            && !state.smartKpiOperation && !state.smartKpiFencedRunIds.includes(runId)
+            && !Object.values(state.savedCopyStopMarkers ?? {}).some(marker => marker.runId === runId)
+            && !state.pendingIncomingKpiRestart && !state.agentStartPending && !state.isGenerating
+            && !isActiveRuntimeRun(state.agentRun) && !isActiveActivity(state.generateActivity)
+            && before.generateActivity === state.generateActivity && before.agentRun === state.agentRun
+            && state.project === before.project && state.projectRevision === before.projectRevision;
+        };
+        if (!current()) return "unavailable";
+        const result = await checkStoredStart(selection);
+        if (!current()) return "unavailable";
+        if ("readOnly" in result) return "active";
+        const { snapshot } = result;
+        if (snapshot?.runId !== runId || snapshot.request.conversationId !== conversationId
+          || snapshot.request.workspace?.vdtId !== vdtId || snapshot.request.workspace.projectId !== projectId
+          || !["succeeded", "failed", "cancelled", "recovery_required"].includes(snapshot.status)) return "unavailable";
+        restoreAgentReport(get(), set, snapshot);
+        return get().agentRun === snapshot ? "opened" : "unavailable";
       },
       resumePersistedAgentRun: async () => {
         const state = get();

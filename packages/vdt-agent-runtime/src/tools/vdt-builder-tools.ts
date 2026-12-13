@@ -36,7 +36,7 @@ import { AgentToolError, isAgentToolError, type AgentTool, type AgentToolContext
 import type { VdtAgentRunState } from "../types";
 import { summarizeCalculation, summarizeValidation } from "../summaries";
 import { cloneBuilder, combineChangeSets, requireBuilder, requireChangeSet, wrapBuilderError } from "./builder-mutation-utils";
-import { assertUserProvidedValueGrounded, groundedQuotedInputUnit, runHasUserAnswerForNode } from "./value-provenance";
+import { assertUserProvidedValueGrounded, groundedQuotedInputUnit, quoteGroundsValue, runHasUserAnswerForNode } from "./value-provenance";
 import { requirePlannedAdditions } from "./hierarchy-tools";
 
 const nodeTypeSchema = z.enum(["root_kpi", "calculated", "input", "assumption", "external_factor", "data_mapped"]);
@@ -822,6 +822,15 @@ const updateNodeTool: AgentTool = {
         correction = sourceUnitCorrection(context, project, node, evidence, patch.unit);
         if (correction) patch.unit = correction.unit;
       }
+    }
+    // Some CLI replies label a quoted user input "user_provided". Align
+    // only verified measurements with the tier written by the batch tools.
+    const source = patch.valueSource;
+    if (patch.valueStatus === "user_provided_value" && source?.sourceTier === "user_provided"
+      && !node.dataMapping && !source.catalogRef && source.acceptedByUserInDialog !== false
+      && (patch.value === undefined || patch.baselineValue === undefined || patch.value === patch.baselineValue)
+      && quoteGroundsValue(context, { value: patch.baselineValue ?? patch.value, quote: source.note })) {
+      patch.valueSource = { ...source, sourceTier: "user_input" };
     }
     const revision = builder.getRevision();
     const appliedProposalId = appliedSelectedBaselineReplay(context, project, node, requested, patch, revision);

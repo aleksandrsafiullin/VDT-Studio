@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "evaluator_only": true,
+  "original": 126720,
+  "controls": [
+    { "edits": { "nominal_rate": 240, "planned_downtime": 30 }, "root": 140544, "verdict": "revise" },
+    { "edits": { "nominal_rate": 240 }, "root": 138240, "verdict": "pass" }
+  ]
+}

@@ -605,6 +605,15 @@ export class SqliteVdtDatabase implements VdtDatabase {
     return this.atomicRevisions.getRevisionCommitAttempt(attemptId);
   }
 
+  /** Read committed evidence by revision without entering the write/replay path. */
+  getCommittedRevisionAttempt(revisionId: string): RevisionCommitAttemptV1 | null {
+    assertSafeId(revisionId, "revisionId");
+    const row = this.db.prepare(`
+      SELECT attempt_id FROM revision_commit_records WHERE revision_id = ? AND state = 'committed'
+    `).get(revisionId) as Row | undefined;
+    return row ? this.getRevisionCommitAttempt(string(row.attempt_id)) : null;
+  }
+
   readVdtRevision(record: VdtRevisionRecord): VdtProject {
     const file = path.resolve(this.dataDir, record.filePath);
     assertInside(this.dataDir, file);
@@ -1010,6 +1019,27 @@ export class SqliteVdtDatabase implements VdtDatabase {
       .map(agentRunFromRow);
   }
 
+  // A restart may leave no browser receipt. Only read scoped identifiers
+  // here, never deserialize a project's entire history to locate one run.
+  listStoredStarts(projectId: string, vdtId: string, conversationId?: string) {
+    assertSafeId(projectId, "projectId");
+    assertSafeId(vdtId, "vdtId");
+    if (conversationId !== undefined) assertSafeId(conversationId, "conversationId");
+    const rows = this.db.prepare(`
+      SELECT r.id, r.conversation_id, r.status, r.created_at
+      FROM agent_runs r
+      JOIN conversations c ON c.id = r.conversation_id AND c.project_id = r.project_id AND c.vdt_id = r.vdt_id
+      JOIN vdts v ON v.id = r.vdt_id AND v.project_id = r.project_id
+      WHERE r.project_id = ? AND r.vdt_id = ? AND r.id GLOB 'start_*'
+        AND (? IS NULL OR r.conversation_id = ?)
+      ORDER BY r.created_at DESC, r.id ASC LIMIT 20
+    `).all(projectId, vdtId, conversationId ?? null, conversationId ?? null) as Row[];
+    return rows.map(row => ({
+      runId: string(row.id), conversationId: string(row.conversation_id),
+      status: string(row.status), createdAt: toIso(row.created_at)
+    }));
+  }
+
   appendAgentEvent(input: Omit<AgentEventRecord, "id" | "createdAt"> & { id?: string | undefined }): AgentEventRecord {
     assertSafeId(input.runId, "agentRunId");
     const createdAt = this.now();
@@ -1372,12 +1402,19 @@ function proposalStatus(value: unknown): MutationProposalRecord["status"] {
 function redactSecrets(value: unknown): unknown {
   if (Array.isArray(value)) return value.map((entry) => redactSecrets(entry));
   if (!value || typeof value !== "object") return value;
-  return Object.fromEntries(
-    Object.entries(value as Record<string, unknown>).map(([key, entry]) => [
-      key,
-      isSecretKey(key) ? "[redacted]" : redactSecrets(entry)
-    ])
-  );
+  // Build an independent copy for each occurrence, including when a run's
+  // request is shared between the public snapshot and the replay snapshot.
+  // Avoid allocating a second list of pairs for every nested node.
+  const copy: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    const safe = isSecretKey(key) ? "[redacted]" : redactSecrets(entry);
+    if (key === "__proto__") {
+      Object.defineProperty(copy, key, { value: safe, enumerable: true, configurable: true, writable: true });
+    } else {
+      copy[key] = safe;
+    }
+  }
+  return copy;
 }
 
 function isSecretKey(key: string): boolean {

@@ -25,6 +25,12 @@ and the saved result. Undo is available for the last saved command in the
 current editor session until a subsequent change. See the
 [implementation and acceptance report](docs/implementation/AI_FIRST_DELIVERY_2026-12-13.md).
 
+If the window closes or the reply is lost, open the same tree and choose
+**Check saved changes** in chat history. Select the request by time and ID.
+Check its revision and the workbook link separately before repeating anything.
+The lookup does not ask the model to run again. An active request in another
+window stays under that window's control. [Recovery and release checks](docs/implementation/AI_FIRST_PRE_RELEASE_2026-12-13.md).
+
 In a desktop build, open **Help → This installation** to check GitHub for
 updates. The app checks only when asked. Copy the release link to download
 the appropriate installer.

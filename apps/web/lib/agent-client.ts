@@ -77,7 +77,23 @@ export interface AgentClient {
 }
 
 export class AgentStartUnconfirmed extends Error {
-  constructor() { super("The previous start could not be confirmed. Retry to check that request before sending another."); }
+  constructor() { super("The previous start could not be confirmed. Check saved changes before sending again."); }
+}
+
+export type StoredStartScope = { projectId: string; vdtId: string; conversationId?: string | undefined };
+export type StoredStart = { runId: string; conversationId: string; status: string; createdAt: string };
+export type StoredStartSelection = StoredStartScope & Pick<StoredStart, "runId" | "conversationId">;
+
+export function checkStoredStart(query: StoredStartSelection): Promise<{ readOnly: true } | { snapshot: VdtAgentRunSnapshot }>;
+export function checkStoredStart(query: StoredStartScope): Promise<{ starts: StoredStart[] }>;
+export async function checkStoredStart(query: StoredStartScope | StoredStartSelection) {
+  const response = await fetch("/api/agent/runs/recovery", {
+    method: "POST", cache: "no-store", signal: AbortSignal.timeout(12_000),
+    headers: { "content-type": "application/json" }, body: JSON.stringify(query)
+  });
+  return readJsonResponse<{ starts: StoredStart[] } | { readOnly: true } | { snapshot: VdtAgentRunSnapshot }>(
+    response, "Could not verify the saved request."
+  );
 }
 
 class AgentRequestRejected extends Error {}

@@ -251,6 +251,8 @@ describe.runIf(mode === "fixture" || live)("agent edit scale", () => {
     const originalWrite = prototype.updateAgentRun;
     const originalRead = prototype.getAgentRun;
     const originalProgress = prototype.getAgentRunProgress;
+    const originalRevision = prototype.readVdtRevision;
+    let revisionReads = 0, revisionReadMs = 0;
     let progressReads = 0;
     let fullReads = 0, writes = 0, writeMs = 0, readMs = 0, writing = false;
     prototype.updateAgentRun = function (this: VdtDatabase, ...args) {
@@ -272,6 +274,12 @@ describe.runIf(mode === "fixture" || live)("agent edit scale", () => {
       try { return originalProgress.apply(this, args); }
       finally { readMs += now() - begin; }
     };
+    prototype.readVdtRevision = function (this: VdtDatabase, ...args) {
+      const begin = now();
+      revisionReads++;
+      try { return originalRevision.apply(this, args); }
+      finally { revisionReadMs += now() - begin; }
+    };
     const timings: OllamaAttemptTiming[] = [];
     const info = console.info;
     const timingObserver = vi.spyOn(console, "info").mockImplementation((...args) => {
@@ -285,7 +293,7 @@ describe.runIf(mode === "fixture" || live)("agent edit scale", () => {
         const samples = Array.from({ length: 32 }, () => binding(db, one));
         results.push({ size: one.size, stage: "bindConversation", ms: distribution(samples) });
       }
-      for (let cycle = 0; cycle < cycles; cycle++) for (const one of series) for (const count of singlesOnly ? [1] : [1, 2, 3]) {
+      for (let cycle = 0; cycle < cycles; cycle++) for (const one of cycle % 2 ? [...series].reverse() : series) for (const count of singlesOnly ? [1] : [1, 2, 3]) {
         const { projectId, vdtId, size } = one;
         const head = db.getVdtRevisionHead(vdtId)!;
         const original = db.readVdtRevision(db.getVdtRevision(head.activeRevisionId!)!);
@@ -304,7 +312,7 @@ describe.runIf(mode === "fixture" || live)("agent edit scale", () => {
           options: { autoApplyPatches: true, researchMode: "off" }
         });
         const send = () => runs.POST(new Request(endpoint, { method: "POST", headers: { "content-type": "application/json" }, body }));
-        progressReads = fullReads = writes = writeMs = readMs = 0;
+        revisionReads = revisionReadMs = progressReads = fullReads = writes = writeMs = readMs = 0;
         const load1m = round(loadavg()[0]!);
         const start = now();
         let calls = 0, firstCall = 0, wireBytes = 0, promptBytes = 0, headers = 0, selectionBytes = 0;
@@ -345,7 +353,8 @@ describe.runIf(mode === "fixture" || live)("agent edit scale", () => {
         const deadline = start + 120_000;
         while (supervisor.isStructuredModelAgentRunActive(activeRun) && now() < deadline) await wait(5);
         const elapsed = now() - start;
-        const storage = { writeMs: round(writeMs), readMs: round(readMs), fullReads, progressReads, writes };
+        const storage = { writeMs: round(writeMs), readMs: round(readMs), fullReads, progressReads, writes,
+          revisionReads, revisionReadMs: round(revisionReadMs) };
         const saved = runtime.agentRuntime.store.reloadPersistedRun(activeRun);
         if (saved.status !== "succeeded") {
           results.push({ stage: "failure", size, cycle, count, calls, load1m, elapsed: round(elapsed),
@@ -404,6 +413,7 @@ describe.runIf(mode === "fixture" || live)("agent edit scale", () => {
       for (const one of series) compareReads(db, one);
     } finally {
       timingObserver.mockRestore();
+      prototype.readVdtRevision = originalRevision;
       prototype.getAgentRunProgress = originalProgress;
       prototype.getAgentRun = originalRead;
       prototype.updateAgentRun = originalWrite;

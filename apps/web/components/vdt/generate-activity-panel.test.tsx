@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VdtAgentRunSnapshot } from "@/lib/agent-client";
 import { workspaceDraftBase } from "@/lib/vdt-storage-client";
+import { checkAgentSave } from "./agent-activity-result";
 import {
   formatActiveElapsed,
   GenerateActivityPanel,
@@ -244,6 +245,92 @@ describe("Agent progress and verified changes", () => {
     expect(renderRun(run, { runId: "other" })).not.toContain("agent-saved-changes");
     runtime.generationVersion++;
     expect(renderRun(run)).not.toContain("agent-saved-changes");
+  });
+
+  it("separates a verified save from a missing final comment, a file and an unverified save", () => {
+    const run = editedRun();
+    run.request.artifactIntent = { kind: "excel_workbook" };
+    run.status = "recovery_required";
+    run.executionSummary = { finishState: "verified" } as VdtAgentRunSnapshot["executionSummary"];
+    const status = { status: "recovery_required", retryableError: { code: "RECOVERY_REQUIRED",
+      message: "Unexpected field in final response.", retryCount: 0, createdAt: run.updatedAt } } as const;
+    const saved = renderRun(run, status);
+    expect(saved).toContain("Changes saved. The final comment was not received.");
+    expect(saved).toContain("View saved revision 2");
+    expect(saved).toContain("Excel workbook delivery could not be confirmed.");
+    expect(saved).toContain("End interrupted run");
+    expect(saved).not.toContain("Recovery needed");
+    expect(saved).not.toContain("Retry last step");
+    expect(saved).not.toContain("agent-check-save");
+    // If the root changed too, the verified absolute result is still known.
+    run.request.input.project!.graph.nodes.find(node => node.id === run.request.input.project!.rootNodeId)!.formula = undefined;
+    const built = renderRun(run, status);
+    expect(built).toContain("138,240 tonnes/month");
+    expect(built).not.toContain("(+11,520)");
+    const unknown = renderRun({ ...run, workspaceRevision: undefined }, status);
+    expect(unknown).toContain("Check save");
+    expect(unknown).toContain("Saving could not be confirmed");
+    expect(unknown).not.toContain("agent-missing-final");
+    expect(unknown).not.toContain("agent-saved-changes");
+  });
+
+  it("keeps the last confirmed revision visible while delivery of later progress is uncertain", () => {
+    const html = renderRun(editedRun(), { status: "error" });
+    expect(html).toContain("Saved revision 2");
+    expect(html).toContain("The request may still be running.");
+    expect(html).toContain("agent-check-save");
+    expect(html).not.toContain("agent-missing-final");
+    expect(html).not.toContain("agent-saved-interrupted");
+  });
+
+  it("shows a proven commit after process loss without suggesting a repeat or claiming completion", () => {
+    const run = editedRun();
+    run.status = "recovery_required";
+    run.executionSummary = { finishState: null, recoveryStatus: "recovery_required" } as VdtAgentRunSnapshot["executionSummary"];
+    const html = renderRun(run, {
+      status: "recovery_required", canCancel: true,
+      publicStatus: { phase: "retryable_error", message: "Retry the whole request.", updatedAt: run.updatedAt },
+      agentChatMessages: [{
+        id: "retry", runId: run.runId, role: "assistant", kind: "retryable_error",
+        text: "Send the same command again.", createdAt: run.updatedAt
+      }]
+    });
+    expect(html).toContain("Changes saved. Work was interrupted.");
+    expect(html).toContain("View saved revision 2");
+    expect(html).toContain("End interrupted run");
+    expect(html).not.toContain("Retry the whole request");
+    expect(html).not.toContain("Send the same command again");
+    expect(html).not.toContain("Recovery needed");
+    expect(html).not.toContain("agent-missing-final");
+    expect(html).not.toContain("agent-check-save");
+    expect(html).not.toContain("agent-retryable-error");
+    expect(html).not.toContain("VDT ready");
+  });
+
+  it("reads only the original command and rejects a response from a different run, chat, VDT or base", async () => {
+    const run = editedRun();
+    run.request.conversationId = "chat";
+    run.executionSummary = { sessionEpoch: 1 } as VdtAgentRunSnapshot["executionSummary"];
+    const workspace = run.request.workspace!;
+    for (const next of [
+      { ...run, runId: "other" },
+      { ...run, updatedAt: "2000-01-01T00:00:00.000Z" },
+      { ...run, executionSummary: { ...run.executionSummary, sessionEpoch: 2 } },
+      { ...run, request: { ...run.request, conversationId: "different" } },
+      { ...run, request: { ...run.request, workspace: { ...workspace, projectId: "other" } } },
+      { ...run, request: { ...run.request, workspace: { ...workspace, vdtId: "other" } } },
+      { ...run, request: { ...run.request, workspace: { ...workspace,
+        expectedRevision: { ...workspace.expectedRevision!, expectedCommitGeneration: 99 } } } }
+    ]) {
+      const fetcher = vi.fn<typeof fetch>(async () => Response.json({ ok: true, snapshot: next }));
+      expect(await checkAgentSave(run, fetcher)).toBeUndefined();
+      expect(fetcher).toHaveBeenCalledOnce();
+      const [url, options] = fetcher.mock.calls[0]!;
+      expect(url).toBe("/api/agent/runs/" + run.runId);
+      expect(options?.method ?? "GET").toBe("GET");
+      expect(options?.cache).toBe("no-store");
+      expect(options?.body).toBeUndefined();
+    }
   });
 
   it("uses fresh tool events for progress, never a proposal or draft update as proof of saving", () => {

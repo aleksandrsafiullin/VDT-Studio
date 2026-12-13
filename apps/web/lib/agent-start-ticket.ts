@@ -26,6 +26,7 @@ export async function expectedStartRunId(id: string): Promise<string> {
 export interface PendingStart extends AgentStartTicket {
   createdAt: number;
   stop: boolean;
+  conversationId?: string | undefined;
 }
 
 // Session storage isolates tabs. Keep a bounded memory fallback for WebKit
@@ -44,6 +45,8 @@ export function pendingStart(scope: string): PendingStart | undefined {
     try { ticket = JSON.parse(sessionStorage.getItem(key(scope)) ?? "null"); } catch { return; }
   }
   if (!ticket || !validStartId(ticket.id) || !validStartHash(ticket.hash) || typeof ticket.stop !== "boolean"
+    || (ticket.conversationId !== undefined && (typeof ticket.conversationId !== "string"
+      || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(ticket.conversationId)))
     || !Number.isSafeInteger(ticket.createdAt) || ticket.createdAt > Date.now() + 60_000) return;
   return ticket;
 }

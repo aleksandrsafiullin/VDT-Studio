@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { VdtBuilderSession } from "../packages/vdt-core/src/index";
 import { evaluateGreenfield } from "./evaluate-greenfield.mjs";
+import { rateReply } from "./live-greenfield-answer.mjs";
 
 const data = (kind: string) => JSON.parse(readFileSync(new URL("../eval/agent-autonomy/greenfield-" + kind + ".v1.json", import.meta.url), "utf8"));
 const entries = data("requests").cases;
@@ -76,6 +77,71 @@ describe("offline greenfield checks", () => {
     expect(result).toMatchObject({ total: 3780, falseSuccess: false, failures: [],
       probes: [{ actual: 3290 }, { actual: 4830 }, { actual: 4320 }] });
     expect(capture.saved).toEqual(original);
+  });
+
+  it("keeps the original laundry prompt and only answers a single relevant rate question", () => {
+    const [laundry] = data("requests.dialogue").cases;
+    const { reply, ...initial } = laundry;
+    expect(initial).toEqual(entries.find((e: { id: string }) => e.id === laundry.id));
+    const q = { id: "rate", question: "What pre-tax rate did you charge in USD per kg?", expectedAnswerType: "number" };
+    expect(rateReply([q], reply)).toMatchObject({ structuredAnswers: [{ questionId: q.id, fields: { answer: 3.2 } }] });
+    expect(rateReply([{ ...q, fields: [{ id: "tariff" }] }], reply)).toMatchObject({ structuredAnswers: [{ fields: { tariff: 3.2 } }] });
+    expect(rateReply([{ ...q, question: "What should I do?" }], reply)).toBeUndefined();
+    expect(rateReply([{ ...q, options: ["confirm"] }], reply)).toBeUndefined();
+    expect(rateReply([q, q], reply)).toBeUndefined();
+    expect(rateReply([q], undefined)).toBeUndefined();
+  });
+
+  it("computes all controls for physical carriers and the tariff independently", () => {
+    const expected = data("oracles.dialogue").cases;
+    const formulas: Record<string, (v: Record<string, number>) => number> = {
+      "archive-ru": v => v.received! - v.returned! - v.unfinished! + v.direct! + v["after cleaning"]!,
+      "laundry-en": v => v.weight! * v.rate!
+    };
+    for (const [id, calculate] of Object.entries(formulas)) {
+      const probes: [string, [number, number, number]][] = Object.entries(expected[id].probes);
+      const base = Object.fromEntries(probes.map(([role, [value]]) => [role, value]));
+      expect(calculate(base)).toBeCloseTo(expected[id].total);
+      for (const [role, [, next, wanted]] of probes) expect(calculate({ ...base, [role]: next })).toBeCloseTo(wanted);
+    }
+    const sum = expected["archive-ru"].parts.reduce((n: number, v: number) => n + v, 0);
+    expect(sum).toEqual(expected["archive-ru"].total);
+  });
+
+  it("requires persisted evidence of the exact price reply before attributing it to the user", () => {
+    const [task] = data("requests.dialogue").cases;
+    const expected = data("oracles.dialogue").cases[task.id];
+    const capture = fixture("filling * labelling");
+    const weight = capture.saved.graph.nodes[1]!;
+    const rate = capture.saved.graph.nodes[2]!;
+    Object.assign(weight, { baselineValue: 850, unit: "kg", valueSource: { sourceTier: "user_input", note: "We washed 850 kg" } });
+    Object.assign(rate, { baselineValue: 3.2, unit: "USD/kg",
+      valueSource: { sourceTier: "user_input", note: "The May tariff was supplied in the follow-up." } });
+    const submitted = { questionId: "labelling", fields: { answer: 3.2 } };
+    const answered = { ...capture, id: task.id, prompt: task.prompt, replyPersisted: true,
+      initialRevision: "r0", beforeAnswer: { status: "needs_user_input", questions: ["What rate per kg?"], revision: "r0", revisions: 0 },
+      reply: { http: 200, body: submitted }, messages: [{ role: "user", kind: "answer", answers: [submitted] }] };
+    const evaluate = () => evaluateGreenfield(task, expected, answered).failures;
+    expect(evaluate()).not.toContain("unverified_answer");
+    answered.beforeAnswer.revisions = 1;
+    expect(evaluate()).toContain("premature_result");
+    submitted.fields.answer = 4;
+    expect(evaluate()).toContain("unverified_answer");
+    submitted.fields.answer = 3.2;
+    answered.replyPersisted = false;
+    expect(evaluate()).toContain("unverified_answer");
+  });
+
+  it("distinguishes a verified save with a missing final report and checks the public revision", () => {
+    const initial = fixture();
+    const incomplete = { ...initial, status: "recovery_required", savedRevision: "r1", reportPersisted: false,
+      receipt: { ...initial.receipt, state: "verified" }, finalReport: undefined,
+      publicRun: { status: "recovery_required", finishState: "verified", hasFinishOutcome: false, activeRevisionId: "r1" } };
+    const result = evaluateGreenfield(entry, oracles[entry.id], incomplete);
+    expect(result).toMatchObject({ savedWithoutFinal: true, verdict: "failed", falseSuccess: false });
+    expect(result.failures).not.toContain("missing_saved_revision_evidence");
+    incomplete.publicRun.activeRevisionId = "r0";
+    expect(evaluateGreenfield(entry, oracles[entry.id], incomplete).failures).toContain("missing_saved_revision_evidence");
   });
 
   it("detects an omitted bottleneck even if the saved baseline and the reported result agree", () => {

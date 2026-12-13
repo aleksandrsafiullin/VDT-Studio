@@ -253,7 +253,9 @@ describe("local runtime contract", { timeout: 30_000 }, () => {
               alias: "codex",
               version: "codex-cli 0.128.0",
               status: "ready",
-              authSummary: "ChatGPT subscription is authenticated and ready."
+              // The fixture reports a successful login without naming a plan or payment method.
+              authSummary: "Codex CLI is authenticated. Sign-in method and billing are unknown.",
+              checks: { authentication: "verified", protocol: "unverified" }
             }),
             expect.objectContaining({
               id: "cursor-agent",

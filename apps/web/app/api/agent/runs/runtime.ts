@@ -32,8 +32,10 @@ import {
 } from "../../vdt/storage-write-adapter";
 import {
   createLazySqliteAgentRunPersistence,
+  openAgentRunPersistenceDatabase,
   resolveCliSessionForbiddenRoots
 } from "./persistence";
+import { readInterruptedRevision } from "./interrupted-revision";
 import {
   createLazyProjectedSqliteAgentSupervisorPersistence,
   createLazySqliteAgentSupervisorPersistence
@@ -66,6 +68,7 @@ const runtimeGlobal = globalThis as typeof globalThis & {
   __vdtBoundWorkbookReaders?: WeakMap<AgentRunStore, BoundWorkbookReader>;
   __vdtNamedWorkbookScopeReaders?: WeakMap<AgentRunStore, NamedWorkbookScopeReader>;
   __vdtScenarioRevisionReaders?: WeakMap<AgentRunStore, ScenarioRevisionReader>;
+  __vdtInterruptedRevisionReaders?: WeakMap<AgentRunStore, InterruptedRevisionReader>;
   __vdtAgentRuntime?: ReturnType<typeof createVdtAgentRuntime>;
   __vdtAgentExecutionBindingRegistry?: AgentExecutionBindingRegistry;
   __vdtSqliteBackedAgentRunStores?: WeakSet<AgentRunStore>;
@@ -128,6 +131,10 @@ const namedWorkbookScopeReaders = runtimeGlobal.__vdtNamedWorkbookScopeReaders
   ?? new WeakMap<AgentRunStore, NamedWorkbookScopeReader>();
 const scenarioRevisionReaders = runtimeGlobal.__vdtScenarioRevisionReaders
   ?? new WeakMap<AgentRunStore, ScenarioRevisionReader>();
+type InterruptedRevisionReader = (snapshot: Parameters<typeof readInterruptedRevision>[1],
+  receipt: Parameters<typeof readInterruptedRevision>[2], hash: (value: unknown) => string) => ReturnType<typeof readInterruptedRevision>;
+const interruptedRevisionReaders = runtimeGlobal.__vdtInterruptedRevisionReaders
+  ?? new WeakMap<AgentRunStore, InterruptedRevisionReader>();
 
 export const agentRuntime =
   runtimeGlobal.__vdtAgentRuntime ?? createVdtAgentRuntime({
@@ -200,6 +207,7 @@ if (process.env.NODE_ENV !== "production" || standardCursorProfile) {
   runtimeGlobal.__vdtBoundWorkbookReaders = boundWorkbookReaders;
   runtimeGlobal.__vdtNamedWorkbookScopeReaders = namedWorkbookScopeReaders;
   runtimeGlobal.__vdtScenarioRevisionReaders = scenarioRevisionReaders;
+  runtimeGlobal.__vdtInterruptedRevisionReaders = interruptedRevisionReaders;
   runtimeGlobal.__vdtExternalAgentEngines = externalAgentEngines;
   if (standardCursorProfile) runtimeGlobal.__vdtPackagedCursorConnection = cursorDesktopConnection;
 }
@@ -504,7 +512,15 @@ export function createAgentRunStore(env?: StorageWriteEnvironment): AgentRunStor
     return new AgentRunStore();
   }
 
-  const persistence = createLazySqliteAgentRunPersistence(process.cwd(), {
+  const root = process.cwd();
+  const persistence = createLazySqliteAgentRunPersistence(root, {
+    databaseFactory: () => {
+      // Reuse the run's connection for read-only checks. Opening another
+      // database can trigger recovery of outstanding revision commits.
+      const database = openAgentRunPersistenceDatabase(root);
+      interruptedRevisionReaders.set(store, readInterruptedRevision.bind(undefined, database));
+      return database;
+    },
     ...(env ? { actorFactory: (projectId) => createStorageWriteActor(projectId, { env }) } : {})
   });
   const store = new AgentRunStore({ persistence });
@@ -513,6 +529,10 @@ export function createAgentRunStore(env?: StorageWriteEnvironment): AgentRunStor
   namedWorkbookScopeReaders.set(store, persistence.readNamedWorkbookScope);
   scenarioRevisionReaders.set(store, persistence.readScenarioRevision);
   return store;
+}
+
+export function checkInterruptedRevision(store: AgentRunStore, ...args: Parameters<InterruptedRevisionReader>) {
+  return interruptedRevisionReaders.get(store)?.(...args);
 }
 
 type BoundWorkbookReader = ReturnType<typeof createLazySqliteAgentRunPersistence>["hasBoundWorkbookExport"];

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   buildKpiSuggestionContext, buildRecipeKpiSuggestions, kpiCanonicalJson, materializeKpiSuggestion,
   KPI_SUGGESTION_PREPARATION_VERSION, KPI_SUGGESTION_RECIPES as catalog, KPI_SUGGESTION_SCHEMA, KPI_SUGGESTION_VALIDATOR,
@@ -34,6 +34,30 @@ function proposal(s: SmartKpiCacheScope, id = "proposal"): KpiSuggestionSet {
 }
 
 describe("Smart KPI isolated cache", () => {
+  it("retains persistence after a slow canvas startup and closes late connections after a stall", async () => {
+    vi.useFakeTimers();
+    try {
+      const open = { result: { close: vi.fn(), transaction: vi.fn() }, onsuccess: () => {} };
+      const transaction = { objectStore: () => ({ getAll: () => ({}), clear: vi.fn() }), oncomplete: () => {} };
+      open.result.transaction.mockReturnValue(transaction);
+      const factory = { open: () => open } as unknown as IDBFactory;
+      const ready = new SmartKpiCache({ indexedDB: factory });
+      const first = ready.hydrate();
+      await vi.advanceTimersByTimeAsync(750);
+      open.onsuccess();
+      await vi.advanceTimersByTimeAsync(750);
+      transaction.oncomplete();
+      await first;
+      expect(ready.stats().persistence).toBe("indexeddb");
+      const stalled = new SmartKpiCache({ indexedDB: factory });
+      const next = stalled.hydrate();
+      await vi.advanceTimersByTimeAsync(3_000);
+      await next;
+      open.onsuccess();
+      expect(stalled.stats().persistence).toBe("memory");
+      expect(open.result.close).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
+  });
   it("rejects contextual reuse on put and evicts an otherwise current persisted proposal on lookup", async () => {
     const storage = new MemoryStorage(), s = await scope(), cache = new SmartKpiCache({ storage, now: () => now });
     const peer = { ...s.context.target, id: "peer", name: "Sibling availability", unit: "fraction" };

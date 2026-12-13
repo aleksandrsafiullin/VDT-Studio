@@ -35,6 +35,12 @@ records integrity evidence. Unsigned validation output is not releasable. Use
 the [GitHub delivery guide](release/github-delivery.md) to prepare the exact
 accepted bytes, checksums and public evidence for a separately directed release.
 
+The Windows validation job passes separate build digests to a fresh x64
+runner. It checks the downloaded installer, installs it under a standard
+account and tests two launches. Review the [scope and limits](implementation/OPEN_ALPHA_W8_2026-11-13.md)
+before using the evidence. The user-facing upgrade and publisher checks
+remain separate.
+
 The [Mac open-alpha plan](OPEN_ALPHA_PLAN.md) tracks the next candidate, supported scenarios, and the QA cases for Codex or Cursor.
 
 The desktop packagers build and pin VDT-owned Cursor isolation resources from

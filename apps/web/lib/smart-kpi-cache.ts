@@ -7,6 +7,10 @@ import {
 } from "@vdt-studio/vdt-core";
 
 export const SMART_KPI_CACHE_LIMITS = { entries: 256, bytes: 2 * 1024 * 1024, negativeMs: 30_000 } as const;
+// IndexedDB callbacks share the UI thread with the first large canvas render.
+// One delayed open used to disable persistence for the entire editor session.
+// Bound stalled I/O separately from synchronous in-memory proposal lookups.
+const CACHE_IO_TIMEOUT_MS = 2_000;
 export interface SmartKpiCacheScope { context: KpiSuggestionContext; execution?: KpiSuggestionExecutionIdentity }
 export type SmartKpiNegativeStatus = "empty" | "unavailable" | "timeout" | "failed";
 export interface SmartKpiNegative { status: SmartKpiNegativeStatus; reason: string; limitations?: string[]; expiresAt: number }
@@ -53,7 +57,7 @@ export function createSmartKpiIndexedDbStorage(factory: IDBFactory): SmartKpiCac
   const open = () => database ??= new Promise<IDBDatabase>((resolve, reject) => {
     const request = factory.open("vdt-smart-kpi-cache", 1);
     let expired = false;
-    const timer = setTimeout(() => { expired = true; reject(new Error("Smart cache storage opening timed out.")); }, 400);
+    const timer = setTimeout(() => { expired = true; reject(new Error("Smart cache storage opening timed out.")); }, CACHE_IO_TIMEOUT_MS);
     request.onupgradeneeded = () => { if (!request.result.objectStoreNames.contains("proposals")) request.result.createObjectStore("proposals", { keyPath: "key" }); };
     request.onsuccess = () => {
       clearTimeout(timer);
@@ -70,7 +74,7 @@ export function createSmartKpiIndexedDbStorage(factory: IDBFactory): SmartKpiCac
       return new Promise<readonly unknown[]>((resolve, reject) => {
         const transaction = db.transaction("proposals", "readwrite"), store = transaction.objectStore("proposals");
         let result: SmartKpiCacheRow[] = [], failure: unknown;
-        const timer = setTimeout(() => { try { transaction.abort(); } catch { /* Already terminal. */ } reject(new Error("Smart cache transaction timed out.")); }, 600);
+        const timer = setTimeout(() => { try { transaction.abort(); } catch { /* Already terminal. */ } reject(new Error("Smart cache transaction timed out.")); }, CACHE_IO_TIMEOUT_MS);
         transaction.oncomplete = () => { clearTimeout(timer); resolve(result); };
         transaction.onerror = transaction.onabort = () => { clearTimeout(timer); reject(failure ?? transaction.error ?? new Error("Smart cache transaction failed.")); };
         const request = store.getAll();

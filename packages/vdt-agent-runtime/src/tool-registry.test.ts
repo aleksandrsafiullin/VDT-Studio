@@ -502,6 +502,34 @@ describe("ToolRegistry", () => {
     });
   });
 
+  it.each([
+    ["user_provided", {}, "user_input"],
+    ["user_input", {}, "user_input"],
+    ["user_provided", { catalogRef: "external" }, "user_provided"],
+    ["user_provided", { acceptedByUserInDialog: false }, "user_provided"],
+    ["retained_file", {}, "retained_file"]
+  ] as const)("validates quoted inputs before canonicalizing a source tier (%s, %j)", async (sourceTier, details, expected) => {
+    const builder = new VdtBuilderSession();
+    builder.createDraft({ projectTitle: "Revenue", rootKpi: "Revenue", unit: "USD" });
+    const note = "По отдельному каналу маркетплейса отчёт показывает 14 400 USD выручки за июль";
+    const { registry, context } = sourceUnitContext(builder, note + " уже за вычетом возвратов на 900 USD.");
+    expect(await registry.run("vdt.add_driver", {
+      parentNodeId: builder.getProject().rootNodeId, nodeId: "sales", name: "Sales", unit: "USD"
+    }, context)).toMatchObject({ ok: true });
+    const valueSource = { sourceTier, note, ...details };
+    const set = (baselineValue: number) => registry.run("vdt.update_node", {
+      nodeId: "sales", patch: { valueStatus: "user_provided_value", baselineValue, valueSource }
+    }, context);
+    const before = builder.getRevision();
+    expect(await set(14401)).toMatchObject({ ok: false, error: { code: "USER_PROVIDED_VALUE_UNGROUNDED" } });
+    expect(builder.getRevision()).toBe(before);
+    expect(await set(14400)).toMatchObject({ ok: true });
+    expect(builder.getProject().graph.nodes.find(node => node.id === "sales")).toMatchObject({
+      valueStatus: "user_provided_value", baselineValue: 14400, valueSource: { ...valueSource, sourceTier: expected }
+    });
+    expect(valueSource.sourceTier).toBe(sourceTier);
+  });
+
   it.each(["agent", "retained", "manually edited"] as const)("keeps unit validation strict for a %s input", async (ownership) => {
     const builder = new VdtBuilderSession();
     builder.createDraft({ projectTitle: "Revenue", rootKpi: "Revenue", unit: "USD" });

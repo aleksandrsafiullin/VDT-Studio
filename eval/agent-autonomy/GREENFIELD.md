@@ -1,6 +1,6 @@
 # Greenfield driver-tree checks
 
-These five cases use ordinary Russian and English requests. Two businesses
+The base suite uses five ordinary Russian and English requests. Two businesses
 use the same root KPI. One request deliberately lacks a price. The other four
 provide the measurements for an actual calculation. The initial Studio draft
 contains a single empty root, with no formulas, data, assumptions about
@@ -47,14 +47,47 @@ VDT_GREENFIELD_SUITE=extended VDT_GREENFIELD_REVIEW=true zsh scripts/live-greenf
 VDT_GREENFIELD_SUITE=extended TMPDIR="$out" node --import tsx scripts/evaluate-greenfield.mjs "$out/extended" > "$out/grade.json"
 ```
 
+### Follow-up answers and unfamiliar processes
+
+The `dialogue` suite repeats the original laundry request and adds a sound
+archive with separate processing and acceptance records. To cover all eight
+industries with one attempt per case, select `studio-ru assembly-en hotel-ru
+freight-en` in the base suite, then run `extended` and `dialogue`. The
+laundry pause remains visible in `beforeAnswer`. The runner submits a rate
+only when there is one relevant question, the original revision is intact
+and no result has been reported. It uses the normal messages route once.
+Inspect both the question and the reloaded answer. The archive case tests
+whether repeated operations create additional accepted items.
+
+```zsh
+out=$(mktemp -d /Volumes/Corsair-SSD/VDT-Studio-QA/evidence/greenfield.XXXXXXXX)
+VDT_GREENFIELD_SUITE=dialogue VDT_GREENFIELD_REVIEW=true zsh scripts/live-greenfield.zsh claude "$out/dialogue"
+VDT_GREENFIELD_SUITE=dialogue TMPDIR="$out" node --import tsx scripts/evaluate-greenfield.mjs "$out/dialogue" > "$out/dialogue-grade.json"
+```
+
+The separate `scope` command tests only the isolated reviewer. It creates
+two alternative changes to the same synthetic example in memory. Each
+reviewer sees the ordinary request and a projection of one proposed change.
+Only the evaluator knows the expected verdicts. This command creates no VDT
+revision. The route tests cover rejection, correction and persistence.
+
+```zsh
+out=$(mktemp -d /Volumes/Corsair-SSD/VDT-Studio-QA/evidence/greenfield.XXXXXXXX)
+VDT_GREENFIELD_SUITE=scope zsh scripts/live-greenfield.zsh codex "$out/scope"
+cat "$out/scope/review.json"
+```
+
 ## Evidence and limits
 
 The launcher freezes SHA-256 digests of both versioned files before inference.
 Only the generation script reads the public requests. It passes the normal
 brief and an empty root through the actual web route, Supervisor, Gateway and
 SQLite. It sets automatic outcome selection, disables research and estimates,
-and supplies no operator replies or manual corrections. It records a question
-before cancelling the paused run for cleanup. The reopened snapshot comes
+and supplies no manual corrections. Only the laundry dialogue includes a
+predeclared user reply. Other questions are recorded before cleanup. A saved
+revision without a valid final report remains an incomplete run. In this case,
+compare the public run's verified state and active revision against the
+reopened tree before taking further action. The reopened snapshot comes
 from the same VDT load route used by the editor. This covers the development
 host and route logic. Browser rendering and packaged apps need separate checks.
 

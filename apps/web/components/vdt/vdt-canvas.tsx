@@ -8,6 +8,7 @@ import {
   type Edge,
   type EdgeTypes,
   type Node,
+  type NodeMouseHandler,
   type NodeTypes,
   type ReactFlowInstance
 } from "@xyflow/react";
@@ -157,6 +158,9 @@ export function VdtCanvas() {
     }), instance.getViewport(), { width: element.clientWidth, height: element.clientHeight }, useVdtStudioStore.getState().selectedNodeId));
   }, [smart.prewarmVisible, smart.targets]);
 
+  // React Flow passes this callback to every memoized node, even when only chat status changed.
+  const onNodeClick = useCallback<NodeMouseHandler>((_, node) => selectNode(node.id), [selectNode]);
+
   const onNodeDragStart = useCallback(() => {
     setDragging(true);
   }, []);
@@ -287,7 +291,7 @@ export function VdtCanvas() {
             minZoom={0.34}
             maxZoom={1.5}
             onNodesChange={onNodesChange}
-            onNodeClick={(_, node) => selectNode(node.id)}
+            onNodeClick={onNodeClick}
             onPaneClick={clearAgentKpiContext}
             onNodeDragStart={onNodeDragStart}
             onNodeDragStop={onNodeDragStop}

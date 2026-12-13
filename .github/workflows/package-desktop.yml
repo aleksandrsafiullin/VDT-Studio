@@ -50,6 +50,9 @@ jobs:
     if: inputs.platform == 'both' || inputs.platform == 'windows'
     runs-on: windows-latest
     timeout-minutes: 60
+    outputs:
+      installer_sha256: ${{ steps.identity.outputs.installer_sha256 }}
+      application_sha256: ${{ steps.identity.outputs.application_sha256 }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -83,6 +86,17 @@ jobs:
       - name: Start packaged standalone under a standard user
         shell: pwsh
         run: ./.github/scripts/windows-standalone-standard-user.ps1 -Application output/release/native/windows/application -SourceCommit "${{ github.sha }}" -Evidence output/release/native/logs
+      - name: Record digests independently of the candidate archive
+        id: identity
+        shell: pwsh
+        run: |
+          $output = 'output/release/native/windows'
+          $installers = @(Get-ChildItem -LiteralPath $output -File -Filter '*.exe')
+          if ($installers.Count -ne 1) { throw 'Expected one Windows installer.' }
+          $installer = Get-FileHash -Algorithm SHA256 -LiteralPath $installers[0].FullName
+          $application = Get-FileHash -Algorithm SHA256 -LiteralPath "$output/application/vdt-studio-desktop.exe"
+          "installer_sha256=$($installer.Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "application_sha256=$($application.Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
       - name: Preserve Windows candidate and diagnostics
         if: always()
         uses: actions/upload-artifact@v4
@@ -97,3 +111,29 @@ jobs:
             output/release/native/windows/SOURCE_COMMIT
             output/release/native/windows/windows-storage-dependents.txt
             output/release/native/logs/
+  windows-installer-smoke:
+    needs: windows-candidate
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-windows-validation-${{ github.sha }}
+          path: output/installer-smoke/input
+      - name: Install and launch the downloaded Windows x64 candidate as a standard user
+        shell: pwsh
+        env:
+          INSTALLER_SHA256: ${{ needs.windows-candidate.outputs.installer_sha256 }}
+          APPLICATION_SHA256: ${{ needs.windows-candidate.outputs.application_sha256 }}
+        run: ./.github/scripts/windows-installer-standard-user.ps1 -Candidate output/installer-smoke/input/windows -Evidence output/installer-smoke/evidence
+      - name: Preserve installation and cleanup evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer-smoke-${{ github.sha }}
+          path: output/installer-smoke/evidence/*.json
+          if-no-files-found: error
+          retention-days: 14

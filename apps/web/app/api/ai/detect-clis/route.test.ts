@@ -96,7 +96,8 @@ describe("detect CLIs API route", { timeout: 30_000 }, () => {
           installed: true,
           alias: "codex",
           status: "ready",
-          authSummary: "ChatGPT subscription is authenticated and ready."
+          authSummary: "Codex CLI is authenticated. Sign-in method and billing are unknown.",
+          checks: { authentication: "verified", protocol: "unverified" }
         }),
         expect.objectContaining({
           id: "cursor-agent",

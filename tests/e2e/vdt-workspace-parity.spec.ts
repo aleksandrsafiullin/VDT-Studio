@@ -12,6 +12,8 @@ test("duplicates a saved VDT and creates an example without changing the source"
   await page.getByRole("button", { name: `Duplicate ${original.activeProject.name}`, exact: true }).click();
   await expect.poll(async () => (await copies()).length).toBe(2);
   const copy = (await copies()).find(({ vdt }) => vdt.id !== vdtId)!;
+  await expect(page).toHaveURL(new RegExp(`[?&]vdt=${copy.vdt.id}(?:&|$)`));
+  await expect(page.getByTestId("vdt-canvas")).toBeVisible();
   const copiedModel = (await saved(copy.vdt.id)).activeProject as VdtProject;
   expect(copiedModel.graph).toEqual(original.activeProject.graph);
   expect(copiedModel.scenarios).toEqual(original.activeProject.scenarios);
@@ -52,6 +54,7 @@ test("adds, changes and removes an outgoing KPI link through the inspector", asy
 
   // The existing workspace navigation guard saves the edited draft.
   await page.getByTestId("back-to-project-workspace").click();
+  await expect(page.getByTestId("new-vdt-button")).toBeVisible();
   await expect.poll(async () => findLink((await saved()).activeProject)?.relation).toBe("positive_driver");
   const edited = await saved();
   expect(edited.head.activeRevisionId).not.toBe(original.head.activeRevisionId);

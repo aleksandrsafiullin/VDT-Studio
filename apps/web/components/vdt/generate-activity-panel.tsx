@@ -3,12 +3,14 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Activity, Check, CheckCircle2, ChevronDown, CircleAlert, CirclePause, Copy, Download, Loader2, RotateCcw, X } from "lucide-react";
 import { clsx } from "clsx";
+import { calculateGraph } from "@vdt-studio/vdt-core";
 import { Button } from "@/components/ui/button";
-import type { AgentAnswerPayload, AgentChatMessage, PublicAgentStatus, VdtAgentQuestion } from "@/lib/agent-client";
+import type { AgentAnswerPayload, AgentChatMessage, PublicAgentStatus, VdtAgentQuestion, VdtAgentRunSnapshot } from "@/lib/agent-client";
+import { formatNumber } from "@/lib/format";
 import { dialogueDestination, type DialogueDestination } from "@/lib/voice-dialogue";
 import { questionMatches } from "@/lib/voice-confirmation";
 import { useVdtStudioStore, type GenerateActivityState, type VdtStudioState } from "./vdt-store";
-import { activeAgentStage, agentRevisionResult } from "./agent-activity-result";
+import { activeAgentStage, agentRevisionResult, checkAgentSave } from "./agent-activity-result";
 import { AgentCommandUndo } from "./agent-command-undo";
 import { MarkdownText } from "./markdown-text";
 import { VdtTreeIcon } from "./vdt-tree-icon";
@@ -378,12 +380,14 @@ function MessageBubble({
 
 function ActivityStatusRow({
   status,
+  saveLabel,
   activity,
   elapsed,
   showCancel,
   onCancel
 }: {
   status: PublicAgentStatus | undefined;
+  saveLabel?: "Changes saved" | "Save status unknown" | undefined;
   activity: GenerateActivityState;
   elapsed: string;
   showCancel: boolean;
@@ -401,7 +405,9 @@ function ActivityStatusRow({
       data-testid="agent-current-status"
     >
       <div className={styles.statusMain}>
-      {isWorking ? (
+      {saveLabel === "Changes saved" ? (
+        <CheckCircle2 className={styles.statusIcon} aria-hidden="true" />
+      ) : isWorking ? (
         <Loader2 className={clsx(styles.statusIcon, "animate-spin")} aria-hidden="true" />
       ) : isRecoverable ? (
         <RotateCcw className={clsx(styles.statusIcon, "!text-amber-600")} aria-hidden="true" />
@@ -412,7 +418,7 @@ function ActivityStatusRow({
       ) : (
         <CheckCircle2 className={styles.statusIcon} aria-hidden="true" />
       )}
-        <span className={styles.statusLabel}>{stage ?? statusLabel(activity)}</span>
+        <span className={styles.statusLabel}>{saveLabel ?? stage ?? statusLabel(activity)}</span>
         <span className={styles.elapsed} data-testid="generate-activity-elapsed">{elapsed}</span>
       </div>
       {showCancel && (isWorking || isWaiting || isRecoverable) ? (
@@ -452,19 +458,63 @@ function displayedRevision(state: VdtStudioState, runId: string, result: SavedRe
     && !workspace.isLoading && !workspace.isMutating && !workspace.pendingRevisionCommit;
 }
 
-function ActivityRevision({ activity }: { activity: GenerateActivityState }) {
-  const { runtimeAgentRun: run, runId } = activity;
-  const result = useMemo(() => run?.runId === runId ? agentRevisionResult(run) : undefined, [run, runId]);
+function SavedRevisionPreview({ result }: { result: SavedResult }) {
+  const [open, setOpen] = useState(false);
+  const { project, head } = result;
+  const calculation = useMemo(() => open ? calculateGraph(project) : undefined, [open, project]);
+  return <details onToggle={event => setOpen(event.currentTarget.open)} data-testid="agent-view-saved-revision">
+    <summary className="cursor-pointer font-medium underline underline-offset-2">View saved revision {head.commitGeneration}</summary>
+    {calculation && <div className="mt-2 space-y-1 [overflow-wrap:anywhere]">
+      <p className="font-medium">{project.name} · Read only</p>
+      {project.graph.nodes.map(node => {
+        const value = calculation.values[node.id];
+        return <div key={node.id}>
+          <strong>{node.name}</strong>{" "}
+          {value !== undefined && Number.isFinite(value) ? formatNumber(value, { maximumSignificantDigits: 15 }) : "Not set"} {node.unit}
+          {node.formula && <p className="text-muted">{node.formula}</p>}
+        </div>;
+      })}
+    </div>}
+  </details>;
+}
+
+function useRevisionCheck(activity: GenerateActivityState) {
+  const original = activity.runtimeAgentRun?.runId === activity.runId ? activity.runtimeAgentRun : undefined;
+  const [check, setCheck] = useState<{ source: VdtAgentRunSnapshot; pending: boolean; snapshot?: VdtAgentRunSnapshot | undefined }>();
+  const scoped = check?.source === original ? check : undefined;
+  const run = scoped?.snapshot ?? original;
+  const result = useMemo(() => run && agentRevisionResult(run), [run]);
+  const interrupted = activity.status === "error" || activity.status === "recovery_required" || activity.status === "cancelled";
+  const missingComment = interrupted && result?.kind === "saved" && result.missingComment;
+  const unknown = interrupted && !!result && (result.kind === "unconfirmed" || (result.kind === "unchanged"
+    && run?.status !== "failed" && run?.status !== "cancelled" && run?.status !== "recovery_required"));
+  const inspect = async () => {
+    if (!original || scoped?.pending) return;
+    const pending = { source: original, pending: true };
+    setCheck(pending);
+    const snapshot = await checkAgentSave(original).catch(() => undefined);
+    setCheck(current => current === pending ? { source: original, pending: false, snapshot } : current);
+  };
+  return { run, result, interrupted, missingComment, unknown, inspect, check: scoped };
+}
+
+function ActivityRevision({ runId, revision }: { runId: string; revision: ReturnType<typeof useRevisionCheck> }) {
+  const { result, run, interrupted, missingComment, unknown, inspect, check } = revision;
   const current = useVdtStudioStore(state => result?.kind === "saved" && displayedRevision(state, runId, result)
     ? state.project : undefined);
   const nodeNames = useMemo(() => current && new Map(current.graph.nodes.map(node => [node.id, node.name])), [current]);
   if (!result) return null;
   if (result.kind !== "saved") {
-    if (activity.status !== "error" && activity.status !== "cancelled" && activity.status !== "recovery_required") return null;
-    const interrupted = run?.status === "failed" || run?.status === "cancelled" || run?.status === "recovery_required";
-    return <p className="text-xs leading-5 text-muted" data-testid="agent-save-status">
-      {interrupted && result.kind === "unchanged" ? "The saved tree is unchanged." : "Saving could not be confirmed. Check the tree before retrying."}
-    </p>;
+    if (!interrupted) return null;
+    return <div className="space-y-1 text-xs leading-5 text-muted" data-testid="agent-save-status">
+      {unknown ? <>
+        <p>Saving could not be confirmed. Check the saved tree before sending the request again.</p>
+        <Button size="sm" disabled={check?.pending} onClick={inspect} data-testid="agent-check-save">
+          {check?.pending ? "Checking save…" : "Check save"}
+        </Button>
+        {check && !check.pending && <p role="status">No matching saved revision was confirmed. Your request was not sent again.</p>}
+      </> : <p>The saved tree is unchanged.</p>}
+    </div>;
   }
 
   function row(change: SavedResult["changes"][number]) {
@@ -489,6 +539,9 @@ function ActivityRevision({ activity }: { activity: GenerateActivityState }) {
       <h3 className="flex items-center gap-1.5 font-semibold">
         <CheckCircle2 aria-hidden="true" size={14} />Saved revision {result.head.commitGeneration}
       </h3>
+      {missingComment && <p role="status" data-testid="agent-missing-final">
+        Changes saved. The final comment was not received. You do not need to send the request again.
+      </p>}
       {result.changes.slice(0, 3).map(row)}
       {result.changes.length > 3 && <details>
         <summary className="cursor-pointer text-muted">Show {result.changes.length - 3} more</summary>
@@ -498,8 +551,19 @@ function ActivityRevision({ activity }: { activity: GenerateActivityState }) {
         <span className="text-muted">Recalculated baseline</span>
         {row(result.effect)}
       </div>}
-      {(run?.status === "failed" || run?.status === "cancelled" || run?.status === "recovery_required")
-        && <p className="text-muted">These changes were saved before the interruption.</p>}
+      {interrupted && <SavedRevisionPreview key={result.head.activeRevisionId} result={result} />}
+      {!missingComment && (run?.status === "failed" || run?.status === "cancelled" || run?.status === "recovery_required")
+        && <p role="status" data-testid="agent-saved-interrupted">
+          Changes saved. Work was interrupted. Review the saved revision and request only the remaining work.
+        </p>}
+      {interrupted && (run?.status === "running" || run?.status === "queued") && <>
+        <p>The request may still be running. Check its status before sending another request.</p>
+        <Button size="sm" disabled={check?.pending} onClick={inspect} data-testid="agent-check-save">
+          {check?.pending ? "Checking save…" : "Check save"}
+        </Button>
+        {check && !check.pending && !check.snapshot && <p role="status">The latest status could not be checked.</p>}
+      </>}
+      {check?.snapshot?.status === "succeeded" && check.snapshot.finalReport && <MarkdownText text={check.snapshot.finalReport} />}
     </section>
   );
 }
@@ -775,7 +839,9 @@ function workbookDownloads(run: GenerateActivityState["runtimeAgentRun"]) {
     const { downloadUrl, filename, revisionId } = data as Record<string, unknown>;
     if (typeof downloadUrl !== "string" ||
         !downloadUrl.startsWith(`/api/agent/runs/${encodeURIComponent(run.runId)}/excel-workbook?`) ||
-        typeof filename !== "string" || typeof revisionId !== "string") return [];
+        typeof filename !== "string" || typeof revisionId !== "string"
+        || new URLSearchParams(downloadUrl.split("?")[1]).get("revisionId") !== revisionId
+        || (run.request?.artifactIntent?.revisionId && run.request.artifactIntent.revisionId !== revisionId)) return [];
     return [{ id: artifact.id, downloadUrl, filename, revisionId }];
   });
 }
@@ -802,12 +868,16 @@ export function GenerateActivityPanel({
   diagnostics?: boolean | undefined;
 }) {
   const elapsed = useActiveElapsed(activity);
+  const revision = useRevisionCheck(activity);
+  const confirmed = revision.interrupted && revision.result?.kind === "saved";
+  const showSaveStatus = confirmed || revision.unknown;
+  const workbooks = workbookDownloads(revision.run ?? activity.runtimeAgentRun);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const retryCardRef = useRef<HTMLDivElement>(null);
   // The optimistic running state unmounts the active card before delivery is acknowledged.
   const [submitted, setSubmitted] = useState<{ key: string; drafts: QuestionDraft[] }>();
 
-  const retryCode = activity.retryableError?.code;
+  const retryCode = showSaveStatus ? undefined : activity.retryableError?.code;
   useEffect(() => {
     if (!retryCode) return;
     retryCardRef.current?.scrollIntoView({ block: "end", behavior: "smooth" });
@@ -823,7 +893,8 @@ export function GenerateActivityPanel({
     ? activity.agentChatMessages
     : fallbackChatMessages(activity);
   const pendingMutation = activity.runtimeAgentRun?.pendingMutationProposal;
-  const visibleMessages = messages.filter((message) => message.kind !== "status");
+  const visibleMessages = messages.filter(message => message.kind !== "status"
+    && !(showSaveStatus && message.runId === activity.runId && message.kind === "retryable_error"));
   const runtime = activity.runtimeAgentRun;
   const questionEvents = (runtime?.events ?? []).filter(event => event.runId === activity.runId
     && (event.type === "clarifying_questions" || event.type === "user_answer_received"));
@@ -907,7 +978,7 @@ export function GenerateActivityPanel({
         ))}
       </div>
 
-      {workbookDownloads(activity.runtimeAgentRun).map((workbook) => (
+      {workbooks.map((workbook) => (
         <div key={workbook.id} data-testid="agent-excel-workbook">
           <a className="inline-flex items-center gap-2 text-sm font-medium underline" href={workbook.downloadUrl} download={workbook.filename}>
             <Download size={14} aria-hidden="true" />
@@ -916,16 +987,19 @@ export function GenerateActivityPanel({
           <p className="text-xs text-graphite">Saved revision {workbook.revisionId}</p>
         </div>
       ))}
+      {revision.interrupted && revision.run?.request?.artifactIntent?.kind === "excel_workbook" && !workbooks.length &&
+        <p data-testid="agent-workbook-unconfirmed" className="text-xs text-muted">Excel workbook delivery could not be confirmed.</p>}
       <EditorHandoffActions run={activity.runtimeAgentRun} />
 
       <ActivityStatusRow
-        status={resolvedPublicStatus}
+        status={showSaveStatus ? undefined : resolvedPublicStatus}
+        saveLabel={confirmed ? "Changes saved" : revision.unknown ? "Save status unknown" : undefined}
         activity={activity}
         elapsed={elapsed}
         showCancel={!cancelInToolbar && !cancelInRetryCard}
         onCancel={onCancel}
       />
-      <ActivityRevision activity={activity} />
+      <ActivityRevision runId={activity.runId} revision={revision} />
       <AgentCommandUndo runId={activity.runId} />
 
       {activity.status === "recovery_required" && onSavedCopy ? (
@@ -971,7 +1045,12 @@ export function GenerateActivityPanel({
         />
       ) : null}
 
-      {activity.retryableError ? (
+      {showSaveStatus ? (
+        (activity.retryableError?.message || activity.message) && <details className="text-xs text-muted">
+          <summary className="cursor-pointer">Interruption details</summary>
+          <p>{activity.retryableError?.message ?? activity.message}</p>
+        </details>
+      ) : activity.retryableError ? (
         <div
           ref={retryCardRef}
           className={clsx("sticky bottom-0 z-10 border border-amber-200 bg-amber-50 px-3 py-3 shadow-sm", styles.actionCard)}
