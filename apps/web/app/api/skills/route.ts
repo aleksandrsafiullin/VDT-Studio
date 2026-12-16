@@ -31,6 +31,6 @@ export async function POST(request: Request) {
     const repository = new LocalSkillRepository();
     await loadAvailableSkillLibrary(repository);
     const skill = publishManagedSkill(body, repository);
-    return Response.json({ ok: true, skill }, { status: body.id ? 200 : 201 });
+    return Response.json({ ok: true, skill, rootPath: repository.files.rootPath }, { status: body.id ? 200 : 201 });
   } catch (error) { return skillErrorResponse(error); }
 }

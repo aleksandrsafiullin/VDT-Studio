@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { BookOpen, LoaderCircle, Sparkles } from "lucide-react";
+import { BookOpen, FolderOpen, LoaderCircle, Pencil, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { getVdtSkillContext, listSkills, skillContextRootKpi, skillRequest, skillsChanged, type SkillCard, type VdtSkillContext } from "@/lib/skills-client";
+import { getVdtSkillContext, listSkills, skillContextRootKpi, skillRequest, skillsChanged, type SkillCard, type SkillFileLibrary, type VdtSkillContext } from "@/lib/skills-client";
 import { useVdtStudioStore } from "./vdt-store";
 import { SkillWorkflowDialog } from "./skill-workflow-dialog";
+import { SkillMarkdownDialog, type SkillEditorRequest } from "./skill-markdown-dialog";
 import styles from "./skills.module.css";
 import workflowStyles from "./skill-workflow-dialog.module.css";
 
@@ -19,17 +20,18 @@ export function useSkillContext() {
     ({ id, version, source, reason }) => [id, version, source, reason]
   )));
   const [skills, setSkills] = useState<SkillCard[]>([]), [context, setContext] = useState<VdtSkillContext>();
+  const [files, setFiles] = useState<SkillFileLibrary>();
   const [error, setError] = useState<string>(), [busy, setBusy] = useState(false), [refresh, setRefresh] = useState(0);
   const scope = `${projectId ?? ""}/${vdtId ?? ""}`, scopeRef = useRef(scope); scopeRef.current = scope;
   useEffect(() => { const changed = () => setRefresh(value => value + 1); window.addEventListener("vdt:skills-changed", changed); return () => window.removeEventListener("vdt:skills-changed", changed); }, []);
   useEffect(() => {
     let current = true;
     setContext(undefined); setError(undefined);
-    if (!projectId || !vdtId) return;
+    if (!projectId || !vdtId) { setBusy(false); return; }
     setBusy(true);
     const timer = setTimeout(() => {
       void Promise.all([listSkills(), getVdtSkillContext(projectId, vdtId, rootKpi)]).then(([catalog, selected]) => {
-        if (current) { setSkills(catalog.skills); setContext(selected); }
+        if (current) { setSkills(catalog.skills); setFiles(catalog.files); setContext(selected); }
       }).catch(failure => { if (current) setError(failure instanceof Error ? failure.message : "Skills could not be loaded."); })
         .finally(() => { if (current) setBusy(false); });
     }, 200);
@@ -48,7 +50,8 @@ export function useSkillContext() {
     } catch (failure) { if (scopeRef.current === owner) setError(failure instanceof Error ? failure.message : "Skill could not be selected."); }
     finally { if (scopeRef.current === owner) setBusy(false); }
   };
-  return { projectId, vdtId, scope, context, skills, busy, generating, error, change, retry: () => setRefresh(value => value + 1) };
+  return { projectId, vdtId, scope, context, skills, busy, generating, error, change, retry: () => setRefresh(value => value + 1),
+    ...(files ? { files } : {}) };
 }
 
 type SkillContextState = ReturnType<typeof useSkillContext>;
@@ -77,10 +80,20 @@ export function SkillContextSummary({ context, error }: Pick<SkillContextState, 
 }
 
 export function SkillContextControl({ state, onManage }: { state: SkillContextState; onManage: () => void }) {
-  const { projectId, vdtId, scope, context, skills, busy, generating, error, change, retry } = state;
+  const { projectId, vdtId, scope, context, skills, files, busy, generating, error, change, retry } = state;
   const [workflowScope, setWorkflowScope] = useState<string>();
+  const [editor, setEditor] = useState<SkillEditorRequest>(), [folderError, setFolderError] = useState<string>();
   const workflowTrigger = useRef<HTMLButtonElement>(null);
-  const selectedKey = context?.skill && !context.needsReselection ? `${context.skill.id}@${context.skill.version}` : "";
+  const selected = context?.needsReselection ? null : context?.skill;
+  const selectedKey = selected ? `${selected.id}@${selected.version}` : "";
+  const latest = selected && skills.find(skill => skill.id === selected.id);
+  const issue = latest && files?.issues.find(item => item.path === latest.filePath);
+  const suggested = selected?.source === "auto";
+  const openFolder = async () => {
+    setFolderError(undefined);
+    try { await skillRequest("/api/skills/files", { action: "open.folder", folder: "" }); }
+    catch (failure) { setFolderError(failure instanceof Error ? failure.message : "Could not open the skills folder."); }
+  };
   return <div className={styles.contextControl} data-testid="vdt-skill-context">
     <div className={styles.contextHeading}><label htmlFor="vdt-context-skill">Skill</label><button type="button" onClick={onManage} className={styles.manageLink}><BookOpen size={12} /> Skills</button></div>
     <div className={styles.contextSelect}>
@@ -88,9 +101,32 @@ export function SkillContextControl({ state, onManage }: { state: SkillContextSt
         {!context ? <option value="">{busy ? "Finding a skill…" : "Choose a VDT to select a skill"}</option> : null}
         {context?.needsReselection ? <option value="" disabled>Choose a current skill…</option> : null}
         {context?.skill && !context.needsReselection && !skills.some(skill => `${skill.id}@${skill.version}` === selectedKey) ? <option value={selectedKey}>{context.skill.title} · v{context.skill.version} (pinned)</option> : null}
-        {skills.map(skill => <option key={skill.id} value={`${skill.id}@${skill.version}`}>{skill.title} · v{skill.version}</option>)}
+        {skills.map(skill => {
+          const invalid = files?.issues.some(item => item.path === skill.filePath);
+          return <option key={skill.id} value={`${skill.id}@${skill.version}`} disabled={invalid}>{skill.title} · v{skill.version}{invalid ? " (check file)" : ""}</option>;
+        })}
       </select>{busy ? <LoaderCircle className="animate-spin" size={13} /> : null}
     </div>
+    <div className={styles.contextActions}>
+      {selected && <>
+        <button type="button" disabled={busy} aria-haspopup="dialog" onClick={() => setEditor({ kind: "tree", skill: selected, mode: "read", suggested })}>
+          <BookOpen size={12} /> Read skill
+        </button>
+        {latest && !issue && <button type="button" disabled={busy} aria-haspopup="dialog" onClick={() => setEditor({ kind: "tree", skill: selected, mode: "edit", suggested })}>
+          <Pencil size={12} /> Edit Markdown
+        </button>}
+      </>}
+      <button type="button" disabled={busy || !files} title={files?.rootPath} onClick={() => { void openFolder(); }}>
+        <FolderOpen size={12} /> Open folder
+      </button>
+    </div>
+    {selected && (!latest || issue) && <p className={styles.contextNotice}>The saved tree version is available. {issue ? issue.message : "The library file is missing or invalid."} <button type="button" onClick={onManage}>Check library</button></p>}
+    {selected && latest && !issue && (suggested || selected.version !== latest.version) && <p className={styles.contextNotice}>
+      {suggested ? "Suggested" : "Tree"} v{selected.version}{selected.version !== latest.version && <> · Library v{latest.version}</>}{" "}
+      <button type="button" disabled={busy || generating} onClick={() => { void change(`${latest.id}@${latest.version}`); }}>Use v{latest.version} for this tree</button>
+    </p>}
+    {folderError && <p role="alert" className={styles.error}>{folderError} {files?.rootPath}</p>}
+    {editor && <SkillMarkdownDialog request={editor} rootPath={files?.rootPath} onClose={() => { setEditor(undefined); retry(); }} />}
     {context?.needsReselection ? <p role="alert" className={styles.error}>{context.message ?? context.skill?.reason}</p> : null}
     {error ? <p role="alert" className={styles.error}>{error} <button type="button" onClick={retry}>Retry</button></p> : null}
     <Button type="button" ref={workflowTrigger} size="sm" className={workflowStyles.trigger} icon={<Sparkles size={13} />} disabled={!projectId || !vdtId || generating} aria-haspopup="dialog" aria-expanded={workflowScope === scope} data-testid="work-with-skills" onClick={() => setWorkflowScope(scope)}>Work with skills</Button>

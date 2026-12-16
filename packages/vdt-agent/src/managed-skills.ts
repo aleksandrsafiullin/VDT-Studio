@@ -35,12 +35,22 @@ export function synchronizeSkillFiles(repository = new LocalSkillRepository()): 
     repository.initializeFiles();
     snapshot = repository.files.scan();
   }
-  const state: ManagedSkillFiles = { rootPath: repository.files.rootPath, folders: snapshot.folders, paths: {}, issues: [...snapshot.issues] };
+  // Explicit file IDs such as "constructor" are valid, even when a working
+  // file has been removed. Only scanned entries should resolve to paths.
+  const state: ManagedSkillFiles = { rootPath: repository.files.rootPath, folders: snapshot.folders, paths: Object.create(null), issues: [...snapshot.issues] };
   const groups = new Map<string, typeof snapshot.files>();
   for (const file of snapshot.files) {
     const id = fileIdentity(file.raw);
     if (id) groups.set(id, [...groups.get(id) ?? [], file]);
-    else if (/(?:^|\/)skill\.md$/i.test(file.path) || /^id:/m.test(file.raw)) state.issues.push({ path: file.path, message: "Add a name and description to the skill's YAML frontmatter, or restore its existing id." });
+    else if (/(?:^|\/)skill\.md$/i.test(file.path) || /^(?:id|name):/m.test(file.raw)) {
+      let message = "Add a name and description to the skill's YAML frontmatter, or restore its existing id.";
+      try { parseFrontmatter(file.raw); }
+      catch (error) {
+        // Show the actual malformed field without echoing an entire large line.
+        if (error instanceof Error) message = error.message.slice(0, 240);
+      }
+      state.issues.push({ path: file.path, message });
+    }
   }
   for (const [id, files] of groups) {
     state.paths[id] = files[0]!.path;
