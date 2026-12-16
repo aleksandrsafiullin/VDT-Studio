@@ -19,20 +19,20 @@ export function EditorHandoffActions({ run }: { run?: VdtAgentRunSnapshot | unde
 
   const submittedAt = run.chatMessages?.filter(item => item.runId === run.runId && item.role === "user"
     && item.kind === "instruction").at(-1)?.createdAt;
-  const actions = run.artifacts?.flatMap(({ id, type, runId, payload, createdAt }) => {
+  const offers = run.artifacts?.flatMap(({ id, type, runId, payload, createdAt }) => {
     if (type !== "editor_handoff" || runId !== run.runId) return [];
     const parsed = editorHandoffSchema.safeParse(payload);
     if (!parsed.success || parsed.data.projectId !== projectId || parsed.data.vdtId !== vdtId) return [];
     if (parsed.data.action === "file_import" && parsed.data.suggestion && submittedAt && createdAt < submittedAt) return [];
     return [{ id, data: parsed.data }];
   });
+  const currentFile = offers?.filter(item => item.data.action === "file_import" && item.data.suggestion).at(-1);
+  const actions = offers?.filter(({ id, data }) => data.action !== "file_import" || !data.suggestion || id === currentFile?.id);
   if (!actions?.length) return null;
-  const currentFile = actions.filter(item => item.data.action === "file_import" && item.data.suggestion).at(-1);
 
   return (
     <div className="flex flex-wrap gap-2" data-testid="agent-editor-handoffs">
-      {actions.map(({ id, data }) => data.action === "file_import" && data.suggestion && id !== currentFile?.id
-        ? null : <HandoffAction key={id} id={id} runId={run.runId} handoff={data} />)}
+      {actions.map(({ id, data }) => <HandoffAction key={id} id={id} runId={run.runId} handoff={data} />)}
     </div>
   );
 }
