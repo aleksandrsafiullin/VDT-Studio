@@ -220,7 +220,7 @@ export function createLocalModelAgentProvider(
           ? rejectedPlanResult(params.userPrompt, precedingPlan.call.externalCallId) : undefined;
         let localSchema = nativeSchema.forPrompt(schema, params.userPrompt, workingContext, rejection ? "plan_correction" : undefined);
         let discoveryOnly = false;
-        if (readQuickEdit) {
+        if (readQuickEdit && !brief?.fileRequest) {
           const next = await quickEdit.next({
             prompt: params.userPrompt, read: readQuickEdit, schema: nativeSchema,
             ready: observation?.projectReadyForFinish === true, pendingAdmission: admissionPending,
@@ -245,7 +245,7 @@ export function createLocalModelAgentProvider(
             definition.modelId, definition.modelEngineAdapter.maxTokens, definition.modelEngineAdapter.temperature,
             unconfirmedAssistantOptions) as TOutput;
         }
-        const relationship = brief?.outcome === "structural_model"
+        const relationship = !brief?.fileRequest && brief?.outcome === "structural_model"
           ? localStructuralRelationshipContext(params.userPrompt, workingContext, brief) : undefined;
         if (relationship) {
           const { exchangeId, ...context } = relationship;
@@ -589,8 +589,13 @@ class OllamaAutomaticAdmission {
     const recentAnswers = [...this.answers.values()].flat().slice(-8);
     const evidence = allowProposal ? ollamaOutcomeEvidence([this.request ?? "", ...recentAnswers]) : {};
     const draftSchema = ollamaOutcomeDraftSchema(Object.keys(evidence), allowQuestion);
+    const comparing = z.object({ intent: z.literal("build"), targetState: z.literal("occupied") }).safeParse(originalBrief?.fileRequest).success;
     const context = {
       workspaceOperation: originalBrief?.mode,
+      ...(originalBrief?.fileRequest ? {
+        fileRequest: originalBrief.fileRequest,
+        fileAdmission: "A user-selected build for an empty target needs a writable structural_model or calculated_baseline. An occupied target needs an answer with an editor comparison before changing it. If targetState is resolve, use a writable outcome or ask which KPI. The source is input, not a request to export."
+      } : {}),
       submittedRequest: this.request,
       submittedAnswers: recentAnswers,
       unconfirmedAssistantOptions: this.steered ? undefined : unconfirmedAssistantOptions,
@@ -653,7 +658,7 @@ class OllamaAutomaticAdmission {
         this.draftCorrectionUsed = true;
         draft = await complete(draftSchema, { instruction: "Your output did not match the format. Choose one typed decision, use only an offered evidence ID, and return all required fields." });
       }
-      if (!this.draftCorrectionUsed && draft.decision === "propose_outcome" && draft.outcome === "answer") {
+      if (!comparing && !this.draftCorrectionUsed && draft.decision === "propose_outcome" && draft.outcome === "answer") {
         this.draftCorrectionUsed = true;
         preserveConfirmation = draft.confirmSkillMethod;
         draft = await complete(draftSchema, {
@@ -821,7 +826,7 @@ function withWorkingContext(prompt: string, workingContext: unknown, toolSchemas
     unconfirmedAssistantOptions: (input as { delta?: { type?: string } })?.delta?.type === "initial_context" ? undefined : unconfirmedAssistantOptions,
     // Automatic admission and the optional edit plan use separate providers.
     // The workspace provider can start with only a receipt and a cursor.
-    ...(originalBrief && (originalBrief.outcome === "structural_model"
+    ...(originalBrief && (originalBrief.fileRequest || originalBrief.retainedFileBranches || originalBrief.outcome === "structural_model"
       || (originalBrief.mode === "continue_project" && originalBrief.outcomeSelection === "automatic")
       || (workingContext && typeof workingContext === "object" && "focusedBaselineEdit" in workingContext))
       ? { originalBrief: originalBrief.prompt === originalBrief.businessContext

@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import {
-  AgentToolError, proposeAndMaybeApplyMutation, type AgentToolContext, type ToolRegistry, type AgentToolOperationReceiptV2, type VdtAgentRunSnapshot
+  AgentToolError, proposeAndMaybeApplyMutation, requiresDerivedRootForRun, type AgentToolContext, type ToolRegistry, type AgentToolOperationReceiptV2, type MutationProposal, type VdtAgentRunSnapshot
 } from "@vdt-studio/vdt-agent-runtime";
 import { runRawDataDiscovery, validateDiscoveryApply, type IncomingKpiReview } from "@vdt-studio/data-harness";
 import { extractFormulaReferences, type VdtProject } from "@vdt-studio/vdt-core";
-import { fileSuggestionSchema, proposedMapping, type FileImportToolInput, type FileSuggestion } from "@/lib/agent-file-branch";
+import { fileSuggestionSchema, fileTargetOccupied, proposedMapping, type FileImportToolInput, type FileSuggestion } from "@/lib/agent-file-branch";
 import { editorHandoffSchema } from "@/lib/editor-handoff";
+import { openVdtStorageDatabase } from "../../vdt/storage-database";
 import { readDataOwner } from "../../data/request-context";
 import { listDatasetFiles, withRetainedDatasetForAnalysis } from "../../data/store";
 import { toProviderJsonSchema } from "./provider-json-schema";
@@ -35,12 +37,6 @@ export function retainedBranchScopes(project: VdtProject) {
   return [...scopes.values()];
 }
 
-function occupied(project: VdtProject, target: string) {
-  const node = project.graph.nodes.find(item => item.id === target);
-  return !node || Boolean(node.formula?.trim() || node.dataMapping || Number.isFinite(node.baselineValue ?? node.value)
-    || project.graph.edges.some(edge => edge.sourceNodeId === target));
-}
-
 function assertCurrent(context: AgentToolContext, revision: number) {
   if (context.signal.aborted || context.builder?.getRevision() !== revision) {
     throw new AgentToolError("STALE_REVISION", "The tree changed during file analysis. Request a fresh mapping.");
@@ -67,8 +63,10 @@ function summaryText(mapping: Mapping, review: IncomingKpiReview, locale: "ru" |
   const excluded = review.excludedPreview?.slice(0, 6).map(item =>
     [item.column + " = " + item.value, item.amount].filter(Boolean).join(" ")).join(", ");
   const period = review.options.period;
+  const classes = mapping.classification?.entries;
   return [
     mapping.explanation,
+    classes && (classes.slice(0, 20).map(item => item.value + " → " + item.group).join(", ") + (classes.length > 20 ? "…" : "")),
     filter ? filter.column + " = " + filter.value : ru ? "Все категории" : "All categories",
     period && period.start + " – " + period.end,
     coverage.includedRows + "/" + coverage.totalRows + (ru ? " строк" : " rows"),
@@ -84,7 +82,7 @@ async function compile(context: AgentToolContext, mapping: Mapping, contentHash:
   const revision = context.builder!.getRevision();
   const { owner } = await attached(context, datasetId);
   assertCurrent(context, revision);
-  if (occupied(project, nodeId)) throw new AgentToolError("FILE_TARGET_IN_USE", "The existing branch requires an explicit editor decision.");
+  if (!project.graph.nodes.some(node => node.id === nodeId) || fileTargetOccupied(project, nodeId)) throw new AgentToolError("FILE_TARGET_IN_USE", "The existing branch requires an explicit editor decision.");
   return withRetainedDatasetForAnalysis(datasetId, owner, context.signal, async file => {
     if (!file || file.metadata.contentHash !== contentHash) {
       throw new AgentToolError("FILE_SOURCE_CHANGED", "The source changed. Review the mapping again.");
@@ -118,8 +116,17 @@ async function compile(context: AgentToolContext, mapping: Mapping, contentHash:
       };
     }
     const digest = createHash("sha256").update(JSON.stringify([project.id, mapping, contentHash, review.hierarchy, review.coverage])).digest("hex");
-    const summary = summaryText(mapping, review, /[а-яё]/iu.test(context.getRun().request.input.prompt ?? "") ? "ru" : "en");
-    return { changeSet, review, preview: { revision, digest, summary } };
+    const summary = [file.metadata.fileName, project.graph.nodes.find(item => item.id === mapping.nodeId)?.name,
+      summaryText(mapping, review, /[а-яё]/iu.test(context.getRun().request.input.prompt ?? "") ? "ru" : "en")].join(" · ").slice(0, 4000);
+    // The parser may omit a column unit by returning an undefined key.
+    // Store the same plain JSON shape used by the manual discovery API.
+    const serializable = JSON.parse(JSON.stringify(changeSet, (_key, value) => {
+      if (typeof value === "number" && !Number.isFinite(value)) {
+        throw new AgentToolError("FILE_MAPPING_INCOMPLETE", "The source calculation must contain finite values.");
+      }
+      return value;
+    })) as typeof changeSet;
+    return { changeSet: serializable, review, preview: { revision, digest, summary } };
   });
 }
 
@@ -137,7 +144,11 @@ export async function prepareFileBranch(context: AgentToolContext, input: FileIm
   const mapping = fileSuggestionSchema.shape.mapping.parse({ ...input, nodeId, datasetId });
   const revision = context.builder!.getRevision();
   const project = context.builder!.getProject();
-  const existing = occupied(project, nodeId);
+  const existing = fileTargetOccupied(project, nodeId);
+  if (source?.intent === "build" && requiresDerivedRootForRun(request) && existing) {
+    throw new AgentToolError("FILE_TARGET_IN_USE",
+      "For a new tree, reserve one empty KPI for the requested source. Do not stage a comparison against a branch you created in this run.");
+  }
   const { metadata } = await attached(context, datasetId);
   const suggestion: FileSuggestion = { mapping, existing, contentHash: metadata.contentHash };
   const complete = mapping.tableId && mapping.valueColumn && mapping.unit && mapping.basis && mapping.categoryColumns && mapping.explanation;
@@ -160,6 +171,37 @@ export async function prepareFileBranch(context: AgentToolContext, input: FileIm
 export const APPLY_FILE_BRANCH = "data.apply_file_branch";
 const applyInput = z.object({ controlId: z.string().min(1).max(256) }).strict();
 
+async function validatedPreview(context: AgentToolContext, controlId: string) {
+  const run = context.getRun();
+  const artifact = run.artifacts?.find(item => item.id === controlId && item.runId === run.runId && item.type === "editor_handoff");
+  const instruction = instructionTime(run);
+  const parsed = editorHandoffSchema.safeParse(artifact && artifact.createdAt >= instruction ? artifact.payload : undefined);
+  const control = parsed.success && parsed.data.action === "file_import" ? parsed.data : undefined;
+  const proposal = control?.suggestion;
+  const source = run.request.input.fileRequest;
+  if (!control || !proposal?.preview || proposal.existing || run.request.outcome === "answer" || source?.intent !== "build"
+    || control.projectId !== run.request.workspace?.projectId || control.vdtId !== run.request.workspace?.vdtId
+    || source.datasetId !== proposal.mapping.datasetId || control.nodeId !== proposal.mapping.nodeId
+    || (source.targetNodeId && source.targetNodeId !== control.nodeId)) {
+    throw new AgentToolError("FILE_PREVIEW_REQUIRED", "Preview a complete mapping for a fresh KPI with data.open_file_import. Existing branches require an explicit editor decision.");
+  }
+  const { mapping, preview, contentHash } = proposal;
+  assertCurrent(context, preview.revision);
+  const candidate = await compile(context, mapping, contentHash);
+  const { metadata } = await attached(context, mapping.datasetId);
+  assertCurrent(context, preview.revision);
+  const db = openVdtStorageDatabase(process.cwd());
+  try {
+    const current = db.getVdtRevisionHead(control.vdtId)?.activeRevisionId ?? null;
+    if (current !== control.revisionId || metadata.contentHash !== contentHash) {
+      throw new AgentToolError("STALE_FILE_PREVIEW", "The saved revision or file changed. Request a new preview.");
+    }
+  } finally { db.close(); }
+  context.assertSkillSelectionScope?.();
+  if (candidate.preview.digest !== preview.digest) throw new AgentToolError("STALE_FILE_PREVIEW", "The complete source calculation changed. Review a new preview.");
+  return { mapping, preview, contentHash, candidate };
+}
+
 export function registerFileBranchApply(registry: ToolRegistry) {
   if (registry.has(APPLY_FILE_BRANCH)) return;
   registry.register({
@@ -170,31 +212,15 @@ export function registerFileBranchApply(registry: ToolRegistry) {
     description: "Apply a fresh file preview to its empty KPI. Supply the data.open_file_import controlId. Existing branches require a decision in the editor.",
     requiresDraftProject: true, mutatesProject: true, phase: "building_graph",
     async run(context, { controlId }) {
-      const run = context.getRun();
-      const artifact = run.artifacts?.find(item => item.id === controlId && item.runId === run.runId && item.type === "editor_handoff");
-      const parsed = editorHandoffSchema.safeParse(artifact?.payload);
-      const control = parsed.success && parsed.data.action === "file_import" ? parsed.data : undefined;
-      const proposal = control?.suggestion;
-      const source = run.request.input.fileRequest;
-      if (!control || !proposal?.preview || proposal.existing || run.request.outcome === "answer" || source?.intent !== "build"
-        || control.projectId !== run.request.workspace?.projectId || control.vdtId !== run.request.workspace?.vdtId
-        || source.datasetId !== proposal.mapping.datasetId || control.nodeId !== proposal.mapping.nodeId
-        || (source.targetNodeId && source.targetNodeId !== control.nodeId)) {
-        throw new AgentToolError("FILE_PREVIEW_REQUIRED", "Preview a complete mapping for a fresh KPI with data.open_file_import. Existing branches require an explicit editor decision.");
-      }
-      const { mapping, preview, contentHash } = proposal;
-      assertCurrent(context, preview.revision);
-      const candidate = await compile(context, mapping, contentHash);
-      assertCurrent(context, preview.revision);
-      if (candidate.preview.digest !== preview.digest) throw new AgentToolError("STALE_FILE_PREVIEW", "The complete source calculation changed. Review a new preview.");
+      const { mapping, preview, contentHash, candidate } = await validatedPreview(context, controlId);
       const result = proposeAndMaybeApplyMutation(context, {
         title: "File · " + context.builder!.getProject().graph.nodes.find(item => item.id === mapping.nodeId)?.name,
-        summary: preview.summary, changeSet: candidate.changeSet, targetNodeId: mapping.nodeId,
+        source: "import", summary: preview.summary, changeSet: candidate.changeSet, targetNodeId: mapping.nodeId,
         // The host's validated, complete source partition must stay atomic.
         compiledFileBranch: { datasetId: mapping.datasetId, targetNodeId: mapping.nodeId }
       });
       return {
-        datasetId: mapping.datasetId, contentHash, targetNodeId: mapping.nodeId, applied: result.applied,
+        controlId, datasetId: mapping.datasetId, contentHash, targetNodeId: mapping.nodeId, applied: result.applied,
         summary: preview.summary, revision: result.revision,
         mutationProposal: { id: result.proposal.id, status: result.proposal.status }
       };
@@ -204,54 +230,142 @@ export function registerFileBranchApply(registry: ToolRegistry) {
 
 /** A new file-backed branch must actually affect the measured result. A
  * recommendation, partial proposal or ordinary model value is insufficient. */
-export function activeFileBranch(project: VdtProject, datasetId: string, targetNodeId?: string) {
+function dependencies(project: VdtProject, rootNodeId: string) {
   const byId = new Map(project.graph.nodes.map(node => [node.id, node]));
   const seen = new Set<string>();
-  const queue = [project.rootNodeId];
+  const queue = [rootNodeId];
   while (queue.length) {
     const id = queue.pop()!;
     if (seen.has(id)) continue;
     seen.add(id);
     const node = byId.get(id);
-    const link = node?.dataMapping?.incomingKpi;
-    if (link?.datasetId === datasetId && (!targetNodeId || link.targetNodeId === targetNodeId)) return true;
     if (node?.formula) {
       try { queue.push(...extractFormulaReferences(node.formula)); }
-      catch { return false; }
+      catch { return new Set<string>(); }
     }
   }
-  return false;
+  return seen;
 }
 
-export function fileBranchFinishBlocker(
-  run: Pick<VdtAgentRunSnapshot, "runId" | "request" | "artifacts">, project: VdtProject,
+const appliedFileResult = z.object({ output: z.object({
+  controlId: z.string(), datasetId: z.string(), targetNodeId: z.string(), contentHash: z.string(), applied: z.boolean(),
+  mutationProposal: z.object({ id: z.string() })
+}) });
+const trustedApproval = z.object({
+  proposalId: z.string(), proposalStatus: z.literal("applied"), selectedChangeIds: z.array(z.string()), committedRevision: z.number()
+});
+
+function fileReceipt(receipt: AgentToolOperationReceiptV2, runId: string) {
+  if (receipt.runId !== runId || receipt.state !== "completed" || receipt.toolName !== APPLY_FILE_BRANCH) return;
+  const result = receipt.replayResult;
+  if (!result || (result.status !== "succeeded" && result.status !== "waiting_approval")) return;
+  const parsed = appliedFileResult.safeParse(result.payload);
+  if (!parsed.success || parsed.data.output.applied !== (result.status === "succeeded")) return;
+  return parsed.data.output;
+}
+
+/** Executed again INSIDE the serialized approval operation. The choice is
+ * accepted only for the bytes, grouping and revision in the original preview. */
+export async function verifyPendingFileApproval(
+  context: AgentToolContext, pending: MutationProposal, receipts: readonly AgentToolOperationReceiptV2[]
+) {
+  const receipt = receipts.map(item => fileReceipt(item, context.runId))
+    .find(item => item && !item.applied && item.mutationProposal.id === pending.id);
+  if (!receipt) throw new AgentToolError("FILE_PREVIEW_REQUIRED", "A matching pending file operation is required.");
+  try {
+    const { mapping, candidate, contentHash } = await validatedPreview(context, receipt.controlId);
+    const current = context.store.getState(context.runId).pendingMutationProposal;
+    if (current?.id !== pending.id || pending.baseRevision !== candidate.preview.revision
+      || receipt.contentHash !== contentHash || receipt.datasetId !== mapping.datasetId || receipt.targetNodeId !== mapping.nodeId
+      || !isDeepStrictEqual(candidate.changeSet.additions, pending.changeSet.additions)) {
+      throw new AgentToolError("STALE_FILE_PREVIEW", "Rebuild a preview of the current source partition.");
+    }
+  } catch {
+    throw new AgentToolError("STALE_FILE_PREVIEW", "The approved file calculation cannot be reverified. Check the source and request a fresh preview.");
+  }
+}
+
+function hasApprovedPartition(
+  run: FileRun, project: VdtProject,
   receipts: readonly AgentToolOperationReceiptV2[]
-): string | undefined {
+) {
+  const scope = run.request.input.fileRequest!;
+  return receipts.some(item => {
+    const result = fileReceipt(item, run.runId);
+    if (!result || result.datasetId !== scope.datasetId || (scope.targetNodeId && result.targetNodeId !== scope.targetNodeId)) return false;
+    if (!inspected(receipts, result.datasetId, result.contentHash)) return false;
+    const proposal = run.mutationProposals?.find(candidate => candidate.id === result.mutationProposal.id);
+    if (!proposal || proposal.source !== "import" || proposal.status !== "applied" || proposal.runId !== run.runId) return false;
+    if (!result.applied && !receipts.some(approval => {
+      if (approval.runId !== run.runId || approval.bindingId !== item.bindingId || approval.state !== "completed"
+        || approval.toolName !== "control.apply_approved_proposal" || approval.replayResult?.status !== "succeeded"
+        || approval.replayResult.resultCode !== "APPROVED_PROPOSAL_APPLIED") return false;
+      const parsed = trustedApproval.safeParse(approval.replayResult.payload);
+      return parsed.success && parsed.data.proposalId === proposal.id && parsed.data.committedRevision > proposal.baseRevision
+        && isDeepStrictEqual([...parsed.data.selectedChangeIds].sort(), [...proposal.selectedChangeIds].sort());
+    })) return false;
+    if (!dependencies(project, project.rootNodeId).has(result.targetNodeId)) return false;
+    const branch = dependencies(project, result.targetNodeId);
+    if (branch.size !== proposal.changeSet.additions.length + 1) return false;
+    const live = new Map(project.graph.nodes.map(node => [node.id, node]));
+    const original = new Map(proposal.previewProject.graph.nodes.map(node => [node.id, node]));
+    if (!live.get(result.targetNodeId)?.formula || live.get(result.targetNodeId)?.formula !== original.get(result.targetNodeId)?.formula) return false;
+    return proposal.changeSet.additions.length > 0 && proposal.changeSet.additions.every(entry => {
+      const expected = original.get(entry.nodeId!);
+      const actual = live.get(entry.nodeId!);
+      const link = actual?.dataMapping?.incomingKpi;
+      return actual && expected && branch.has(actual.id) && link?.targetNodeId === result.targetNodeId && link.datasetId === result.datasetId
+        && link.contentHash === result.contentHash && actual.formula === expected.formula && actual.unit === expected.unit
+        && actual.baselineValue === expected.baselineValue && isDeepStrictEqual(actual.dataMapping, expected.dataMapping)
+        && project.dataSources.some(source => source.id === actual.dataMapping?.sourceId
+          && source.file?.storageRef === result.datasetId && source.file.contentHash === result.contentHash);
+    });
+  });
+}
+
+type FileRun = Pick<VdtAgentRunSnapshot, "runId" | "request" | "artifacts" | "mutationProposals" | "chatMessages">;
+
+function instructionTime(run: Pick<FileRun, "chatMessages" | "runId">) {
+  return run.chatMessages.filter(item => item.role === "user" && item.kind === "instruction" && item.runId === run.runId).at(-1)?.createdAt ?? "";
+}
+
+const sourceRead = z.object({ output: z.object({ datasetId: z.string(), contentHash: z.string() }) });
+const sourceOffer = z.object({ output: sourceRead.shape.output.extend({
+  controlId: z.string(), status: z.literal("user_action_available")
+}) });
+
+function inspected(receipts: readonly AgentToolOperationReceiptV2[], datasetId: string, hash?: string) {
+  return receipts.some(receipt => {
+    if (receipt.toolName !== "data.inspect" || receipt.replayResult?.status !== "succeeded") return false;
+    const parsed = sourceRead.safeParse(receipt.replayResult.payload);
+    return parsed.success && parsed.data.output.datasetId === datasetId && (!hash || hash === parsed.data.output.contentHash);
+  });
+}
+
+export function fileBranchFinishBlocker(run: FileRun, project: VdtProject, receipts: readonly AgentToolOperationReceiptV2[]) {
   const scope = run.request.input.fileRequest;
   if (!scope) return;
-  const completed = (tool: string) => receipts.some(receipt => {
-    if (receipt.state !== "completed" || receipt.toolName !== tool || receipt.replayResult?.status !== "succeeded") return false;
-    const payload = receipt.replayResult.payload;
-    const output = payload && typeof payload === "object" && "output" in payload ? payload.output : undefined;
-    return output && typeof output === "object" && "datasetId" in output && output.datasetId === scope.datasetId;
-  });
-  if (!completed("data.inspect")) return "Inspect the requested source with data.inspect before answering.";
-  if (scope.intent === "ask") return;
-  if (completed(APPLY_FILE_BRANCH) && activeFileBranch(project, scope.datasetId, scope.targetNodeId)) return;
+  const since = instructionTime(run);
+  const current = receipts.filter(item => item.runId === run.runId && item.state === "completed" && item.startedAt >= since);
+  if (!inspected(current, scope.datasetId)) return "Inspect the requested source with data.inspect before answering.";
+  if (scope.intent === "ask" || hasApprovedPartition(run, project, current)) return;
   const opened = run.request.input.project;
-  if (opened && (opened.graph.nodes.length > 1 || occupied(opened, opened.rootNodeId))
-    && completed("data.open_file_import") && offeredExistingFileBranch(run)) return;
+  if (opened && current.some(item => {
+    if (item.toolName !== "data.open_file_import" || item.replayResult?.status !== "succeeded") return false;
+    const response = sourceOffer.safeParse(item.replayResult.payload);
+    if (!response.success) return false;
+    const { controlId, datasetId, contentHash } = response.data.output;
+    if (datasetId !== scope.datasetId || !inspected(current, datasetId, contentHash)) return false;
+    const artifact = run.artifacts?.find(entry => entry.type === "editor_handoff" && entry.id === controlId
+      && entry.runId === run.runId && entry.createdAt >= since);
+    const parsed = editorHandoffSchema.safeParse(artifact?.payload);
+    if (!parsed.success || parsed.data.action !== "file_import") return false;
+    const { suggestion, nodeId, projectId, vdtId } = parsed.data;
+    return !!nodeId && suggestion?.existing && !suggestion.preview && suggestion.contentHash === contentHash
+      && run.request.workspace?.projectId === projectId && run.request.workspace.vdtId === vdtId
+      && suggestion.mapping.datasetId === datasetId && suggestion.mapping.nodeId === nodeId
+      && (!scope.targetNodeId || scope.targetNodeId === nodeId)
+      && fileTargetOccupied(opened, nodeId) && fileTargetOccupied(project, nodeId);
+  })) return;
   return "The requested source has not contributed to this result. Preview the exact KPI with data.open_file_import. For a fresh target call data.apply_file_branch using the returned controlId. For an existing target offer an editor review.";
-}
-
-export function offeredExistingFileBranch(run: Pick<VdtAgentRunSnapshot, "runId" | "request" | "artifacts">) {
-  const scope = run.request.input.fileRequest;
-  if (!scope) return false;
-  return run.artifacts?.some(artifact => {
-    if (artifact.type !== "editor_handoff" || artifact.runId !== run.runId) return false;
-    const control = editorHandoffSchema.safeParse(artifact.payload);
-    return control.success && control.data.action === "file_import"
-      && control.data.suggestion?.mapping.datasetId === scope.datasetId && !control.data.suggestion.preview
-      && (!scope.targetNodeId || scope.targetNodeId === control.data.nodeId);
-  }) ?? false;
 }

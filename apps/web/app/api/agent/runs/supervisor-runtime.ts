@@ -107,7 +107,8 @@ import {
   structuralRelationshipAssessmentSchema,
   structuralRelationshipQuestion
 } from "./structural-relationship-question";
-import { APPLY_FILE_BRANCH, fileBranchFinishBlocker, fileBranchGuidance, retainedBranchScopes } from "./file-branch-tools";
+import { fileTargetState } from "@/lib/agent-file-branch";
+import { APPLY_FILE_BRANCH, fileBranchFinishBlocker, fileBranchGuidance, retainedBranchScopes, verifyPendingFileApproval } from "./file-branch-tools";
 import { pendingEditorHandoffFinalText } from "./editor-handoff-tools";
 import { canGroupInputs, matchesQuickEditWrite, readQuickEditScope, resolveInputEdits } from "./quick-edit-scope";
 import { quickEditGroup } from "./quick-edit-group";
@@ -1270,7 +1271,7 @@ export async function handleStructuredModelAgentMessage(
       } as const;
       const execution = await active.supervisor.gateway.executeTrustedControlOperation(
         controlCall,
-        () => {
+        async () => {
           const current = agentRuntime.store.getState(runId).pendingMutationProposal;
           if (!current || current.id !== proposalId || (expected && (current.baseRevision !== expected.baseRevision || current.baseRevisionId !== expected.baseRevisionId))) {
             return {
@@ -1284,6 +1285,10 @@ export async function handleStructuredModelAgentMessage(
             };
           }
           try {
+            if (current.source === "import" && state.request.input.fileRequest?.intent === "build") {
+              const durable = await active.persistence.load(runId);
+              await verifyPendingFileApproval(context, current, durable?.toolOperationReceipts ?? []);
+            }
             const applied = applyPendingMutationProposal(context, selectedChangeIds);
             return {
               status: "succeeded" as const,
@@ -2418,7 +2423,7 @@ function createInitialContext(
       literalUserQuantitiesTruncated: literalUserQuantities.truncated
     } : {}),
     brief: {
-      ...(request.input.fileRequest ? { fileRequest: request.input.fileRequest, fileBranchGuidance } : {}),
+      ...(request.input.fileRequest ? { fileRequest: { ...request.input.fileRequest, targetState: fileTargetState(request.input) }, fileBranchGuidance } : {}),
       ...(fileBranches.length ? { retainedFileBranches: fileBranches } : {}),
       mode: request.mode,
       outcome: request.outcome,
@@ -2881,7 +2886,9 @@ function appleNativeStage(runId: string, turn: ModelAgentTurnRequest, skillScope
     // Confirmation belongs to the exact receipt in the pending method.
     skillSelectReceipts.set(pendingMethod.skillId, pendingMethod.readReceiptId);
   }
-  const compactGuide = skillScope.structuralGuide(state);
+  // A closed structural guide cannot represent retained source tools. Keep
+  // their validated arguments available to the same selected Apple model.
+  const compactGuide = request.input.fileRequest ? undefined : skillScope.structuralGuide(state);
   const rejectedFormula = delta.type === "tool_results" ? delta.results.find(result =>
     result.toolName === "vdt.set_formula" && result.status === "failed"
       && (result.resultCode === "FORMULA_PARSE_ERROR" || result.resultCode === "MISSING_FORMULA_REFERENCES")) : undefined;
@@ -2889,7 +2896,7 @@ function appleNativeStage(runId: string, turn: ModelAgentTurnRequest, skillScope
   const structuralGuide = compactGuide && typeof resultCode === "string"
     ? repairFormulaGuide(compactGuide, resultCode) : compactGuide;
   skillScope.recordMeasuredWrite(structuralGuide);
-  const selectedInput = request.mode === "continue_project" && request.workspace?.vdtId && !requireRoot && !awaitingOutcome(request)
+  const selectedInput = !request.input.fileRequest && request.mode === "continue_project" && request.workspace?.vdtId && !requireRoot && !awaitingOutcome(request)
     ? project.graph.nodes.find(node => node.id === request.input.selectedNodeId && node.type === "input")
     : undefined;
   const artifact = request.artifactIntent;

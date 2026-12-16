@@ -60,7 +60,7 @@ describe("local Model Agent structured transport", () => {
     resultCode, resultHash: `sha256:${"f".repeat(64)}`, payload: null
   }] });
 
-  function automaticFixture(mode: "continue_project" | "generate_vdt", prompt: string, replies: object[]) {
+  function automaticFixture(mode: "continue_project" | "generate_vdt", prompt: string, replies: object[], fileRequest?: object) {
     const builder = new VdtBuilderSession();
     builder.createDraft({ projectTitle: "Process", rootKpi: "Output", unit: "t" });
     const initial = builder.getProject();
@@ -97,7 +97,7 @@ describe("local Model Agent structured transport", () => {
       systemPrompt: "fixture", userPrompt: JSON.stringify({ exchangeId: `exchange-${step}`, delta })
     });
     const start = (unconfirmedAssistantOptions?: object) => complete(1, { type: "initial_context", context: {
-      brief: { mode, prompt, businessContext: "Separate workspace metadata", outcomeSelection: "automatic", skillResolution: "agent_semantic" },
+      brief: { mode, prompt, businessContext: "Separate workspace metadata", outcomeSelection: "automatic", skillResolution: "agent_semantic", fileRequest },
       unconfirmedAssistantOptions,
       tools: tools.list().filter(tool => ["run.propose_outcome", "user.ask", "skill.list", "vdt.set_formula"].includes(tool.name))
         .map(tool => ({ name: tool.name, inputJsonSchema: tool.inputJsonSchema ?? toProviderJsonSchema(tool.inputSchema) }))
@@ -151,6 +151,18 @@ describe("local Model Agent structured transport", () => {
     expect(fetcher).toHaveBeenCalledTimes(3);
     const wire = JSON.parse(String(fetcher.mock.calls[2]?.[1]?.body));
     expect(JSON.parse(wire.messages.at(-1).content)).toMatchObject({ originalBrief: { ...brief, outcome } });
+  });
+
+  it.each([
+    ["occupied", "answer"], ["empty", "structural_model"]
+  ] as const)("supplies trusted %s file scope to Automatic without an unrelated quick edit", async (targetState, outcome) => {
+    const prompt = "Разбей этот показатель по приложенному журналу.";
+    const fileRequest = { intent: "build", datasetId: "journal", targetNodeId: "selected", targetState };
+    const fixture = automaticFixture("continue_project", prompt, [proposedOutcome(outcome)], fileRequest);
+    const response = await fixture.start();
+    expect(fixture.recorded).toHaveLength(1);
+    expect(fixture.recorded[0]?.prompt).toMatchObject({ fileRequest, fileAdmission: expect.any(String), submittedRequest: prompt });
+    expect(response).toMatchObject({ action: { batch: { calls: [{ args: { evidenceQuote: prompt, outcome } }] } } });
   });
 
   it("keeps numbered suggestions separate from evidence through Ollama Automatic and Skill discovery", async () => {

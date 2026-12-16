@@ -1,5 +1,24 @@
 import { z } from "zod";
+import type { VdtProject } from "@vdt-studio/vdt-core";
+import type { VdtAgentStartRequest } from "@vdt-studio/vdt-agent-runtime";
 import type { IncomingKpiOptions } from "@vdt-studio/data-harness";
+
+export function fileTargetOccupied(project: VdtProject, targetId: string) {
+  const node = project.graph.nodes.find(item => item.id === targetId);
+  return !!node && Boolean(node.formula?.trim() || node.dataMapping || Number.isFinite(node.baselineValue ?? node.value)
+    || project.graph.edges.some(edge => edge.sourceNodeId === targetId));
+}
+
+/** The actor resolves an unpinned target in a populated tree. The host
+ * supplies occupancy only when the request already identifies one KPI. */
+export function fileTargetState(input: VdtAgentStartRequest["input"]) {
+  if (!input.fileRequest) return;
+  const { project, fileRequest: { targetNodeId } } = input;
+  if (!project || !project.graph.nodes.length) return "empty";
+  const id = targetNodeId ?? (project.graph.nodes.length === 1 ? project.rootNodeId : undefined);
+  if (!id) return "resolve";
+  return fileTargetOccupied(project, id) ? "occupied" : "empty";
+}
 
 // Input is a mapping, never an aggregate value, a path, a provider choice or an
 // approval. The host owns file identity, validation and the arithmetic.

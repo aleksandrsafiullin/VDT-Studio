@@ -13,12 +13,11 @@ export function FileImportHandoffButton({ nodeId, startHandoff, suggestion }: { 
     return state.project.graph.nodes.find((node) => node.id === targetId);
   });
 
-  if (!target) return <p className="text-xs text-muted">The target KPI is no longer available.</p>;
-
-  const mapping = suggestion?.mapping;
   if (suggestion?.preview) {
     return <p className="max-w-full break-words text-xs" data-testid="file-preview-summary">{suggestion.preview.summary}</p>;
   }
+  if (!target) return <p className="text-xs text-muted">The target KPI is no longer available.</p>;
+  const mapping = suggestion?.mapping;
   const review = mapping ? {
     datasetId: mapping.datasetId, proposedOptions: proposedMapping(mapping), explanation: mapping.explanation
   } : undefined;

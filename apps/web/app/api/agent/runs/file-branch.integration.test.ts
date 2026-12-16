@@ -3,9 +3,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LocalSkillRepository, openVdtDatabase } from "@vdt-studio/storage";
+import type { AgentToolContext } from "@vdt-studio/vdt-agent-runtime";
 import { createStorageWriteActor } from "../../vdt/storage-write-adapter";
 import { calculateGraph, inspectDecompositionHierarchy, VdtBuilderSession, type VdtProject } from "@vdt-studio/vdt-core";
-import { retainedBranchScopes } from "./file-branch-tools";
+import { fileBranchFinishBlocker, retainedBranchScopes, verifyPendingFileApproval } from "./file-branch-tools";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 type ToolResult = { toolName: string; status: string; resultCode: string; payload: {
@@ -68,7 +69,7 @@ describe("Chat source through the public Supervisor and retained-source parser",
     rmSync(dataDir, { recursive: true, force: true });
   });
 
-  function installModelFixture(choose: (turn: { exchangeId: string; delta: { type: string; results?: ToolResult[]; context?: { brief?: { fileRequest?: { datasetId: string }; retainedFileBranches?: unknown; selectedSkill?: { id: string; version: number; contentHash: string } } } } }) => object) {
+  function installModelFixture(choose: (turn: { exchangeId: string; delta: { type: string; results?: ToolResult[]; context?: { brief?: { fileRequest?: { datasetId: string; targetState?: string }; retainedFileBranches?: unknown; selectedSkill?: { id: string; version: number; contentHash: string } } } } }) => object) {
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (_url, init) => {
       const { messages } = JSON.parse(String(init?.body ?? ""));
       const userPrompt = messages.filter(({ role }: { role: string }) => role === "user").at(-1).content as string;
@@ -113,7 +114,7 @@ describe("Chat source through the public Supervisor and retained-source parser",
     ["L06", "Выручка", "Продажа", "A", 50]
   ], "Проводки");
 
-  function setup(vdtId: string, rootKpi: string, unit?: string) {
+  function setup(vdtId: string, rootKpi: string, unit?: string, existingTree = false) {
     const db = openVdtDatabase(process.cwd(), { dataDir });
     try {
       if (!db.getProject(projectId)) db.createProject({ id: projectId, name: "Chat files" });
@@ -122,6 +123,12 @@ describe("Chat source through the public Supervisor and retained-source parser",
       } else {
         const builder = new VdtBuilderSession();
         builder.createDraft({ projectTitle: rootKpi, rootKpi, unit });
+        if (existingTree) {
+          const parentNodeId = builder.getProject().rootNodeId;
+          builder.addDriver({ parentNodeId, nodeId: "sales", name: "Выручка", type: "input", unit });
+          builder.addDriver({ parentNodeId, nodeId: "service", name: "Сервис", type: "input", unit, baselineValue: 40 });
+          builder.setFormula({ nodeId: parentNodeId, formula: "sales + service" });
+        }
         const state = db.getProjectRuntimeState(projectId)!;
         db.createVdtWithInitialSnapshot({
           actor: createStorageWriteActor(projectId),
@@ -228,7 +235,11 @@ describe("Chat source through the public Supervisor and retained-source parser",
       prompt: "Построй дерево выручки по сегментам. Бери только статью Выручка, включая возвраты со знаком." }, vdtId)
       .catch(error => { throw new Error(String(error) + "\n" + JSON.stringify(observed.slice(-2)).slice(-2200)); });
     expect(seenSource).toBe(datasetId);
-    expect(JSON.stringify(snapshot.artifacts)).toContain("4/6");
+    const summary = JSON.stringify(snapshot.artifacts);
+    expect(summary).toContain("4/6");
+    expect(summary).toContain("Расход -70");
+    expect(summary).toContain("Прочий доход 40");
+    expect(summary).toContain("(-20)");
     const saved = reopen(vdtId);
     expect(saved.graph.nodes.slice(1).map(node => [node.name, node.baselineValue])).toEqual([["A", 150], ["B", 80]]);
     expect(retainedBranchScopes(saved)).toMatchObject([{ datasetId, nodeId: saved.rootNodeId }]);
@@ -343,15 +354,17 @@ describe("Chat source through the public Supervisor and retained-source parser",
       expect(calculateGraph(saved).rootValue).toBe(index ? 207.5 : 215);
 
       const targetNodeId = saved.graph.nodes.find(node => node.name === "Внеплановые")!.id;
-      let retained: unknown, selected: unknown;
+      let retained: unknown, selected: unknown, targetState: unknown;
       installModelFixture(({ exchangeId, delta }) => {
         const tool = (name: string, args?: object) => call(exchangeId, name, args);
         const result = delta.results?.at(-1);
         if (delta.type === "initial_context") {
           retained = delta.context?.brief?.retainedFileBranches;
           selected = delta.context?.brief?.selectedSkill;
-          return tool("data.list_sources");
+          targetState = delta.context?.brief?.fileRequest?.targetState;
+          return tool("run.propose_outcome", { outcome: "answer", artifact: null, evidenceQuote: "Разбей уже существующие внеплановые простои" });
         }
+        if (result?.toolName === "run.propose_outcome") return tool("data.list_sources");
         if (result?.toolName === "data.list_sources") return tool("data.inspect", { datasetId });
         if (result?.toolName === "data.inspect") return tool("data.open_file_import", {
           ...mapping, nodeId: targetNodeId, categoryColumns: ["Причина"], rowFilter: { column: "Тип", value: "Внеплановые" },
@@ -362,16 +375,182 @@ describe("Chat source through the public Supervisor and retained-source parser",
         throw new Error("Unexpected review " + JSON.stringify(delta));
       });
       const offer = await run({ rootKpi, unit: unit + "/сут", fileRequest: { datasetId, intent: "build", targetNodeId },
-        prompt: "Разбей уже существующие внеплановые простои по моему файлу." }, vdtId, "answer", saved);
+        prompt: "Разбей уже существующие внеплановые простои по моему файлу." }, vdtId, "automatic", saved);
+      expect(targetState).toBe("occupied");
       expect(retained).toEqual(retainedBranchScopes(saved));
       expect(selected).toMatchObject({ id: skillId, version: method!.version, contentHash: method!.contentHash });
       expect(offer.artifacts).toContainEqual(expect.objectContaining({
         type: "editor_handoff", payload: expect.objectContaining({ action: "file_import", nodeId: targetNodeId,
           suggestion: expect.objectContaining({ existing: true, mapping: expect.objectContaining({ datasetId }) }) })
       }));
+      const control = runtime.agentRuntime.store.getState(offer.runId);
+      const receipts = (await runtime.createAgentSupervisorReadPersistence().load(offer.runId))!.toolOperationReceipts;
+      expect(fileBranchFinishBlocker(control, saved, receipts)).toBeUndefined();
+      const instruction = control.chatMessages.find(item => item.role === "user" && item.kind === "instruction" && item.runId === control.runId)!;
+      const redirected = { ...control, chatMessages: [...control.chatMessages, { ...instruction, createdAt: "2099-01-01T00:00:00.000Z" }] };
+      expect(fileBranchFinishBlocker(redirected, saved, receipts)).toBeTruthy();
+      const staleControl = { ...control, artifacts: control.artifacts?.map(item => ({ ...item, id: "different" })) };
+      expect(fileBranchFinishBlocker(staleControl, saved, receipts)).toBeTruthy();
+      const empty = structuredClone(saved);
+      const target = empty.graph.nodes.find(node => node.id === targetNodeId)!;
+      delete target.formula; delete target.dataMapping; delete target.value; delete target.baselineValue;
+      empty.graph.edges = empty.graph.edges.filter(edge => edge.sourceNodeId !== targetNodeId);
+      expect(fileBranchFinishBlocker(control, empty, receipts)).toBeTruthy();
       expect(reopen(vdtId)).toEqual(saved);
       expect(new LocalSkillRepository(dataDir).getSelection(projectId, vdtId)).toEqual(method);
     }
+  });
+
+  it("applies a reviewed blank leaf in an existing tree only after trusted approval, then verifies and saves", async () => {
+    const vdtId = "approval_file_vdt", rootKpi = "Результат", prompt = "Разбей выручку по сегментам только для статьи Выручка.";
+    setup(vdtId, rootKpi, "₸", true);
+    const datasetId = await attach(vdtId, ledger());
+    const original = reopen(vdtId);
+    let targetState: string | undefined, outcomeRetry: string | undefined;
+    const trace: string[] = [];
+    installModelFixture(({ exchangeId, delta }) => {
+      const next = (name: string, args?: object) => call(exchangeId, name, args);
+      const result = delta.results?.at(-1);
+      trace.push(delta.type + " " + (result?.toolName ?? "") + " " + (result?.resultCode ?? ""));
+      if (delta.type === "initial_context") {
+        targetState = delta.context?.brief?.fileRequest?.targetState;
+        return next("run.propose_outcome", { outcome: "answer", artifact: null, evidenceQuote: prompt });
+      }
+      if (result?.toolName === "run.propose_outcome" && result.status === "failed" && !outcomeRetry) {
+        outcomeRetry = result.resultCode;
+        return next("run.propose_outcome", { outcome: "structural_model", artifact: null, evidenceQuote: prompt });
+      }
+      if (result?.toolName === "run.propose_outcome") return next("data.list_sources");
+      if (result?.toolName === "data.list_sources") return next("data.inspect", { datasetId });
+      if (result?.toolName === "data.inspect") return next("data.open_file_import", {
+        datasetId, nodeId: "sales", tableId: result.payload.output?.tables?.[0]?.tableId, categoryColumns: ["Сегмент"],
+        valueColumn: "Сумма", unit: "target", eventIdColumn: "ID", basis: "period_total",
+        rowFilter: { column: "Статья", value: "Выручка" }, explanation: "Выручка по сегментам с учётом возвратов."
+      });
+      if (result?.toolName === "data.open_file_import") return next("data.apply_file_branch", { controlId: result.payload.output?.controlId });
+      if (result?.toolName === "run.request_finish") return final(exchangeId, result.payload.receiptId);
+      if (["human_input", "human_inputs", "checkpoint_inputs"].includes(delta.type)
+        || result?.toolName === "data.apply_file_branch") return next("run.request_finish");
+      throw new Error(JSON.stringify(trace));
+    });
+    const start = await route.POST(request("", {
+      executionBindingId: bindingId, mode: "continue_project", outcomeSelection: "automatic", workspace: workspace(vdtId),
+      input: { project: original, prompt, rootKpi, unit: "₸", fileRequest: { datasetId, intent: "build", targetNodeId: "sales" } },
+      options: { autoApplyPatches: true, researchMode: "off" }
+    }));
+    const created = await start.json();
+    expect(start.status, JSON.stringify(created)).toBe(200);
+    const runId = activeRun = created.runId as string;
+    const read = () => runtime.agentRuntime.store.getState(runId);
+    await vi.waitFor(() => expect(["failed", "recovery_required", "succeeded", "waiting_approval", "needs_user_input"].includes(read().status)
+      || read().events.some(event => event.metadata?.toolName === "data.apply_file_branch" && event.metadata.ok === false))
+      .toBe(true), { timeout: 75_000 });
+    expect(targetState).toBe("empty");
+    expect(outcomeRetry).toBe("OUTCOME_SCOPE_MISMATCH");
+    expect(read().status, JSON.stringify([trace, read().events.at(-1)])).toBe("waiting_approval");
+    expect(reopen(vdtId)).toEqual(original);
+    const proposal = read().pendingMutationProposal!;
+    const pendingReceipts = (await runtime.createAgentSupervisorReadPersistence().load(runId))!.toolOperationReceipts;
+    const context: AgentToolContext = {
+      runId, store: runtime.agentRuntime.store, builder: read().builder, signal: read().abortController.signal,
+      getRun: () => runtime.agentRuntime.store.getSnapshot(runId),
+      emit: event => { runtime.agentRuntime.store.appendEvent(runId, event); },
+      updateRun: patch => { runtime.agentRuntime.store.updateRun(runId, patch); }
+    };
+    await changeLink(datasetId, vdtId, "detach");
+    await expect(verifyPendingFileApproval(context, proposal, pendingReceipts)).rejects.toMatchObject({ code: "STALE_FILE_PREVIEW" });
+    await changeLink(datasetId, vdtId, "attach");
+    expect(reopen(vdtId)).toEqual(original);
+    const messages = await import("./[runId]/messages/route");
+    const response = await messages.POST(request("/" + runId + "/messages", {
+      type: "approval", approved: true, proposalId: proposal.id, selectedChangeIds: proposal.selectedChangeIds,
+      expectedProposal: { runId, projectId, vdtId, proposalId: proposal.id,
+        baseRevisionId: proposal.baseRevisionId, baseRevision: proposal.baseRevision }
+    }), { params: Promise.resolve({ runId }) });
+    expect(response.status, (await response.clone().text()).slice(-750)).toBe(200);
+    await vi.waitFor(() => expect(["failed", "recovery_required", "succeeded", "needs_user_input"])
+      .toContain(read().status), { timeout: 75_000 });
+    expect(read().status, JSON.stringify([trace, read().events.slice(-4)])).toBe("succeeded");
+    const saved = reopen(vdtId);
+    expect(calculateGraph(saved).rootValue).toBe(270);
+    const receipts = (await runtime.createAgentSupervisorReadPersistence().load(runId))!.toolOperationReceipts;
+    expect(fileBranchFinishBlocker(read(), saved, receipts)).toBeUndefined();
+    expect(fileBranchFinishBlocker(read(), saved, receipts.filter(item => item.toolName !== "control.apply_approved_proposal"))).toBeTruthy();
+    const changed = structuredClone(saved);
+    changed.graph.nodes.find(node => node.name === "A")!.baselineValue = 0;
+    expect(fileBranchFinishBlocker(read(), changed, receipts)).toBeTruthy();
+    const bypassed = structuredClone(saved);
+    bypassed.graph.nodes.find(node => node.id === bypassed.rootNodeId)!.formula = "service";
+    expect(fileBranchFinishBlocker(read(), bypassed, receipts)).toBeTruthy();
+    expect(retainedBranchScopes(saved)).toMatchObject([{ datasetId, nodeId: "sales" }]);
+  });
+
+  it("keeps the classification proposal reviewable and rejects forged, detached and stale previews", async () => {
+    const vdtId = "review_file_vdt";
+    setup(vdtId, "Простои", "ч");
+    const datasetId = await attach(vdtId, workbook([
+      ["event_id", "Причина", "Минуты"], ["01", "ППР", 90], ["02", "Гидравлика", 45], ["03", "Х", 15]
+    ], "Без типа"));
+    const { AgentRunStore, applyPendingMutationProposal, createDefaultToolRegistry } = await import("@vdt-studio/vdt-agent-runtime");
+    const { retainedDatasetProvider } = await import("./dataset-provider");
+    const { registerEditorHandoffTools } = await import("./editor-handoff-tools");
+    const tools = createDefaultToolRegistry({ datasetProvider: retainedDatasetProvider });
+    registerEditorHandoffTools(tools);
+    const project = reopen(vdtId);
+    const builder = new VdtBuilderSession({ project });
+    const store = new AgentRunStore();
+    const started = store.createRun({
+      providerId: "mock", mode: "continue_project", outcome: "structural_model", workspace: workspace(vdtId),
+      input: { project, prompt: "Разбей простои", fileRequest: { datasetId, intent: "build" } },
+      options: { autoApplyPatches: true }
+    });
+    const { runId } = started;
+    store.updateRun(runId, { status: "running", builder, draftProject: builder.getProject() });
+    let operationId = 0;
+    const context: AgentToolContext = {
+      runId, store, builder, signal: started.abortController.signal,
+      getRun: () => store.getSnapshot(runId),
+      emit: event => { store.appendEvent(runId, event); },
+      updateRun: patch => { store.updateRun(runId, patch); }
+    };
+    const invoke = (name: string, args: object) => tools.run(name, args, {
+      ...context, invocation: { operationId: "file_" + ++operationId, reservedAt: new Date().toISOString() }
+    });
+    const inspect = await invoke("data.inspect", { datasetId });
+    const tableId = (inspect.output as { tables: Array<{ tableId: string }> }).tables[0]!.tableId;
+    const request = { tableId, nodeId: project.rootNodeId, categoryColumns: ["Причина"], valueColumn: "Минуты", unit: "minutes",
+      eventIdColumn: "event_id", basis: "period_total", explanation: "Предлагаю проверить группы причин.",
+      classification: { column: "Причина", entries: [
+        { value: "ППР", group: "Плановые" }, { value: "Гидравлика", group: "Внеплановые" }
+      ] }
+    };
+    expect((await invoke("data.open_file_import", { ...request, total: 999 })).ok).toBe(false);
+    const preview = async () => {
+      const receipt = await invoke("data.open_file_import", request);
+      expect(receipt.ok, JSON.stringify(receipt.error)).toBe(true);
+      return (receipt.output as { controlId: string }).controlId;
+    };
+    const apply = (controlId: string) => invoke("data.apply_file_branch", { controlId });
+    expect((await apply("forged")).error?.code).toBe("FILE_PREVIEW_REQUIRED");
+    const first = await preview();
+    await changeLink(datasetId, vdtId, "detach");
+    expect((await apply(first)).error?.code).toBe("DATA_SOURCE_NOT_FOUND");
+    await changeLink(datasetId, vdtId, "attach");
+    builder.updateNode({ nodeId: project.rootNodeId, patch: { name: "Простои техники" } });
+    expect((await apply(first)).error?.code).toBe("STALE_REVISION");
+    const result = await apply(await preview());
+    expect(result.ok, JSON.stringify(result.error)).toBe(true);
+    expect(builder.getProject().graph.nodes).toHaveLength(1);
+    expect(store.getState(runId).status).toBe("waiting_approval");
+    const proposal = store.getState(runId).pendingMutationProposal!;
+    expect(proposal.summary).toContain("ППР → Плановые");
+    expect(proposal.previewProject.graph.nodes.map(node => node.name)).toContain("Не классифицировано");
+    applyPendingMutationProposal(context);
+    expect(calculateGraph(builder.getProject()).rootValue).toBe(2.5);
+    const leaf = builder.getProject().graph.nodes.find(node => node.name === "ППР")!;
+    const edit = await invoke("vdt.update_node", { nodeId: leaf.id, patch: { baselineValue: 999 } });
+    expect(edit.ok).toBe(false);
+    expect(calculateGraph(builder.getProject()).rootValue).toBe(2.5);
   });
 
   it("isolates discussion, requires inspection and rejects a detached file before model invocation", async () => {
