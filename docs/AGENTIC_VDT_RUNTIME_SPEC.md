@@ -228,8 +228,11 @@ universal skill for a new VDT. When constructing a tree without a user pin, the
 local Supervisor gives the original request and catalog to the model for
 resolution. `skill.read` records the exact version and hash while preserving
 the current selection. The model uses that read receipt to call `skill.select`,
-or records `no_applicable_skill` through `skill.report_gap` and continues with
-ordinary planning and graph tools. Manual selections are scoped to a project
+or reports a reviewed specialist gap. In local V1, `skill.report_gap` reads the
+actual general skill and returns its receipt. The catalog outcome remains
+`no_applicable_skill` while the selected method carries its own ID, version and
+hash. Requested approval uses `skill.select` with that receipt before activation.
+An incomplete catalog or unavailable general method blocks this path. Manual selections are scoped to a project
 and VDT. The durable V2 selection and authorization contracts remain separate.
 Skill Author is a separate no-publishing operation returning a reviewable draft
 from a bounded VDT structure with numerical source values omitted.
@@ -475,9 +478,10 @@ All working skills share one editable folder, initially populated from supplied
 packages and their reference/evaluation resources. Later starts preserve edits
 and removals. The catalog reads only current files; existing pinned history is
 retained. New files use <name>/SKILL.md, including portable name/description
-frontmatter. Folder moves preserve identity. The UI lists/creates skills and
-opens the external editor; filesystem management happens in that editor or the
-file manager. From this VDT is shown only in an open VDT and requires explicit
+frontmatter. Folder moves preserve identity. [ADR-019](adr/ADR-019-local-skill-markdown-editor.md) adds read, import and
+edit controls to the local UI. External editing and folder access remain
+available. The read-only `skill.open_review` tool binds a review to the current
+instruction and saved tree. Only the analyst can publish and then reselect it. From this VDT is shown only in an open VDT and requires explicit
 Create and open to save a new package without changing the source tree.
 
 The 2026-11-03 [tree-to-skill amendment](adr/ADR-014-tree-to-skill-review-and-updates.md)

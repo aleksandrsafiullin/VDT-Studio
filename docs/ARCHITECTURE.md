@@ -329,13 +329,18 @@ publication. On first working-library access, the previous
 preserved. If both roots already exist, migration fails without changing either
 folder. Symlinked roots are rejected.
 
-Settings contains a flat search/list, New skill and Open folder. File and folder
-management happens externally. Visible-list polling, focus and manual Refresh
+[Local Markdown editing](adr/ADR-019-local-skill-markdown-editor.md) separates
+the immutable read by ID and version from the latest working copy. The local
+`/api/skills/markdown` owner validates create, read and conditional edit actions.
+An edit must match the ID, version, runtime hash and exact working-file hash. Visible-list polling, focus and manual Refresh
 reload the catalog; changes notify Context only when the catalog signature
 changes. From this VDT appears only within an open tree. It uses the existing
 registered provider transport and publishes a package only through explicit
 Create and open. No returned model tool is executed.
 
+A `skill.open_review` offer stores a user message reference, selection revision
+and saved tree scope. The client resolves the original message and hands it to
+the existing authoring dialog. It has no authority to publish a model response.
 The dedicated **Context → Work with skills** dialog adds generated draft review,
 selective updates and portable SKILL.md download. Browser-safe semantic source
 snapshots and anchored change application live in `apps/web/lib/skill-workflow.ts`;

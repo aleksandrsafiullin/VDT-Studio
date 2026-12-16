@@ -172,11 +172,11 @@ Arbitrary model quality, restart recovery and native qualification remain open.
 
 ## Local skill library (2026-10-25)
 
-The first [skill workflow improvement](implementation/VDT_SKILLS_TASK_2026-12-17.md)
-exposes current Context recommendations and explicit choices in the collapsed
-Context disclosure. Chat displays a recorded selection or gap for the matching run.
-Improving discovery, applying a general method when appropriate and starting
-a reviewed update directly from a chat request remain open.
+The [local skill workflow](implementation/VDT_SKILLS_TASK_2026-12-17.md) now
+includes catalog review with an explicit general method, per-request selection
+history, [in-app Markdown editing](adr/ADR-019-local-skill-markdown-editor.md)
+and a chat offer to review reusable changes. Live provider quality and installed
+desktop validation remain open.
 
 Waiting-budget follow-up 2026-11-03: Skill Author local/CLI preparation now uses
 the existing five-minute runtime allowance, with elapsed time and Cancel in the
@@ -207,8 +207,7 @@ External saves update immutable history and the current catalog; removed files
 leave the catalog, while pinned versions remain readable. Context uses that
 same library. Provisional Root-KPI recall uses the universal skill when present;
 users can select another file after removing the default. The local Supervisor
-resolves new-tree requests through explicit skill selection or an applicable-skill
-gap. Skill Author prepares
+resolves new trees through a selected specialist or a reviewed general method. Skill Author prepares
 a value-free draft from the 2–80-node open VDT and explicit Create and open saves
 it for external review.
 

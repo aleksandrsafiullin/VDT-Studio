@@ -33,7 +33,10 @@ Use Context as the only heading. In the closed disclosure, show the current
 skill title and version above the origin and a short preview of the reason.
 Reserve room for the version even when a long title is clipped. Opening
 Context reveals the full text and selection controls. A chat’s recorded
-method or gap belongs to the request that produced it.
+method or gap belongs to the request that produced it. Keep **Read skill**
+for the captured version distinct from **Edit Markdown** for the working copy.
+A chat offer starts a review. Show where a save landed and offer a separate
+switch for the current tree.
 The editor chat omits the Period
 field while retaining existing period metadata for calculations and provenance. Keep the conversation as
 the primary surface: user messages are dark, right-aligned bubbles; assistant

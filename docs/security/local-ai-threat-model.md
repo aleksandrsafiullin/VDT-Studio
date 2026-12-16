@@ -1,5 +1,16 @@
 # Local AI And Data Threat Model
 
+## Local Skill editing and review
+
+The [Markdown API](../adr/ADR-019-local-skill-markdown-editor.md) admits bounded
+local, same-origin requests. The server resolves working paths. A new import
+creates a package from the reviewed text. A stale version or changed working
+file blocks an edit. The chat control references the original instruction and
+saved selection. It grants no write permission. Review sends a limited tree
+description to the selected authoring provider. Source measurements and file
+notes are excluded. Review generated language for sensitive business terms
+before publication. Redaction cannot infer all confidential names.
+
 ## Review and release-check boundaries
 
 The [Windows diagnostic](implementation/OPEN_ALPHA_W8_2026-11-13.md#manual-connection-check-on-an-installed-validation-build)

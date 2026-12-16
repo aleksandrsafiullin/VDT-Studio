@@ -145,14 +145,14 @@ and can add one local inference call.
 
 ## Local skill library
 
-Implemented for the trusted local application: **Settings → Skills** has one
-searchable list, **Open folder**, **New skill**, and **From this VDT** only when a
-VDT is open. The list displays a name, description and relative file path;
-clicking an entry opens its actual editable file in the OS default application.
-There are no Built-in/My skills categories, source labels, folder-management
-commands or generic import/copy/download/clone controls. The dedicated generated
-draft review below is separate from this library list.
-The filesystem is the working library, and the application displays/uses it.
+In the trusted local application **Settings → Skills** lists one searchable
+library, its active folder and any scan errors. **New skill** and **Import
+Markdown** open an editable draft. The analyst can add a description to plain
+Markdown or check a package header before saving a separate copy. A card opens
+the working file for editing. **Read skill** in Context shows the version
+associated with this tree. The editor distinguishes it from the latest library
+version. Saving to the library and choosing a version for this tree are separate
+actions. See [ADR-019](adr/ADR-019-local-skill-markdown-editor.md).
 
 On first access, the supplied skills and declared reference/evaluation resources
 are initialized in `<VDT_DATA_DIR>/skills`. Supplied skills retain
@@ -164,7 +164,7 @@ New supplied IDs can be initialized once on a future start. The previous V1
 `skill-library-v1/files` folder is moved intact into `skills`, preserving all
 relative paths and editor bytes. Retained history is not another source category.
 
-Users edit, organize, duplicate or remove files with their editor/file manager.
+External editing, moving, copying and removing files remain supported.
 The name/description Markdown format is supported alongside existing VDT
 frontmatter. Internal VDT metadata is supplied only in the immutable runtime
 artifact, not written into portable working files. Folder/file moves preserve
@@ -217,9 +217,16 @@ the same server budget. These limits do not alter chat or Suggested KPI waits.
 provisional Unicode Root-KPI recall and the universal skill when available; if
 the user removed that default, explicit selection remains possible. KPI edits
 reconsider automatic choices; explicit choices remain pinned. For a new tree
-without a manual pin, the main agent can explicitly select a skill from the
-whole request or continue from the brief after recording that none fits. The
-selector is disabled during an active run.
+without a manual pin, the agent reviews the brief and reads the method before
+choosing its exact version. A completed review without a specialist leads to
+the general method. An unreadable library, unavailable pin or requested method
+approval requires resolution before proceeding. The selector is disabled during
+an active run.
+
+A request to adapt a method opens [review from chat](implementation/SKILL_CHAT_AUTHORING_2026-12-17.md)
+with the analyst's instruction and saved tree. Review reasons, supporting KPIs
+and proposed wording against the pinned and current versions. Select and edit
+the rules to save. A single file import never publishes company guidance.
 
 The collapsed Context summary shows the current skill title, version, source
 and a preview of the selection reason. Expand the disclosure for the full text.

@@ -404,10 +404,12 @@ transport, OpenAI Direct excludes overlapping broader mining choices when the
 excavation skill is present. The agent still reads and selects an exact
 version. A manual Context pin takes precedence.
 Reading preserves the current selection. Selection stores the agent's reason
-for Context. When no skill fits, `skill.report_gap` records
-`no_applicable_skill` and construction can proceed from the user brief.
-The gap records whether browsing reached the last page or the model reviewed
-all candidates returned by a scoped search.
+for Context. Literal search can be supplemented with similar spellings across
+scripts. These cards still need inspection. After catalog review and resolution
+of material questions, `skill.report_gap` records a specialist gap, reads the
+general method and returns the selection and its guidance. Explicit approval
+requires a separate selection proposal. Missing or invalid files block fallback.
+See [runtime checks](implementation/VDT_SKILLS_RUNTIME_2026-12-17.md).
 Recipe tools on this path use the selected skill. Legacy compatibility
 generation retains its earlier retrieval and activation behavior.
 
@@ -433,6 +435,9 @@ reasoning overrides; this scoped transport preserves provider-default thinking.
 The author prompt now names the existing flat `argsJson` wire contract directly.
 The legacy Create and open operation still saves a package for external editing.
 
+A read-only `skill.open_review` offer carries the current instruction's ID and
+saved scope into this workflow. The host recovers the user's wording, checks the
+current tree and pin, and distinguishes an offer from a confirmed publication.
 **Context → Work with skills** adds in-app editing/review of generated drafts,
 explicit library save and portable download. Update authoring compares the exact
 Context-pinned source, latest working guidance and the tree; the output has
@@ -803,7 +808,8 @@ When an Ollama run finishes after a successful `scenario.compare`, the Superviso
 
 For a read-only answer started with the editor's expected revision, the comparison tool checks that the run owns the VDT and that the working snapshot matches the saved head exactly. It reads through the existing run storage connection and records the saved revision in the compare receipt when the head is current and has no pending commit. The Ollama report rechecks that anchor before presenting verified values. A detached answer still compares its working snapshot. This check does not commit a revision or make an editor draft available for adoption.
 
-For unpinned structural requests, the broad catalog supports review and scoped search. The native specialist read and selection choices come from the current scoped search. A successful empty search with a completed catalog review presents the standard `skill.report_gap` action. A blank tree with a confirmed gap receives focused first-plan guidance using the original brief, exact user answers and current root. The model chooses the formula from the confirmed relationship and measurement units. Unavailable measurements can remain blank.
+For unpinned structural requests, the broad catalog supports review and scoped search. The native specialist read and selection choices come from the current scoped search. A successful empty search with a completed catalog review presents the standard `skill.report_gap` action. A blank tree with a selected general method receives first-plan guidance
+using that method, the original brief, exact user answers and current root. The model chooses the formula from the confirmed relationship and measurement units. Unavailable measurements can remain blank.
 
 When an agent-scoped search finds no exact specialist, it can recall up to
 two provisional candidates using distinctive tokens from the latest user

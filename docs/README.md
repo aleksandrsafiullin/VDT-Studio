@@ -125,6 +125,7 @@ Implementation gaps are recorded in `PRODUCTION_READINESS.md`, `ROADMAP.md`, the
 | [`ADR-016`](adr/ADR-016-host-execution-admission.md) | Host execution identity, task admission and compatibility boundaries |
 | [`ADR-017`](adr/ADR-017-prestarted-cli-sessions.md) | Experimental CLI prestart, process reuse, isolation and recovery |
 | [`ADR-018`](adr/ADR-018-semantic-review-before-save.md) | Accepted design for separate, read-only review of complex edits before saving. Partial implementation and live development checks |
+| [`ADR-019`](adr/ADR-019-local-skill-markdown-editor.md) | Local Markdown editor, imports, working files and immutable tree selections. See [library](implementation/SKILL_LIBRARY_EDITOR_2026-12-17.md), [selection](implementation/VDT_SKILLS_RUNTIME_2026-12-17.md) and [chat review](implementation/SKILL_CHAT_AUTHORING_2026-12-17.md). |
 
 Smart suggestions follow the [plan](implementation/SMART_KPI_SUGGESTIONS_PLAN.md),
 [response-contract repair](implementation/AI_RESPONSE_CONTRACT_2026-11-11.md),

@@ -142,12 +142,12 @@ there once. All working skills are editable; there are no Built-in/My skills
 categories. Later starts preserve edits and deletions, and newly supplied IDs
 can be initialized without replacing existing files.
 
-**New skill** creates `<name>/SKILL.md` and opens it in your default application.
-A new file needs `name`, `description` and Markdown instructions; the existing VDT
-frontmatter format remains supported. **Open folder** opens the file manager.
-Edit, organize, copy or remove files in your usual editor/file manager; the app
-provides a list and creation rather than a filesystem manager. Generated
-tree-to-skill drafts have their own review editor, described below.
+Use **New skill** to write instructions or **Import Markdown** to review a
+document and save a copy. Open a card to edit the current file. **Open folder**
+and the external editor remain available. In **Context**, **Read skill** shows
+the exact version associated with the tree. **Edit Markdown** opens the library
+copy. [Saving](docs/adr/ADR-019-local-skill-markdown-editor.md) and choosing a
+version for this tree are separate actions.
 Changes appear on return, during visible-library polling, Refresh and new agent
 catalog access. Removed files leave the catalog; immutable history and active
 run pins remain available. Duplicate identities or invalid skills show an issue.
@@ -171,15 +171,18 @@ and [implementation/review evidence](docs/implementation/SKILL_WORKFLOW_2026-11-
 
 The left panel’s **Context** summary shows the current skill, version and
 whether the root KPI suggested it, you chose it or the agent selected it.
-Expand **Context** to read a long explanation or choose a different skill
-from the library. For a request with a recorded skill decision, the chat shows
-that request’s choice or explains that no skill matched.
+Expand **Context** to read the explanation or choose a different skill.
+Chat retains each request's decision. To adapt a method, ask the agent to
+review a rule against this tree, open its offer and choose the changes to save.
+You can then switch this tree to the new version. Other trees keep their pins.
 
 **Context → Skill** selects from this same library. A Root KPI
 receives a provisional matching skill or the available universal skill. If the
 default was removed, the user can choose another file. For a new tree without a
 user pin, the main agent considers the whole request, reads a candidate and
-explicitly selects its version, or records that no skill fits. See
+selects its version. If the review finds no specialist, the agent reads and
+uses the actual general skill. A missing general method or incomplete library
+requires attention. An explicit choice or approval requirement still applies. See
 [ADR-010](docs/adr/ADR-010-local-skill-library-and-context-selection.md).
 
 ### Smart KPI suggestions
@@ -528,8 +531,8 @@ The editor's Home and Back to project links save the current model as a revision
 The dedicated node-card **Add incoming KPIs with AI** button is removed. Use Suggested on an undecomposed Input or make an explicit request in the VDT Agent chat. The compatibility `deepen_node` action retains its existing bounded one-layer runtime contract; removing its card shortcut does not change that contract.
 
 The local Supervisor lets the model inspect the skill catalog and choose a
-version for the request. With no applicable skill it can build from the user's
-facts and the usual graph tools. The durable V2 target keeps one canonical copy of each skill
+version for the request. After a reviewed specialist gap it can use the
+versioned general method together with the facts supplied by the user. The durable V2 target keeps one canonical copy of each skill
 and does not create translated skill copies. See
 [ADR-003](docs/adr/ADR-003-single-copy-skills-and-agent-owned-resolution.md).
 

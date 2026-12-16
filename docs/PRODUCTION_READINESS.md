@@ -433,7 +433,9 @@ Dated evidence below retains its original source, environment and acceptance sco
 
 F-08 is covered by the local Supervisor's skill selection path. For a new
 tree without a manual pin, the model browses the catalog and explicitly selects
-the read version or records `no_applicable_skill`. Local Cursor acceptance on
+the read version. In the current local V1 flow, a reviewed specialist gap leads
+to a versioned general read and selection, subject to requested approval.
+The following earlier Cursor evidence predates this change. Acceptance on
 `composer-2.5` used ordinary English and Russian prompts. Both mining requests
 selected the same `mining.excavation` version and calculated 12,000 t and 13,500 t.
 Both archive requests recorded a gap and calculated 8 h and 9 h from the brief.
@@ -862,6 +864,11 @@ file endpoint. Supplied files are edited in the working library; the reviewed
 distribution/sidecar source is untouched. macOS browser checks are task-specific;
 Linux/Windows and packaged-native qualification remain open. No generic desktop
 opener plugin or Tauri command is introduced.
+
+[Local editing](adr/ADR-019-local-skill-markdown-editor.md), [request-scoped
+authoring](implementation/SKILL_CHAT_AUTHORING_2026-12-17.md) and [selection](implementation/VDT_SKILLS_RUNTIME_2026-12-17.md)
+have local source and fixture coverage. These checks do not certify live model
+choices, packaged desktop behavior or the proposed V2 authority model.
 
 The V1 repository uses immutable filesystem records with version/selection CAS;
 it is not the planned V2 SQLite metadata/read-ledger/grant implementation. Legacy
