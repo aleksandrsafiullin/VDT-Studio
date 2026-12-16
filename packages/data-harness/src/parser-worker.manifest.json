@@ -1,13 +1,14 @@
 {
   "schemaVersion": 1,
   "entrypoint": "parser-worker.cjs",
-  "sha256": "5b11afa246c8d8dd729ea9db853e9f65e7d270ed3e1c5ea6cf94f053ed41cc81",
-  "byteLength": 880305,
+  "sha256": "28fd10d7b2dcd7697ab00dd65a03d222463e60c6811ba51d6a154ed3f6c2c73f",
+  "byteLength": 907111,
   "sources": {
-    "packages/data-harness/src/parser-worker-entry.ts": "cbdc8a6e589eb9e0859e7309720d3ad217954cedb0b4c1f94f4a36779f24cacb",
-    "packages/data-harness/src/parser.ts": "3479d4b0943b8574cd6d241db19d19256e2768d5cbbf4772ca1a6d7392bab875",
+    "packages/data-harness/src/parser-worker-entry.ts": "0bf055cf4cf137cf8c5eacd854ae14a2437bba25cc19525f87960a29811c277a",
+    "packages/data-harness/src/parser.ts": "fa1d91f24857f2f80ca3c82db0162dc8fcc0f1f7b76726bb3ea42955708a096c",
     "packages/data-harness/src/parser-primitives.ts": "be699860619ace8accfec6cc030fb5ab804e2ea1e245731ea76e9bf36073b727",
     "packages/data-harness/src/parser-limits.ts": "13346d51bea7d4dd43b797c76e1f2776e4f1415b4dfd393d3476b2cd82290039",
-    "packages/data-harness/src/workbook-preflight.ts": "04742070662ca27b4270dc6ee164c8e02dec03735139da20970cd2c20137133f"
+    "packages/data-harness/src/workbook-preflight.ts": "18baab53c1502a6da6b3e7a48f2c04af8beb955a435184b24485cc1d2bbe522f",
+    "packages/data-harness/src/verification-archive.ts": "8c2956904d85bf384d944069ae0c88475eb4da003eaa575abbb9652d73b13206"
   }
 }

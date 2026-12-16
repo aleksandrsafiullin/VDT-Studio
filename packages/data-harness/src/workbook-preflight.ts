@@ -6,7 +6,10 @@ import { PARSER_RESOURCE_LIMITS } from "./parser-limits";
  * sees them. Declared ZIP sizes alone are not an expansion boundary. Legacy
  * OLE XLS is handled by the separately bounded parser process.
  */
-export function preflightWorkbookArchive(bytes: Uint8Array): void {
+export function preflightWorkbookArchive(
+  bytes: Uint8Array,
+  onEntry?: (name: string, payload: Uint8Array, crc: number) => void
+): void {
   const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   // Match the ZIP dispatch and EOCD search of the downstream SheetJS reader.
   if (!(data[0] === 0x50 && data[1] === 0x4b && data[2]! < 9 && data[3]! < 9)) return;
@@ -81,6 +84,7 @@ export function preflightWorkbookArchive(bytes: Uint8Array): void {
     });
     if (result.byteLength !== uncompressed) throw new Error("Workbook archive expansion does not match its declared size.");
     expanded += result.byteLength;
+    onEntry?.(name, result, data.readUInt32LE(cursor + 16));
     cursor = next;
   }
   if (cursor !== end) throw new Error("Workbook archive directory is malformed.");

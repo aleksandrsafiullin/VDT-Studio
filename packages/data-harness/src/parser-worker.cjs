@@ -90,25 +90,25 @@ function wkbToGeojson(reader) {
     return { type: "Polygon", coordinates: readPolygon(reader, flags) };
   } else if (flags.type === 4) {
     const points = [];
-    for (let i = 0; i < flags.count; i++) {
+    for (let i2 = 0; i2 < flags.count; i2++) {
       points.push(readPosition(reader, getFlags(reader)));
     }
     return { type: "MultiPoint", coordinates: points };
   } else if (flags.type === 5) {
     const lines = [];
-    for (let i = 0; i < flags.count; i++) {
+    for (let i2 = 0; i2 < flags.count; i2++) {
       lines.push(readLine(reader, getFlags(reader)));
     }
     return { type: "MultiLineString", coordinates: lines };
   } else if (flags.type === 6) {
     const polygons = [];
-    for (let i = 0; i < flags.count; i++) {
+    for (let i2 = 0; i2 < flags.count; i2++) {
       polygons.push(readPolygon(reader, getFlags(reader)));
     }
     return { type: "MultiPolygon", coordinates: polygons };
   } else if (flags.type === 7) {
     const geometries = [];
-    for (let i = 0; i < flags.count; i++) {
+    for (let i2 = 0; i2 < flags.count; i2++) {
       geometries.push(wkbToGeojson(reader));
     }
     return { type: "GeometryCollection", geometries };
@@ -135,7 +135,7 @@ function getFlags(reader) {
 }
 function readPosition(reader, flags) {
   const points = [];
-  for (let i = 0; i < flags.dim; i++) {
+  for (let i2 = 0; i2 < flags.dim; i2++) {
     const coord = reader.view.getFloat64(reader.offset, flags.littleEndian);
     reader.offset += 8;
     points.push(coord);
@@ -144,7 +144,7 @@ function readPosition(reader, flags) {
 }
 function readLine(reader, flags) {
   const points = [];
-  for (let i = 0; i < flags.count; i++) {
+  for (let i2 = 0; i2 < flags.count; i2++) {
     points.push(readPosition(reader, flags));
   }
   return points;
@@ -199,8 +199,8 @@ function convertWithDictionary(data, dictionary, encoding, columnDecoder) {
     if (data instanceof Uint8Array && !(dictionary instanceof Uint8Array)) {
       output = new dictionary.constructor(data.length);
     }
-    for (let i = 0; i < data.length; i++) {
-      output[i] = dictionary[data[i]];
+    for (let i2 = 0; i2 < data.length; i2++) {
+      output[i2] = dictionary[data[i2]];
     }
     return output;
   } else {
@@ -219,11 +219,11 @@ function convert(data, columnDecoder) {
     const scale = element.scale || 0;
     const factor = 10 ** -scale;
     const arr = new Array(data.length);
-    for (let i = 0; i < arr.length; i++) {
-      if (data[i] instanceof Uint8Array) {
-        arr[i] = parseDecimal(data[i]) * factor;
+    for (let i2 = 0; i2 < arr.length; i2++) {
+      if (data[i2] instanceof Uint8Array) {
+        arr[i2] = parseDecimal(data[i2]) * factor;
       } else {
-        arr[i] = Number(data[i]) * factor;
+        arr[i2] = Number(data[i2]) * factor;
       }
     }
     return arr;
@@ -264,14 +264,14 @@ function convert(data, columnDecoder) {
   if (ctype === "UINT_64" || ltype?.type === "INTEGER" && ltype.bitWidth === 64 && !ltype.isSigned) {
     if (data instanceof BigInt64Array) return new BigUint64Array(data.buffer, data.byteOffset, data.length);
     const arr = nullable ? new Array(data.length) : new BigUint64Array(data.length);
-    for (let i = 0; i < arr.length; i++) arr[i] = data[i];
+    for (let i2 = 0; i2 < arr.length; i2++) arr[i2] = data[i2];
     return arr;
   }
   if (ctype === "UINT_32" || ltype?.type === "INTEGER" && ltype.bitWidth === 32 && !ltype.isSigned) {
     if (data instanceof Int32Array) return new Uint32Array(data.buffer, data.byteOffset, data.length);
     const arr = nullable ? new Array(data.length) : new Uint32Array(data.length);
-    for (let i = 0; i < arr.length; i++) {
-      arr[i] = data[i] < 0 ? 4294967296 + data[i] : data[i];
+    for (let i2 = 0; i2 < arr.length; i2++) {
+      arr[i2] = data[i2] < 0 ? 4294967296 + data[i2] : data[i2];
     }
     return arr;
   }
@@ -284,8 +284,8 @@ function convert(data, columnDecoder) {
     if (unit === "MICROS") parser = parsers.timestampFromMicroseconds;
     if (unit === "NANOS") parser = parsers.timestampFromNanoseconds;
     const arr = new Array(data.length);
-    for (let i = 0; i < arr.length; i++) {
-      arr[i] = parser(data[i]);
+    for (let i2 = 0; i2 < arr.length; i2++) {
+      arr[i2] = parser(data[i2]);
     }
     return arr;
   }
@@ -465,8 +465,8 @@ function readElement(reader, type) {
       }
       const boolType = elemType === TRUE || elemType === FALSE;
       const values = new Array(listSize);
-      for (let i = 0; i < listSize; i++) {
-        values[i] = boolType ? readElement(reader, BYTE) === 1 : readElement(reader, elemType);
+      for (let i2 = 0; i2 < listSize; i2++) {
+        values[i2] = boolType ? readElement(reader, BYTE) === 1 : readElement(reader, elemType);
       }
       return values;
     }
@@ -521,14 +521,14 @@ function markGeoColumns(schema, key_value_metadata) {
     const crs = id ? `${id.authority}:${id.code.toString()}` : void 0;
     columns.set(name, { type, crs });
   }
-  for (let i = 1; i < schema.length; i++) {
-    const { logical_type, name, num_children, type } = schema[i];
+  for (let i2 = 1; i2 < schema.length; i2++) {
+    const { logical_type, name, num_children, type } = schema[i2];
     if (num_children) {
-      i += num_children;
+      i2 += num_children;
       continue;
     }
     if (type === "BYTE_ARRAY" && !logical_type) {
-      schema[i].logical_type = columns.get(name);
+      schema[i2].logical_type = columns.get(name);
     }
   }
 }
@@ -789,8 +789,8 @@ var PRIME2 = 0xc2b2ae3d27d4eb4fn;
 var PRIME3 = 0x165667b19e3779f9n;
 var PRIME4 = 0x85ebca77c2b2ae63n;
 var PRIME5 = 0x27d4eb2f165667c5n;
-function rotl64(x, r) {
-  return (x << r | x >> 64n - r) & MASK;
+function rotl64(x2, r) {
+  return (x2 << r | x2 >> 64n - r) & MASK;
 }
 function round(acc, val2) {
   acc = acc + val2 * PRIME2 & MASK;
@@ -871,16 +871,16 @@ function blockIndex(hash, numBlocks) {
 function blockMask(hash) {
   const m = new Uint32Array(8);
   const low = Number(hash & 0xffffffffn) | 0;
-  for (let i = 0; i < 8; i++) {
-    m[i] = 1 << (Math.imul(low, SALT[i]) >>> 27);
+  for (let i2 = 0; i2 < 8; i2++) {
+    m[i2] = 1 << (Math.imul(low, SALT[i2]) >>> 27);
   }
   return m;
 }
 function sbbfContains(blocks, hash) {
   const offset = blockIndex(hash, blocks.length >> 3) << 3;
   const m = blockMask(hash);
-  for (let i = 0; i < 8; i++) {
-    if ((blocks[offset + i] & m[i]) === 0) return false;
+  for (let i2 = 0; i2 < 8; i2++) {
+    if ((blocks[offset + i2] & m[i2]) === 0) return false;
   }
   return true;
 }
@@ -896,8 +896,8 @@ function readBloomFilter(reader) {
     throw new Error(`parquet bloom filter truncated: need ${numBytes} bytes, have ${view.byteLength - offset}`);
   }
   const blocks = new Uint32Array(numBytes >> 2);
-  for (let i = 0; i < blocks.length; i++) {
-    blocks[i] = view.getUint32(offset + i * 4, true);
+  for (let i2 = 0; i2 < blocks.length; i2++) {
+    blocks[i2] = view.getUint32(offset + i2 * 4, true);
   }
   reader.offset = offset + numBytes;
   return { numBytes, blocks };
@@ -987,8 +987,8 @@ function walkBloomEligible(filter, out) {
 // node_modules/.pnpm/hyparquet@1.26.2/node_modules/hyparquet/src/utils.js
 function concat(aaa, bbb) {
   const chunk = 1e4;
-  for (let i = 0; i < bbb.length; i += chunk) {
-    aaa.push(...bbb.slice(i, i + chunk));
+  for (let i2 = 0; i2 < bbb.length; i2 += chunk) {
+    aaa.push(...bbb.slice(i2, i2 + chunk));
   }
 }
 function equals(a, b, strict = true) {
@@ -996,15 +996,15 @@ function equals(a, b, strict = true) {
   if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
   if (a instanceof Uint8Array && b instanceof Uint8Array) {
     if (a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) {
-      if (a[i] !== b[i]) return false;
+    for (let i2 = 0; i2 < a.length; i2++) {
+      if (a[i2] !== b[i2]) return false;
     }
     return true;
   }
   if (Array.isArray(a) && Array.isArray(b)) {
     if (a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) {
-      if (!equals(a[i], b[i], strict)) return false;
+    for (let i2 = 0; i2 < a.length; i2++) {
+      if (!equals(a[i2], b[i2], strict)) return false;
     }
     return true;
   }
@@ -1322,16 +1322,16 @@ function parseVariantMetadata(bytes) {
   const offsetSize = (header >> 6 & 3) + 1;
   const dictionarySize = readUnsigned(reader, offsetSize);
   const offsets = new Array(dictionarySize + 1);
-  for (let i = 0; i < offsets.length; i++) {
-    offsets[i] = readUnsigned(reader, offsetSize);
+  for (let i2 = 0; i2 < offsets.length; i2++) {
+    offsets[i2] = readUnsigned(reader, offsetSize);
   }
   const base = reader.offset;
   const dictionary = new Array(dictionarySize);
-  for (let i = 0; i < dictionarySize; i++) {
-    const start = offsets[i];
-    const end = offsets[i + 1];
+  for (let i2 = 0; i2 < dictionarySize; i2++) {
+    const start = offsets[i2];
+    const end = offsets[i2 + 1];
     const strBytes = new Uint8Array(bytes.buffer, bytes.byteOffset + base + start, end - start);
-    dictionary[i] = decoder3.decode(strBytes);
+    dictionary[i2] = decoder3.decode(strBytes);
   }
   const metadata = { dictionary, sorted };
   bufferCache.set(key, metadata);
@@ -1339,8 +1339,8 @@ function parseVariantMetadata(bytes) {
 }
 function readUnsigned(reader, byteWidth2) {
   let value = 0;
-  for (let i = 0; i < byteWidth2; i++) {
-    value |= reader.view.getUint8(reader.offset + i) << i * 8;
+  for (let i2 = 0; i2 < byteWidth2; i2++) {
+    value |= reader.view.getUint8(reader.offset + i2) << i2 * 8;
   }
   reader.offset += byteWidth2;
   return value;
@@ -1446,19 +1446,19 @@ function readVariantObject(reader, header, metadata, parsers) {
   const isLarge = header >> 4 & 1;
   const numElements = isLarge ? readUnsigned(reader, 4) : reader.view.getUint8(reader.offset++);
   const fieldIds = new Array(numElements);
-  for (let i = 0; i < numElements; i++) {
-    fieldIds[i] = readUnsigned(reader, idWidth);
+  for (let i2 = 0; i2 < numElements; i2++) {
+    fieldIds[i2] = readUnsigned(reader, idWidth);
   }
   const offsets = new Array(numElements + 1);
-  for (let i = 0; i < offsets.length; i++) {
-    offsets[i] = readUnsigned(reader, offsetWidth);
+  for (let i2 = 0; i2 < offsets.length; i2++) {
+    offsets[i2] = readUnsigned(reader, offsetWidth);
   }
   const out = {};
-  for (let i = 0; i < numElements; i++) {
-    const key = metadata.dictionary[fieldIds[i]];
+  for (let i2 = 0; i2 < numElements; i2++) {
+    const key = metadata.dictionary[fieldIds[i2]];
     const valueReader = {
       view: reader.view,
-      offset: reader.offset + offsets[i]
+      offset: reader.offset + offsets[i2]
     };
     out[key] = readVariant(valueReader, metadata, parsers);
   }
@@ -1471,17 +1471,17 @@ function readVariantArray(reader, header, metadata, parsers) {
   const offsetWidth = fieldOffsetSize + 1;
   const numElements = readUnsigned(reader, isLarge ? 4 : 1);
   const offsets = new Array(numElements + 1);
-  for (let i = 0; i < offsets.length; i++) {
-    offsets[i] = readUnsigned(reader, offsetWidth);
+  for (let i2 = 0; i2 < offsets.length; i2++) {
+    offsets[i2] = readUnsigned(reader, offsetWidth);
   }
   const valuesStart = reader.offset;
   const result = new Array(numElements);
-  for (let i = 0; i < numElements; i++) {
+  for (let i2 = 0; i2 < numElements; i2++) {
     const valueReader = {
       view: reader.view,
-      offset: valuesStart + offsets[i]
+      offset: valuesStart + offsets[i2]
     };
-    result[i] = readVariant(valueReader, metadata, parsers);
+    result[i2] = readVariant(valueReader, metadata, parsers);
   }
   reader.offset = valuesStart + offsets[offsets.length - 1];
   return result;
@@ -1538,9 +1538,9 @@ function assembleLists(output, definitionLevels, repetitionLevels, values, schem
       if (repetitionPath[currentDepth] === "REPEATED") currentRepLevel++;
     }
   }
-  for (let i = 0; i < n; i++) {
-    const def = definitionLevels?.length ? definitionLevels[i] : maxDefinitionLevel;
-    const rep = repetitionLevels[i];
+  for (let i2 = 0; i2 < n; i2++) {
+    const def = definitionLevels?.length ? definitionLevels[i2] : maxDefinitionLevel;
+    const rep = repetitionLevels[i2];
     while (currentDepth && (rep < currentRepLevel || repetitionPath[currentDepth] !== "REPEATED")) {
       if (repetitionPath[currentDepth] !== "REQUIRED") {
         containerStack.pop();
@@ -1570,7 +1570,7 @@ function assembleLists(output, definitionLevels, repetitionLevels, values, schem
     }
   }
   if (!output.length) {
-    for (let i = 0; i < maxDefinitionLevel; i++) {
+    for (let i2 = 0; i2 < maxDefinitionLevel; i2++) {
       const newList = [];
       currentContainer.push(newList);
       currentContainer = newList;
@@ -1637,25 +1637,25 @@ function assembleNested(subcolumnData, schema, parsers, depth = 0) {
   }
 }
 function flattenAtDepth(arr, depth) {
-  for (let i = 0; i < arr.length; i++) {
+  for (let i2 = 0; i2 < arr.length; i2++) {
     if (depth) {
-      flattenAtDepth(arr[i], depth - 1);
+      flattenAtDepth(arr[i2], depth - 1);
     } else {
-      arr[i] = arr[i][0];
+      arr[i2] = arr[i2][0];
     }
   }
 }
 function assembleMaps(keys2, values, depth) {
   const out = [];
-  for (let i = 0; i < keys2.length; i++) {
+  for (let i2 = 0; i2 < keys2.length; i2++) {
     if (depth) {
-      out.push(assembleMaps(keys2[i], values[i], depth - 1));
+      out.push(assembleMaps(keys2[i2], values[i2], depth - 1));
     } else {
-      if (keys2[i]) {
+      if (keys2[i2]) {
         const obj = {};
-        for (let j = 0; j < keys2[i].length; j++) {
-          const value = values[i][j];
-          obj[keys2[i][j]] = value === void 0 ? null : value;
+        for (let j = 0; j < keys2[i2].length; j++) {
+          const value = values[i2][j];
+          obj[keys2[i2][j]] = value === void 0 ? null : value;
         }
         out.push(obj);
       } else {
@@ -1669,11 +1669,11 @@ function invertStruct(struct, depth) {
   const keys2 = Object.keys(struct);
   const length = struct[keys2[0]]?.length;
   const out = [];
-  for (let i = 0; i < length; i++) {
+  for (let i2 = 0; i2 < length; i2++) {
     const obj = {};
     for (const key of keys2) {
       if (struct[key].length !== length) throw new Error("parquet struct parsing error");
-      obj[key] = struct[key][i];
+      obj[key] = struct[key][i2];
     }
     if (depth) {
       out.push(invertStruct(obj, depth - 1));
@@ -1697,11 +1697,11 @@ function deltaBinaryUnpack(reader, count, output) {
   while (outputIndex < count) {
     const minDelta = readZigZagBigInt(reader);
     const bitWidths = new Uint8Array(miniblockPerBlock);
-    for (let i = 0; i < miniblockPerBlock; i++) {
-      bitWidths[i] = reader.view.getUint8(reader.offset++);
+    for (let i2 = 0; i2 < miniblockPerBlock; i2++) {
+      bitWidths[i2] = reader.view.getUint8(reader.offset++);
     }
-    for (let i = 0; i < miniblockPerBlock && outputIndex < count; i++) {
-      const bitWidth2 = BigInt(bitWidths[i]);
+    for (let i2 = 0; i2 < miniblockPerBlock && outputIndex < count; i2++) {
+      const bitWidth2 = BigInt(bitWidths[i2]);
       if (bitWidth2) {
         let bitpackPos = 0n;
         let miniblockCount = valuesPerMiniblock;
@@ -1736,9 +1736,9 @@ function deltaBinaryUnpack(reader, count, output) {
 function deltaLengthByteArray(reader, count, output) {
   const lengths = new Int32Array(count);
   deltaBinaryUnpack(reader, count, lengths);
-  for (let i = 0; i < count; i++) {
-    output[i] = new Uint8Array(reader.view.buffer, reader.view.byteOffset + reader.offset, lengths[i]);
-    reader.offset += lengths[i];
+  for (let i2 = 0; i2 < count; i2++) {
+    output[i2] = new Uint8Array(reader.view.buffer, reader.view.byteOffset + reader.offset, lengths[i2]);
+    reader.offset += lengths[i2];
   }
 }
 function deltaByteArray(reader, count, output) {
@@ -1746,16 +1746,16 @@ function deltaByteArray(reader, count, output) {
   deltaBinaryUnpack(reader, count, prefixData);
   const suffixData = new Int32Array(count);
   deltaBinaryUnpack(reader, count, suffixData);
-  for (let i = 0; i < count; i++) {
-    const suffix = new Uint8Array(reader.view.buffer, reader.view.byteOffset + reader.offset, suffixData[i]);
-    if (prefixData[i]) {
-      output[i] = new Uint8Array(prefixData[i] + suffixData[i]);
-      output[i].set(output[i - 1].subarray(0, prefixData[i]));
-      output[i].set(suffix, prefixData[i]);
+  for (let i2 = 0; i2 < count; i2++) {
+    const suffix = new Uint8Array(reader.view.buffer, reader.view.byteOffset + reader.offset, suffixData[i2]);
+    if (prefixData[i2]) {
+      output[i2] = new Uint8Array(prefixData[i2] + suffixData[i2]);
+      output[i2].set(output[i2 - 1].subarray(0, prefixData[i2]));
+      output[i2].set(suffix, prefixData[i2]);
     } else {
-      output[i] = suffix;
+      output[i2] = suffix;
     }
-    reader.offset += suffixData[i];
+    reader.offset += suffixData[i2];
   }
 }
 
@@ -1782,11 +1782,11 @@ function readRleBitPackedHybrid(reader, width, output, length) {
 function readRle(reader, count, bitWidth2, output, seen) {
   const width = bitWidth2 + 7 >> 3;
   let value = 0;
-  for (let i = 0; i < width; i++) {
-    value |= reader.view.getUint8(reader.offset++) << (i << 3);
+  for (let i2 = 0; i2 < width; i2++) {
+    value |= reader.view.getUint8(reader.offset++) << (i2 << 3);
   }
-  for (let i = 0; i < count; i++) {
-    output[seen + i] = value;
+  for (let i2 = 0; i2 < count; i2++) {
+    output[seen + i2] = value;
   }
 }
 function readBitPacked(reader, header, bitWidth2, output, seen) {
@@ -1823,8 +1823,8 @@ function byteStreamSplit(reader, count, type, typeLength) {
   const width = byteWidth(type, typeLength);
   const bytes = new Uint8Array(count * width);
   for (let b = 0; b < width; b++) {
-    for (let i = 0; i < count; i++) {
-      bytes[i * width + b] = reader.view.getUint8(reader.offset++);
+    for (let i2 = 0; i2 < count; i2++) {
+      bytes[i2 * width + b] = reader.view.getUint8(reader.offset++);
     }
   }
   if (type === "FLOAT") return new Float32Array(bytes.buffer);
@@ -1833,8 +1833,8 @@ function byteStreamSplit(reader, count, type, typeLength) {
   else if (type === "INT64") return new BigInt64Array(bytes.buffer);
   else if (type === "FIXED_LEN_BYTE_ARRAY") {
     const split = new Array(count);
-    for (let i = 0; i < count; i++) {
-      split[i] = bytes.subarray(i * width, (i + 1) * width);
+    for (let i2 = 0; i2 < count; i2++) {
+      split[i2] = bytes.subarray(i2 * width, (i2 + 1) * width);
     }
     return split;
   }
@@ -1882,11 +1882,11 @@ function readPlain(reader, type, count, fixedLength) {
 }
 function readPlainBoolean(reader, count) {
   const values = new Array(count);
-  for (let i = 0; i < count; i++) {
-    const byteOffset = reader.offset + (i / 8 | 0);
-    const bitOffset = i % 8;
+  for (let i2 = 0; i2 < count; i2++) {
+    const byteOffset = reader.offset + (i2 / 8 | 0);
+    const bitOffset = i2 % 8;
     const byte = reader.view.getUint8(byteOffset);
-    values[i] = (byte & 1 << bitOffset) !== 0;
+    values[i2] = (byte & 1 << bitOffset) !== 0;
   }
   reader.offset += Math.ceil(count / 8);
   return values;
@@ -1903,10 +1903,10 @@ function readPlainInt64(reader, count) {
 }
 function readPlainInt96(reader, count) {
   const values = new Array(count);
-  for (let i = 0; i < count; i++) {
-    const low = reader.view.getBigInt64(reader.offset + i * 12, true);
-    const high = reader.view.getInt32(reader.offset + i * 12 + 8, true);
-    values[i] = BigInt(high) << 64n | low;
+  for (let i2 = 0; i2 < count; i2++) {
+    const low = reader.view.getBigInt64(reader.offset + i2 * 12, true);
+    const high = reader.view.getInt32(reader.offset + i2 * 12 + 8, true);
+    values[i2] = BigInt(high) << 64n | low;
   }
   reader.offset += count * 12;
   return values;
@@ -1923,18 +1923,18 @@ function readPlainDouble(reader, count) {
 }
 function readPlainByteArray(reader, count) {
   const values = new Array(count);
-  for (let i = 0; i < count; i++) {
+  for (let i2 = 0; i2 < count; i2++) {
     const length = reader.view.getUint32(reader.offset, true);
     reader.offset += 4;
-    values[i] = new Uint8Array(reader.view.buffer, reader.view.byteOffset + reader.offset, length);
+    values[i2] = new Uint8Array(reader.view.buffer, reader.view.byteOffset + reader.offset, length);
     reader.offset += length;
   }
   return values;
 }
 function readPlainByteArrayFixed(reader, count, fixedLength) {
   const values = new Array(count);
-  for (let i = 0; i < count; i++) {
-    values[i] = new Uint8Array(reader.view.buffer, reader.view.byteOffset + reader.offset, fixedLength);
+  for (let i2 = 0; i2 < count; i2++) {
+    values[i2] = new Uint8Array(reader.view.buffer, reader.view.byteOffset + reader.offset, fixedLength);
     reader.offset += fixedLength;
   }
   return values;
@@ -1948,8 +1948,8 @@ function align(buffer, offset, size) {
 // node_modules/.pnpm/hyparquet@1.26.2/node_modules/hyparquet/src/snappy.js
 var WORD_MASK = [0, 255, 65535, 16777215, 4294967295];
 function copyBytes(fromArray, fromPos, toArray, toPos, length) {
-  for (let i = 0; i < length; i++) {
-    toArray[toPos + i] = fromArray[fromPos + i];
+  for (let i2 = 0; i2 < length; i2++) {
+    toArray[toPos + i2] = fromArray[fromPos + i2];
   }
 }
 function snappyUncompress(input, output) {
@@ -2047,7 +2047,7 @@ function readDataPage(bytes, daph, { type, element, schemaPath }) {
       dataPage = new Array(nValues);
       if (type === "BOOLEAN") {
         readRleBitPackedHybrid(reader, bitWidth2, dataPage);
-        dataPage = dataPage.map((x) => !!x);
+        dataPage = dataPage.map((x2) => !!x2);
       } else {
         readRleBitPackedHybrid(reader, bitWidth2, dataPage, view.byteLength - reader.offset);
       }
@@ -2132,7 +2132,7 @@ function readDataPageV2(compressedBytes, ph, columnDecoder) {
   } else if (daph2.encoding === "RLE") {
     dataPage = new Array(nValues);
     readRleBitPackedHybrid(pageReader, 1, dataPage);
-    dataPage = dataPage.map((x) => !!x);
+    dataPage = dataPage.map((x2) => !!x2);
   } else if (daph2.encoding === "PLAIN_DICTIONARY" || daph2.encoding === "RLE_DICTIONARY") {
     const bitWidth2 = pageView.getUint8(pageReader.offset++);
     dataPage = new Array(nValues);
@@ -2269,7 +2269,7 @@ function parquetHeader(reader) {
   const type = PageTypes[header.field_1];
   const uncompressed_page_size = header.field_2;
   const compressed_page_size = header.field_3;
-  const crc = header.field_4;
+  const crc2 = header.field_4;
   const data_page_header = header.field_5 && {
     num_values: header.field_5.field_1,
     encoding: Encodings[header.field_5.field_2],
@@ -2305,7 +2305,7 @@ function parquetHeader(reader) {
     type,
     uncompressed_page_size,
     compressed_page_size,
-    crc,
+    crc: crc2,
     data_page_header,
     index_page_header,
     dictionary_page_header,
@@ -2346,10 +2346,10 @@ function readRowGroup(options, { metadata }, groupPlan) {
         const pages = readOffsetIndex({ view: new DataView(arrayBuffer), offset: 0 }).page_locations;
         let skipped = -1;
         const hasDict = dictionary_page_offset || data_page_offset < pages[0].offset;
-        for (let i = 0; i < pages.length; i++) {
-          const page = pages[i];
+        for (let i2 = 0; i2 < pages.length; i2++) {
+          const page = pages[i2];
           const pageStart = Number(page.first_row_index);
-          const pageEnd = i + 1 < pages.length ? Number(pages[i + 1].first_row_index) : groupPlan.groupRows;
+          const pageEnd = i2 + 1 < pages.length ? Number(pages[i2 + 1].first_row_index) : groupPlan.groupRows;
           if (skipped < 0 && !hasDict && pageEnd > selectStart) {
             startByte = Number(page.offset);
             skipped = pageStart;
@@ -2386,9 +2386,9 @@ async function asyncGroupToRows({ asyncColumns }, selectStart, selectEnd, column
     const groupData2 = Array(selectCount);
     for (let selectRow = 0; selectRow < selectCount; selectRow++) {
       const rowData = {};
-      for (let i = 0; i < asyncColumns.length; i++) {
-        const { data, skipped } = asyncPages[i];
-        rowData[asyncColumns[i].pathInSchema[0]] = data[selectStart + selectRow - skipped];
+      for (let i2 = 0; i2 < asyncColumns.length; i2++) {
+        const { data, skipped } = asyncPages[i2];
+        rowData[asyncColumns[i2].pathInSchema[0]] = data[selectStart + selectRow - skipped];
       }
       groupData2[selectRow] = rowData;
     }
@@ -2400,11 +2400,11 @@ async function asyncGroupToRows({ asyncColumns }, selectStart, selectEnd, column
   const groupData = Array(selectCount);
   for (let selectRow = 0; selectRow < selectCount; selectRow++) {
     const rowData = Array(asyncColumns.length);
-    for (let i = 0; i < columnOrder.length; i++) {
-      const colIdx = columnIndexes[i];
-      if (colIdx < 0) throw new Error(`parquet column not found: ${columnOrder[i]}`);
+    for (let i2 = 0; i2 < columnOrder.length; i2++) {
+      const colIdx = columnIndexes[i2];
+      if (colIdx < 0) throw new Error(`parquet column not found: ${columnOrder[i2]}`);
       const { data, skipped } = asyncPages[colIdx];
-      rowData[i] = data[selectStart + selectRow - skipped];
+      rowData[i2] = data[selectStart + selectRow - skipped];
     }
     groupData[selectRow] = rowData;
   }
@@ -2424,9 +2424,9 @@ function assembleAsync(asyncRowGroup, schemaTree2, parsers) {
           const resolved = await Promise.all(childColumns.map((c) => c.data));
           const subcolumnData = /* @__PURE__ */ new Map();
           let minLength = Infinity;
-          for (let i = 0; i < childColumns.length; i++) {
-            const flat = flatten(resolved[i].data);
-            subcolumnData.set(childColumns[i].pathInSchema.join("."), flat);
+          for (let i2 = 0; i2 < childColumns.length; i2++) {
+            const flat = flatten(resolved[i2].data);
+            subcolumnData.set(childColumns[i2].pathInSchema.join("."), flat);
             minLength = Math.min(minLength, flat.length);
           }
           for (const [key, value] of subcolumnData) {
@@ -2637,22 +2637,22 @@ function reset_cp() {
 }
 function char_codes(data) {
   var o = [];
-  for (var i = 0, len = data.length; i < len; ++i) o[i] = data.charCodeAt(i);
+  for (var i2 = 0, len = data.length; i2 < len; ++i2) o[i2] = data.charCodeAt(i2);
   return o;
 }
 function utf16leread(data) {
   var o = [];
-  for (var i = 0; i < data.length >> 1; ++i) o[i] = String.fromCharCode(data.charCodeAt(2 * i) + (data.charCodeAt(2 * i + 1) << 8));
+  for (var i2 = 0; i2 < data.length >> 1; ++i2) o[i2] = String.fromCharCode(data.charCodeAt(2 * i2) + (data.charCodeAt(2 * i2 + 1) << 8));
   return o.join("");
 }
 function utf16lereadu(data) {
   var o = [];
-  for (var i = 0; i < data.length >> 1; ++i) o[i] = String.fromCharCode(data[2 * i] + (data[2 * i + 1] << 8));
+  for (var i2 = 0; i2 < data.length >> 1; ++i2) o[i2] = String.fromCharCode(data[2 * i2] + (data[2 * i2 + 1] << 8));
   return o.join("");
 }
 function utf16beread(data) {
   var o = [];
-  for (var i = 0; i < data.length >> 1; ++i) o[i] = String.fromCharCode(data.charCodeAt(2 * i + 1) + (data.charCodeAt(2 * i) << 8));
+  for (var i2 = 0; i2 < data.length >> 1; ++i2) o[i2] = String.fromCharCode(data.charCodeAt(2 * i2 + 1) + (data.charCodeAt(2 * i2) << 8));
   return o.join("");
 }
 var debom = function(data) {
@@ -2662,11 +2662,11 @@ var debom = function(data) {
   if (c1 == 65279) return data.slice(1);
   return data;
 };
-var _getchar = function _gc1(x) {
-  return String.fromCharCode(x);
+var _getchar = function _gc1(x2) {
+  return String.fromCharCode(x2);
 };
-var _getansi = function _ga1(x) {
-  return String.fromCharCode(x);
+var _getansi = function _ga1(x2) {
+  return String.fromCharCode(x2);
 };
 var DENSE = null;
 var DIF_XL = true;
@@ -2674,12 +2674,12 @@ var Base64_map = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789
 function Base64_encode(input) {
   var o = "";
   var c1 = 0, c2 = 0, c3 = 0, e1 = 0, e2 = 0, e3 = 0, e4 = 0;
-  for (var i = 0; i < input.length; ) {
-    c1 = input.charCodeAt(i++);
+  for (var i2 = 0; i2 < input.length; ) {
+    c1 = input.charCodeAt(i2++);
     e1 = c1 >> 2;
-    c2 = input.charCodeAt(i++);
+    c2 = input.charCodeAt(i2++);
     e2 = (c1 & 3) << 4 | c2 >> 4;
-    c3 = input.charCodeAt(i++);
+    c3 = input.charCodeAt(i2++);
     e3 = (c2 & 15) << 2 | c3 >> 6;
     e4 = c3 & 63;
     if (isNaN(c2)) {
@@ -2695,22 +2695,22 @@ function Base64_decode(input) {
   var o = "";
   var c1 = 0, c2 = 0, c3 = 0, e1 = 0, e2 = 0, e3 = 0, e4 = 0;
   if (input.slice(0, 5) == "data:") {
-    var i = input.slice(0, 1024).indexOf(";base64,");
-    if (i > -1)
-      input = input.slice(i + 8);
+    var i2 = input.slice(0, 1024).indexOf(";base64,");
+    if (i2 > -1)
+      input = input.slice(i2 + 8);
   }
   input = input.replace(/[^\w\+\/\=]/g, "");
-  for (var i = 0; i < input.length; ) {
-    e1 = Base64_map.indexOf(input.charAt(i++));
-    e2 = Base64_map.indexOf(input.charAt(i++));
+  for (var i2 = 0; i2 < input.length; ) {
+    e1 = Base64_map.indexOf(input.charAt(i2++));
+    e2 = Base64_map.indexOf(input.charAt(i2++));
     c1 = e1 << 2 | e2 >> 4;
     o += String.fromCharCode(c1);
-    e3 = Base64_map.indexOf(input.charAt(i++));
+    e3 = Base64_map.indexOf(input.charAt(i2++));
     c2 = (e2 & 15) << 4 | e3 >> 2;
     if (e3 !== 64) {
       o += String.fromCharCode(c2);
     }
-    e4 = Base64_map.indexOf(input.charAt(i++));
+    e4 = Base64_map.indexOf(input.charAt(i2++));
     c3 = (e3 & 3) << 6 | e4;
     if (e4 !== 64) {
       o += String.fromCharCode(c3);
@@ -2738,9 +2738,9 @@ var Buffer_from = /* @__PURE__ */ (function() {
 })();
 var buf_utf16le = /* @__PURE__ */ (function() {
   if (typeof Buffer === "undefined") return false;
-  var x = Buffer_from([65, 0]);
-  if (!x) return false;
-  var o = x.toString("utf16le");
+  var x2 = Buffer_from([65, 0]);
+  if (!x2) return false;
+  var o = x2.toString("utf16le");
   return o.length == 1;
 })();
 function new_raw_buf(len) {
@@ -2753,8 +2753,8 @@ function new_unsafe_buf(len) {
 }
 var s2a = function s2a2(s) {
   if (has_buf) return Buffer_from(s, "binary");
-  return s.split("").map(function(x) {
-    return x.charCodeAt(0) & 255;
+  return s.split("").map(function(x2) {
+    return x2.charCodeAt(0) & 255;
   });
 };
 function a2s(data) {
@@ -2762,14 +2762,14 @@ function a2s(data) {
     return String.fromCharCode(c);
   }).join("");
   var o = [];
-  for (var i = 0; i < data.length; ++i) o[i] = String.fromCharCode(data[i]);
+  for (var i2 = 0; i2 < data.length; ++i2) o[i2] = String.fromCharCode(data[i2]);
   return o.join("");
 }
 function ab2a(data) {
   if (typeof ArrayBuffer == "undefined") throw new Error("Unsupported");
   if (data instanceof ArrayBuffer) return ab2a(new Uint8Array(data));
   var o = new Array(data.length);
-  for (var i = 0; i < data.length; ++i) o[i] = data[i];
+  for (var i2 = 0; i2 < data.length; ++i2) o[i2] = data[i2];
   return o;
 }
 var bconcat = has_buf ? function(bufs) {
@@ -2778,15 +2778,15 @@ var bconcat = has_buf ? function(bufs) {
   }));
 } : function(bufs) {
   if (typeof Uint8Array !== "undefined") {
-    var i = 0, maxlen = 0;
-    for (i = 0; i < bufs.length; ++i) maxlen += bufs[i].length;
+    var i2 = 0, maxlen = 0;
+    for (i2 = 0; i2 < bufs.length; ++i2) maxlen += bufs[i2].length;
     var o = new Uint8Array(maxlen);
     var len = 0;
-    for (i = 0, maxlen = 0; i < bufs.length; maxlen += len, ++i) {
-      len = bufs[i].length;
-      if (bufs[i] instanceof Uint8Array) o.set(bufs[i], maxlen);
-      else if (typeof bufs[i] == "string") o.set(new Uint8Array(s2a(bufs[i])), maxlen);
-      else o.set(new Uint8Array(bufs[i]), maxlen);
+    for (i2 = 0, maxlen = 0; i2 < bufs.length; maxlen += len, ++i2) {
+      len = bufs[i2].length;
+      if (bufs[i2] instanceof Uint8Array) o.set(bufs[i2], maxlen);
+      else if (typeof bufs[i2] == "string") o.set(new Uint8Array(s2a(bufs[i2])), maxlen);
+      else o.set(new Uint8Array(bufs[i2]), maxlen);
     }
     return o;
   }
@@ -2827,9 +2827,9 @@ function utf8decode(content) {
 }
 var chr0 = /\u0000/g;
 var chr1 = /[\u0001-\u0006]/g;
-function _strrev(x) {
-  var o = "", i = x.length - 1;
-  while (i >= 0) o += x.charAt(i--);
+function _strrev(x2) {
+  var o = "", i2 = x2.length - 1;
+  while (i2 >= 0) o += x2.charAt(i2--);
   return o;
 }
 function pad0(v, d) {
@@ -2855,12 +2855,12 @@ function pad0r2(v, d) {
 var p2_32 = /* @__PURE__ */ Math.pow(2, 32);
 function pad0r(v, d) {
   if (v > p2_32 || v < -p2_32) return pad0r1(v, d);
-  var i = Math.round(v);
-  return pad0r2(i, d);
+  var i2 = Math.round(v);
+  return pad0r2(i2, d);
 }
-function SSF_isgeneral(s, i) {
-  i = i || 0;
-  return s.length >= 7 + i && (s.charCodeAt(i) | 32) === 103 && (s.charCodeAt(i + 1) | 32) === 101 && (s.charCodeAt(i + 2) | 32) === 110 && (s.charCodeAt(i + 3) | 32) === 101 && (s.charCodeAt(i + 4) | 32) === 114 && (s.charCodeAt(i + 5) | 32) === 97 && (s.charCodeAt(i + 6) | 32) === 108;
+function SSF_isgeneral(s, i2) {
+  i2 = i2 || 0;
+  return s.length >= 7 + i2 && (s.charCodeAt(i2) | 32) === 103 && (s.charCodeAt(i2 + 1) | 32) === 101 && (s.charCodeAt(i2 + 2) | 32) === 110 && (s.charCodeAt(i2 + 3) | 32) === 101 && (s.charCodeAt(i2 + 4) | 32) === 114 && (s.charCodeAt(i2 + 5) | 32) === 97 && (s.charCodeAt(i2 + 6) | 32) === 108;
 }
 var days = [
   ["Sun", "Sunday"],
@@ -3026,9 +3026,9 @@ var SSF_default_str = {
   // 44 -- Accounting, 2 decimal, $  Symbol
   44: '_("$"* #,##0.00_);_("$"* \\(#,##0.00\\);_("$"* "-"??_);_(@_)'
 };
-function SSF_frac(x, D, mixed) {
-  var sgn = x < 0 ? -1 : 1;
-  var B = x * sgn;
+function SSF_frac(x2, D, mixed) {
+  var sgn = x2 < 0 ? -1 : 1;
+  var B = x2 * sgn;
   var P_2 = 0, P_1 = 1, P = 0;
   var Q_2 = 1, Q_1 = 0, Q = 0;
   var A = Math.floor(B);
@@ -3336,7 +3336,7 @@ var closeparen = /\)[^)]*[0#]/;
 var phone = /\(###\) ###\\?-####/;
 function hashq(str) {
   var o = "", cc;
-  for (var i = 0; i != str.length; ++i) switch (cc = str.charCodeAt(i)) {
+  for (var i2 = 0; i2 != str.length; ++i2) switch (cc = str.charCodeAt(i2)) {
     case 35:
       break;
     case 63:
@@ -3410,8 +3410,8 @@ function write_num_flt(type, fmt, val2) {
   if (r = fmt.match(/^([0#]+)(\\?-([0#]+))+$/)) {
     o = _strrev(write_num_flt(type, fmt.replace(/[\\-]/g, ""), val2));
     ri = 0;
-    return _strrev(_strrev(fmt.replace(/\\/g, "")).replace(/[0#]/g, function(x2) {
-      return ri < o.length ? o.charAt(ri++) : x2 === "0" ? "0" : "";
+    return _strrev(_strrev(fmt.replace(/\\/g, "")).replace(/[0#]/g, function(x3) {
+      return ri < o.length ? o.charAt(ri++) : x3 === "0" ? "0" : "";
     }));
   }
   if (fmt.match(phone)) {
@@ -3470,8 +3470,8 @@ function write_num_flt(type, fmt, val2) {
     case "###,###":
     case "##,###":
     case "#,###":
-      var x = commaify(pad0r(aval, 0));
-      return x !== "0" ? sign + x : "";
+      var x2 = commaify(pad0r(aval, 0));
+      return x2 !== "0" ? sign + x2 : "";
     case "###,###.00":
       return write_num_flt(type, "###,##0.00", val2).replace(/^0\./, ".");
     case "#,###.00":
@@ -3553,8 +3553,8 @@ function write_num_int(type, fmt, val2) {
   if (r = fmt.match(/^([0#]+)(\\?-([0#]+))+$/)) {
     o = _strrev(write_num_int(type, fmt.replace(/[\\-]/g, ""), val2));
     ri = 0;
-    return _strrev(_strrev(fmt.replace(/\\/g, "")).replace(/[0#]/g, function(x2) {
-      return ri < o.length ? o.charAt(ri++) : x2 === "0" ? "0" : "";
+    return _strrev(_strrev(fmt.replace(/\\/g, "")).replace(/[0#]/g, function(x3) {
+      return ri < o.length ? o.charAt(ri++) : x3 === "0" ? "0" : "";
     }));
   }
   if (fmt.match(phone)) {
@@ -3610,8 +3610,8 @@ function write_num_int(type, fmt, val2) {
     case "###,###":
     case "##,###":
     case "#,###":
-      var x = commaify("" + aval);
-      return x !== "0" ? sign + x : "";
+      var x2 = commaify("" + aval);
+      return x2 !== "0" ? sign + x2 : "";
     default:
       if (fmt.match(/\.[0#?]*$/)) return write_num_int(type, fmt.slice(0, fmt.lastIndexOf(".")), val2) + hashq(fmt.slice(fmt.lastIndexOf(".")));
   }
@@ -3623,9 +3623,9 @@ function write_num(type, fmt, val2) {
 function SSF_split_fmt(fmt) {
   var out = [];
   var in_str = false;
-  for (var i = 0, j = 0; i < fmt.length; ++i) switch (
+  for (var i2 = 0, j = 0; i2 < fmt.length; ++i2) switch (
     /*cc=*/
-    fmt.charCodeAt(i)
+    fmt.charCodeAt(i2)
   ) {
     case 34:
       in_str = !in_str;
@@ -3633,11 +3633,11 @@ function SSF_split_fmt(fmt) {
     case 95:
     case 42:
     case 92:
-      ++i;
+      ++i2;
       break;
     case 59:
-      out[out.length] = fmt.substr(j, i - j);
-      j = i + 1;
+      out[out.length] = fmt.substr(j, i2 - j);
+      j = i2 + 1;
   }
   out[out.length] = fmt.substr(j);
   if (in_str === true) throw new Error("Format |" + fmt + "| unterminated string ");
@@ -3645,34 +3645,34 @@ function SSF_split_fmt(fmt) {
 }
 var SSF_abstime = /\[[HhMmSs\u0E0A\u0E19\u0E17]*\]/;
 function fmt_is_date(fmt) {
-  var i = 0, c = "", o = "";
-  while (i < fmt.length) {
-    switch (c = fmt.charAt(i)) {
+  var i2 = 0, c = "", o = "";
+  while (i2 < fmt.length) {
+    switch (c = fmt.charAt(i2)) {
       case "G":
-        if (SSF_isgeneral(fmt, i)) i += 6;
-        i++;
+        if (SSF_isgeneral(fmt, i2)) i2 += 6;
+        i2++;
         break;
       case '"':
         for (
           ;
           /*cc=*/
-          fmt.charCodeAt(++i) !== 34 && i < fmt.length;
+          fmt.charCodeAt(++i2) !== 34 && i2 < fmt.length;
         ) {
         }
-        ++i;
+        ++i2;
         break;
       case "\\":
-        i += 2;
+        i2 += 2;
         break;
       case "_":
-        i += 2;
+        i2 += 2;
         break;
       case "@":
-        ++i;
+        ++i2;
         break;
       case "B":
       case "b":
-        if (fmt.charAt(i + 1) === "1" || fmt.charAt(i + 1) === "2") return true;
+        if (fmt.charAt(i2 + 1) === "1" || fmt.charAt(i2 + 1) === "2") return true;
       /* falls through */
       case "M":
       case "D":
@@ -3692,34 +3692,34 @@ function fmt_is_date(fmt) {
       case "A":
       case "a":
       case "\u4E0A":
-        if (fmt.substr(i, 3).toUpperCase() === "A/P") return true;
-        if (fmt.substr(i, 5).toUpperCase() === "AM/PM") return true;
-        if (fmt.substr(i, 5).toUpperCase() === "\u4E0A\u5348/\u4E0B\u5348") return true;
-        ++i;
+        if (fmt.substr(i2, 3).toUpperCase() === "A/P") return true;
+        if (fmt.substr(i2, 5).toUpperCase() === "AM/PM") return true;
+        if (fmt.substr(i2, 5).toUpperCase() === "\u4E0A\u5348/\u4E0B\u5348") return true;
+        ++i2;
         break;
       case "[":
         o = c;
-        while (fmt.charAt(i++) !== "]" && i < fmt.length) o += fmt.charAt(i);
+        while (fmt.charAt(i2++) !== "]" && i2 < fmt.length) o += fmt.charAt(i2);
         if (o.match(SSF_abstime)) return true;
         break;
       case ".":
       /* falls through */
       case "0":
       case "#":
-        while (i < fmt.length && ("0#?.,E+-%".indexOf(c = fmt.charAt(++i)) > -1 || c == "\\" && fmt.charAt(i + 1) == "-" && "0#".indexOf(fmt.charAt(i + 2)) > -1)) {
+        while (i2 < fmt.length && ("0#?.,E+-%".indexOf(c = fmt.charAt(++i2)) > -1 || c == "\\" && fmt.charAt(i2 + 1) == "-" && "0#".indexOf(fmt.charAt(i2 + 2)) > -1)) {
         }
         break;
       case "?":
-        while (fmt.charAt(++i) === c) {
+        while (fmt.charAt(++i2) === c) {
         }
         break;
       case "*":
-        ++i;
-        if (fmt.charAt(i) == " " || fmt.charAt(i) == "*") ++i;
+        ++i2;
+        if (fmt.charAt(i2) == " " || fmt.charAt(i2) == "*") ++i2;
         break;
       case "(":
       case ")":
-        ++i;
+        ++i2;
         break;
       case "1":
       case "2":
@@ -3730,57 +3730,57 @@ function fmt_is_date(fmt) {
       case "7":
       case "8":
       case "9":
-        while (i < fmt.length && "0123456789".indexOf(fmt.charAt(++i)) > -1) {
+        while (i2 < fmt.length && "0123456789".indexOf(fmt.charAt(++i2)) > -1) {
         }
         break;
       case " ":
-        ++i;
+        ++i2;
         break;
       default:
-        ++i;
+        ++i2;
         break;
     }
   }
   return false;
 }
 function eval_fmt(fmt, v, opts, flen) {
-  var out = [], o = "", i = 0, c = "", lst = "t", dt, j, cc;
+  var out = [], o = "", i2 = 0, c = "", lst = "t", dt, j, cc;
   var hr = "H";
-  while (i < fmt.length) {
-    switch (c = fmt.charAt(i)) {
+  while (i2 < fmt.length) {
+    switch (c = fmt.charAt(i2)) {
       case "G":
-        if (!SSF_isgeneral(fmt, i)) throw new Error("unrecognized character " + c + " in " + fmt);
+        if (!SSF_isgeneral(fmt, i2)) throw new Error("unrecognized character " + c + " in " + fmt);
         out[out.length] = { t: "G", v: "General" };
-        i += 7;
+        i2 += 7;
         break;
       case '"':
-        for (o = ""; (cc = fmt.charCodeAt(++i)) !== 34 && i < fmt.length; ) o += String.fromCharCode(cc);
+        for (o = ""; (cc = fmt.charCodeAt(++i2)) !== 34 && i2 < fmt.length; ) o += String.fromCharCode(cc);
         out[out.length] = { t: "t", v: o };
-        ++i;
+        ++i2;
         break;
       case "\\":
-        var w = fmt.charAt(++i), t = w === "(" || w === ")" ? w : "t";
+        var w = fmt.charAt(++i2), t = w === "(" || w === ")" ? w : "t";
         out[out.length] = { t, v: w };
-        ++i;
+        ++i2;
         break;
       case "_":
         out[out.length] = { t: "t", v: " " };
-        i += 2;
+        i2 += 2;
         break;
       case "@":
         out[out.length] = { t: "T", v };
-        ++i;
+        ++i2;
         break;
       case "B":
       case "b":
-        if (fmt.charAt(i + 1) === "1" || fmt.charAt(i + 1) === "2") {
+        if (fmt.charAt(i2 + 1) === "1" || fmt.charAt(i2 + 1) === "2") {
           if (dt == null) {
-            dt = SSF_parse_date_code(v, opts, fmt.charAt(i + 1) === "2");
+            dt = SSF_parse_date_code(v, opts, fmt.charAt(i2 + 1) === "2");
             if (dt == null) return "";
           }
-          out[out.length] = { t: "X", v: fmt.substr(i, 2) };
+          out[out.length] = { t: "X", v: fmt.substr(i2, 2) };
           lst = c;
-          i += 2;
+          i2 += 2;
           break;
         }
       /* falls through */
@@ -3805,7 +3805,7 @@ function eval_fmt(fmt, v, opts, flen) {
           if (dt == null) return "";
         }
         o = c;
-        while (++i < fmt.length && fmt.charAt(i).toLowerCase() === c) o += c;
+        while (++i2 < fmt.length && fmt.charAt(i2).toLowerCase() === c) o += c;
         if (c === "m" && lst.toLowerCase() === "h") c = "M";
         if (c === "h") c = hr;
         out[out.length] = { t: c, v: o };
@@ -3816,24 +3816,24 @@ function eval_fmt(fmt, v, opts, flen) {
       case "\u4E0A":
         var q = { t: c, v: c };
         if (dt == null) dt = SSF_parse_date_code(v, opts);
-        if (fmt.substr(i, 3).toUpperCase() === "A/P") {
-          if (dt != null) q.v = dt.H >= 12 ? fmt.charAt(i + 2) : c;
+        if (fmt.substr(i2, 3).toUpperCase() === "A/P") {
+          if (dt != null) q.v = dt.H >= 12 ? fmt.charAt(i2 + 2) : c;
           q.t = "T";
           hr = "h";
-          i += 3;
-        } else if (fmt.substr(i, 5).toUpperCase() === "AM/PM") {
+          i2 += 3;
+        } else if (fmt.substr(i2, 5).toUpperCase() === "AM/PM") {
           if (dt != null) q.v = dt.H >= 12 ? "PM" : "AM";
           q.t = "T";
-          i += 5;
+          i2 += 5;
           hr = "h";
-        } else if (fmt.substr(i, 5).toUpperCase() === "\u4E0A\u5348/\u4E0B\u5348") {
+        } else if (fmt.substr(i2, 5).toUpperCase() === "\u4E0A\u5348/\u4E0B\u5348") {
           if (dt != null) q.v = dt.H >= 12 ? "\u4E0B\u5348" : "\u4E0A\u5348";
           q.t = "T";
-          i += 5;
+          i2 += 5;
           hr = "h";
         } else {
           q.t = "t";
-          ++i;
+          ++i2;
         }
         if (dt == null && q.t === "T") return "";
         out[out.length] = q;
@@ -3841,7 +3841,7 @@ function eval_fmt(fmt, v, opts, flen) {
         break;
       case "[":
         o = c;
-        while (fmt.charAt(i++) !== "]" && i < fmt.length) o += fmt.charAt(i);
+        while (fmt.charAt(i2++) !== "]" && i2 < fmt.length) o += fmt.charAt(i2);
         if (o.slice(-1) !== "]") throw 'unterminated "[" block: |' + o + "|";
         if (o.match(SSF_abstime)) {
           if (dt == null) {
@@ -3859,7 +3859,7 @@ function eval_fmt(fmt, v, opts, flen) {
       case ".":
         if (dt != null) {
           o = c;
-          while (++i < fmt.length && (c = fmt.charAt(i)) === "0") o += c;
+          while (++i2 < fmt.length && (c = fmt.charAt(i2)) === "0") o += c;
           out[out.length] = { t: "s", v: o };
           break;
         }
@@ -3867,24 +3867,24 @@ function eval_fmt(fmt, v, opts, flen) {
       case "0":
       case "#":
         o = c;
-        while (++i < fmt.length && "0#?.,E+-%".indexOf(c = fmt.charAt(i)) > -1) o += c;
+        while (++i2 < fmt.length && "0#?.,E+-%".indexOf(c = fmt.charAt(i2)) > -1) o += c;
         out[out.length] = { t: "n", v: o };
         break;
       case "?":
         o = c;
-        while (fmt.charAt(++i) === c) o += c;
+        while (fmt.charAt(++i2) === c) o += c;
         out[out.length] = { t: c, v: o };
         lst = c;
         break;
       case "*":
-        ++i;
-        if (fmt.charAt(i) == " " || fmt.charAt(i) == "*") ++i;
+        ++i2;
+        if (fmt.charAt(i2) == " " || fmt.charAt(i2) == "*") ++i2;
         break;
       // **
       case "(":
       case ")":
         out[out.length] = { t: flen === 1 ? "t" : c, v: c };
-        ++i;
+        ++i2;
         break;
       case "1":
       case "2":
@@ -3896,35 +3896,35 @@ function eval_fmt(fmt, v, opts, flen) {
       case "8":
       case "9":
         o = c;
-        while (i < fmt.length && "0123456789".indexOf(fmt.charAt(++i)) > -1) o += fmt.charAt(i);
+        while (i2 < fmt.length && "0123456789".indexOf(fmt.charAt(++i2)) > -1) o += fmt.charAt(i2);
         out[out.length] = { t: "D", v: o };
         break;
       case " ":
         out[out.length] = { t: c, v: c };
-        ++i;
+        ++i2;
         break;
       case "$":
         out[out.length] = { t: "t", v: "$" };
-        ++i;
+        ++i2;
         break;
       default:
         if (",$-+/():!^&'~{}<>=\u20ACacfijklopqrtuvwxzP".indexOf(c) === -1) throw new Error("unrecognized character " + c + " in " + fmt);
         out[out.length] = { t: "t", v: c };
-        ++i;
+        ++i2;
         break;
     }
   }
   var bt = 0, ss0 = 0, ssm;
-  for (i = out.length - 1, lst = "t"; i >= 0; --i) {
-    switch (out[i].t) {
+  for (i2 = out.length - 1, lst = "t"; i2 >= 0; --i2) {
+    switch (out[i2].t) {
       case "h":
       case "H":
-        out[i].t = hr;
+        out[i2].t = hr;
         lst = "h";
         if (bt < 1) bt = 1;
         break;
       case "s":
-        if (ssm = out[i].v.match(/\.0+$/)) {
+        if (ssm = out[i2].v.match(/\.0+$/)) {
           ss0 = Math.max(ss0, ssm[0].length - 1);
           bt = 4;
         }
@@ -3933,24 +3933,24 @@ function eval_fmt(fmt, v, opts, flen) {
       case "d":
       case "y":
       case "e":
-        lst = out[i].t;
+        lst = out[i2].t;
         break;
       case "M":
-        lst = out[i].t;
+        lst = out[i2].t;
         if (bt < 2) bt = 2;
         break;
       case "m":
         if (lst === "s") {
-          out[i].t = "M";
+          out[i2].t = "M";
           if (bt < 2) bt = 2;
         }
         break;
       case "X":
         break;
       case "Z":
-        if (bt < 1 && out[i].v.match(/[Hh]/)) bt = 1;
-        if (bt < 2 && out[i].v.match(/[Mm]/)) bt = 2;
-        if (bt < 3 && out[i].v.match(/[Ss]/)) bt = 3;
+        if (bt < 1 && out[i2].v.match(/[Hh]/)) bt = 1;
+        if (bt < 2 && out[i2].v.match(/[Mm]/)) bt = 2;
+        if (bt < 3 && out[i2].v.match(/[Ss]/)) bt = 3;
     }
   }
   var _dt;
@@ -4020,16 +4020,16 @@ function eval_fmt(fmt, v, opts, flen) {
       break;
   }
   var nstr = "", jj;
-  for (i = 0; i < out.length; ++i) {
-    switch (out[i].t) {
+  for (i2 = 0; i2 < out.length; ++i2) {
+    switch (out[i2].t) {
       case "t":
       case "T":
       case " ":
       case "D":
         break;
       case "X":
-        out[i].v = "";
-        out[i].t = ";";
+        out[i2].v = "";
+        out[i2].t = ";";
         break;
       case "d":
       case "m":
@@ -4041,23 +4041,23 @@ function eval_fmt(fmt, v, opts, flen) {
       case "e":
       case "b":
       case "Z":
-        out[i].v = SSF_write_date(out[i].t.charCodeAt(0), out[i].v, dt, ss0);
-        out[i].t = "t";
+        out[i2].v = SSF_write_date(out[i2].t.charCodeAt(0), out[i2].v, dt, ss0);
+        out[i2].t = "t";
         break;
       case "n":
       case "?":
-        jj = i + 1;
-        while (out[jj] != null && ((c = out[jj].t) === "?" || c === "D" || (c === " " || c === "t") && out[jj + 1] != null && (out[jj + 1].t === "?" || out[jj + 1].t === "t" && out[jj + 1].v === "/") || out[i].t === "(" && (c === " " || c === "n" || c === ")") || c === "t" && (out[jj].v === "/" || out[jj].v === " " && out[jj + 1] != null && out[jj + 1].t == "?"))) {
-          out[i].v += out[jj].v;
+        jj = i2 + 1;
+        while (out[jj] != null && ((c = out[jj].t) === "?" || c === "D" || (c === " " || c === "t") && out[jj + 1] != null && (out[jj + 1].t === "?" || out[jj + 1].t === "t" && out[jj + 1].v === "/") || out[i2].t === "(" && (c === " " || c === "n" || c === ")") || c === "t" && (out[jj].v === "/" || out[jj].v === " " && out[jj + 1] != null && out[jj + 1].t == "?"))) {
+          out[i2].v += out[jj].v;
           out[jj] = { v: "", t: ";" };
           ++jj;
         }
-        nstr += out[i].v;
-        i = jj - 1;
+        nstr += out[i2].v;
+        i2 = jj - 1;
         break;
       case "G":
-        out[i].t = "t";
-        out[i].v = SSF_general(v, opts);
+        out[i2].t = "t";
+        out[i2].v = SSF_general(v, opts);
         break;
     }
   }
@@ -4076,61 +4076,61 @@ function eval_fmt(fmt, v, opts, flen) {
     }
     jj = ostr.length - 1;
     var decpt = out.length;
-    for (i = 0; i < out.length; ++i) if (out[i] != null && out[i].t != "t" && out[i].v.indexOf(".") > -1) {
-      decpt = i;
+    for (i2 = 0; i2 < out.length; ++i2) if (out[i2] != null && out[i2].t != "t" && out[i2].v.indexOf(".") > -1) {
+      decpt = i2;
       break;
     }
     var lasti = out.length;
     if (decpt === out.length && ostr.indexOf("E") === -1) {
-      for (i = out.length - 1; i >= 0; --i) {
-        if (out[i] == null || "n?".indexOf(out[i].t) === -1) continue;
-        if (jj >= out[i].v.length - 1) {
-          jj -= out[i].v.length;
-          out[i].v = ostr.substr(jj + 1, out[i].v.length);
-        } else if (jj < 0) out[i].v = "";
+      for (i2 = out.length - 1; i2 >= 0; --i2) {
+        if (out[i2] == null || "n?".indexOf(out[i2].t) === -1) continue;
+        if (jj >= out[i2].v.length - 1) {
+          jj -= out[i2].v.length;
+          out[i2].v = ostr.substr(jj + 1, out[i2].v.length);
+        } else if (jj < 0) out[i2].v = "";
         else {
-          out[i].v = ostr.substr(0, jj + 1);
+          out[i2].v = ostr.substr(0, jj + 1);
           jj = -1;
         }
-        out[i].t = "t";
-        lasti = i;
+        out[i2].t = "t";
+        lasti = i2;
       }
       if (jj >= 0 && lasti < out.length) out[lasti].v = ostr.substr(0, jj + 1) + out[lasti].v;
     } else if (decpt !== out.length && ostr.indexOf("E") === -1) {
       jj = ostr.indexOf(".") - 1;
-      for (i = decpt; i >= 0; --i) {
-        if (out[i] == null || "n?".indexOf(out[i].t) === -1) continue;
-        j = out[i].v.indexOf(".") > -1 && i === decpt ? out[i].v.indexOf(".") - 1 : out[i].v.length - 1;
-        vv = out[i].v.substr(j + 1);
+      for (i2 = decpt; i2 >= 0; --i2) {
+        if (out[i2] == null || "n?".indexOf(out[i2].t) === -1) continue;
+        j = out[i2].v.indexOf(".") > -1 && i2 === decpt ? out[i2].v.indexOf(".") - 1 : out[i2].v.length - 1;
+        vv = out[i2].v.substr(j + 1);
         for (; j >= 0; --j) {
-          if (jj >= 0 && (out[i].v.charAt(j) === "0" || out[i].v.charAt(j) === "#")) vv = ostr.charAt(jj--) + vv;
+          if (jj >= 0 && (out[i2].v.charAt(j) === "0" || out[i2].v.charAt(j) === "#")) vv = ostr.charAt(jj--) + vv;
         }
-        out[i].v = vv;
-        out[i].t = "t";
-        lasti = i;
+        out[i2].v = vv;
+        out[i2].t = "t";
+        lasti = i2;
       }
       if (jj >= 0 && lasti < out.length) out[lasti].v = ostr.substr(0, jj + 1) + out[lasti].v;
       jj = ostr.indexOf(".") + 1;
-      for (i = decpt; i < out.length; ++i) {
-        if (out[i] == null || "n?(".indexOf(out[i].t) === -1 && i !== decpt) continue;
-        j = out[i].v.indexOf(".") > -1 && i === decpt ? out[i].v.indexOf(".") + 1 : 0;
-        vv = out[i].v.substr(0, j);
-        for (; j < out[i].v.length; ++j) {
+      for (i2 = decpt; i2 < out.length; ++i2) {
+        if (out[i2] == null || "n?(".indexOf(out[i2].t) === -1 && i2 !== decpt) continue;
+        j = out[i2].v.indexOf(".") > -1 && i2 === decpt ? out[i2].v.indexOf(".") + 1 : 0;
+        vv = out[i2].v.substr(0, j);
+        for (; j < out[i2].v.length; ++j) {
           if (jj < ostr.length) vv += ostr.charAt(jj++);
         }
-        out[i].v = vv;
-        out[i].t = "t";
-        lasti = i;
+        out[i2].v = vv;
+        out[i2].t = "t";
+        lasti = i2;
       }
     }
   }
-  for (i = 0; i < out.length; ++i) if (out[i] != null && "n?".indexOf(out[i].t) > -1) {
-    myv = flen > 1 && v < 0 && i > 0 && out[i - 1].v === "-" ? -v : v;
-    out[i].v = write_num(out[i].t, out[i].v, myv);
-    out[i].t = "t";
+  for (i2 = 0; i2 < out.length; ++i2) if (out[i2] != null && "n?".indexOf(out[i2].t) > -1) {
+    myv = flen > 1 && v < 0 && i2 > 0 && out[i2 - 1].v === "-" ? -v : v;
+    out[i2].v = write_num(out[i2].t, out[i2].v, myv);
+    out[i2].t = "t";
   }
   var retval = "";
-  for (i = 0; i !== out.length; ++i) if (out[i] != null) retval += out[i].v;
+  for (i2 = 0; i2 !== out.length; ++i2) if (out[i2] != null) retval += out[i2].v;
   return retval;
 }
 var cfregex2 = /\[(=|>[=]?|<[>=]?)(-?\d+(?:\.\d*)?)\]/;
@@ -4217,13 +4217,13 @@ function SSF_format(fmt, v, o) {
 function SSF_load(fmt, idx) {
   if (typeof idx != "number") {
     idx = +idx || -1;
-    for (var i = 0; i < 392; ++i) {
-      if (table_fmt[i] == void 0) {
-        if (idx < 0) idx = i;
+    for (var i2 = 0; i2 < 392; ++i2) {
+      if (table_fmt[i2] == void 0) {
+        if (idx < 0) idx = i2;
         continue;
       }
-      if (table_fmt[i] == fmt) {
-        idx = i;
+      if (table_fmt[i2] == fmt) {
+        idx = i2;
         break;
       }
     }
@@ -4233,8 +4233,8 @@ function SSF_load(fmt, idx) {
   return idx;
 }
 function SSF_load_table(tbl) {
-  for (var i = 0; i != 392; ++i)
-    if (tbl[i] !== void 0) SSF_load(tbl[i], i);
+  for (var i2 = 0; i2 != 392; ++i2)
+    if (tbl[i2] !== void 0) SSF_load(tbl[i2], i2);
 }
 function make_ssf() {
   table_fmt = SSF_init_table();
@@ -4315,8 +4315,8 @@ function dateNF_regex(dateNF) {
 }
 function dateNF_fix(str, dateNF, match) {
   var Y = -1, m = -1, d = -1, H = -1, M = -1, S = -1;
-  (dateNF.match(dateNFregex) || []).forEach(function(n, i) {
-    var v = parseInt(match[i + 1], 10);
+  (dateNF.match(dateNFregex) || []).forEach(function(n, i2) {
+    var v = parseInt(match[i2 + 1], 10);
     switch (n.toLowerCase().charAt(0)) {
       case "y":
         Y = v;
@@ -4393,20 +4393,20 @@ var CRC32 = /* @__PURE__ */ (function() {
   var Tb = TT[10], Tc = TT[11], Td = TT[12], Te = TT[13], Tf = TT[14];
   function crc32_bstr(bstr, seed) {
     var C = seed ^ -1;
-    for (var i = 0, L = bstr.length; i < L; ) C = C >>> 8 ^ T0[(C ^ bstr.charCodeAt(i++)) & 255];
+    for (var i2 = 0, L = bstr.length; i2 < L; ) C = C >>> 8 ^ T0[(C ^ bstr.charCodeAt(i2++)) & 255];
     return ~C;
   }
   function crc32_buf(B, seed) {
-    var C = seed ^ -1, L = B.length - 15, i = 0;
-    for (; i < L; ) C = Tf[B[i++] ^ C & 255] ^ Te[B[i++] ^ C >> 8 & 255] ^ Td[B[i++] ^ C >> 16 & 255] ^ Tc[B[i++] ^ C >>> 24] ^ Tb[B[i++]] ^ Ta[B[i++]] ^ T9[B[i++]] ^ T8[B[i++]] ^ T7[B[i++]] ^ T6[B[i++]] ^ T5[B[i++]] ^ T4[B[i++]] ^ T3[B[i++]] ^ T2[B[i++]] ^ T1[B[i++]] ^ T0[B[i++]];
+    var C = seed ^ -1, L = B.length - 15, i2 = 0;
+    for (; i2 < L; ) C = Tf[B[i2++] ^ C & 255] ^ Te[B[i2++] ^ C >> 8 & 255] ^ Td[B[i2++] ^ C >> 16 & 255] ^ Tc[B[i2++] ^ C >>> 24] ^ Tb[B[i2++]] ^ Ta[B[i2++]] ^ T9[B[i2++]] ^ T8[B[i2++]] ^ T7[B[i2++]] ^ T6[B[i2++]] ^ T5[B[i2++]] ^ T4[B[i2++]] ^ T3[B[i2++]] ^ T2[B[i2++]] ^ T1[B[i2++]] ^ T0[B[i2++]];
     L += 15;
-    while (i < L) C = C >>> 8 ^ T0[(C ^ B[i++]) & 255];
+    while (i2 < L) C = C >>> 8 ^ T0[(C ^ B[i2++]) & 255];
     return ~C;
   }
   function crc32_str(str, seed) {
     var C = seed ^ -1;
-    for (var i = 0, L = str.length, c = 0, d = 0; i < L; ) {
-      c = str.charCodeAt(i++);
+    for (var i2 = 0, L = str.length, c = 0, d = 0; i2 < L; ) {
+      c = str.charCodeAt(i2++);
       if (c < 128) {
         C = C >>> 8 ^ T0[(C ^ c) & 255];
       } else if (c < 2048) {
@@ -4414,7 +4414,7 @@ var CRC32 = /* @__PURE__ */ (function() {
         C = C >>> 8 ^ T0[(C ^ (128 | c & 63)) & 255];
       } else if (c >= 55296 && c < 57344) {
         c = (c & 1023) + 64;
-        d = str.charCodeAt(i++) & 1023;
+        d = str.charCodeAt(i2++) & 1023;
         C = C >>> 8 ^ T0[(C ^ (240 | c >> 8 & 7)) & 255];
         C = C >>> 8 ^ T0[(C ^ (128 | c >> 2 & 63)) & 255];
         C = C >>> 8 ^ T0[(C ^ (128 | d >> 6 & 15 | (c & 3) << 4)) & 255];
@@ -4441,9 +4441,9 @@ var CFB = /* @__PURE__ */ (function _CFB() {
   exports2.version = "1.2.2";
   function namecmp(l, r) {
     var L = l.split("/"), R = r.split("/");
-    for (var i2 = 0, c = 0, Z = Math.min(L.length, R.length); i2 < Z; ++i2) {
-      if (c = L[i2].length - R[i2].length) return c;
-      if (L[i2] != R[i2]) return L[i2] < R[i2] ? -1 : 1;
+    for (var i3 = 0, c = 0, Z = Math.min(L.length, R.length); i3 < Z; ++i3) {
+      if (c = L[i3].length - R[i3].length) return c;
+      if (L[i3] != R[i3]) return L[i3] < R[i3] ? -1 : 1;
     }
     return L.length - R.length;
   }
@@ -4636,52 +4636,52 @@ var CFB = /* @__PURE__ */ (function _CFB() {
   function sectorify(file, ssz) {
     var nsectors = Math.ceil(file.length / ssz) - 1;
     var sectors = [];
-    for (var i2 = 1; i2 < nsectors; ++i2) sectors[i2 - 1] = file.slice(i2 * ssz, (i2 + 1) * ssz);
+    for (var i3 = 1; i3 < nsectors; ++i3) sectors[i3 - 1] = file.slice(i3 * ssz, (i3 + 1) * ssz);
     sectors[nsectors - 1] = file.slice(nsectors * ssz);
     return sectors;
   }
   function build_full_paths(FI, FP, Paths) {
-    var i2 = 0, L = 0, R = 0, C = 0, j = 0, pl = Paths.length;
+    var i3 = 0, L = 0, R = 0, C = 0, j = 0, pl = Paths.length;
     var dad = [], q2 = [];
-    for (; i2 < pl; ++i2) {
-      dad[i2] = q2[i2] = i2;
-      FP[i2] = Paths[i2];
+    for (; i3 < pl; ++i3) {
+      dad[i3] = q2[i3] = i3;
+      FP[i3] = Paths[i3];
     }
     for (; j < q2.length; ++j) {
-      i2 = q2[j];
-      L = FI[i2].L;
-      R = FI[i2].R;
-      C = FI[i2].C;
-      if (dad[i2] === i2) {
-        if (L !== -1 && dad[L] !== L) dad[i2] = dad[L];
-        if (R !== -1 && dad[R] !== R) dad[i2] = dad[R];
+      i3 = q2[j];
+      L = FI[i3].L;
+      R = FI[i3].R;
+      C = FI[i3].C;
+      if (dad[i3] === i3) {
+        if (L !== -1 && dad[L] !== L) dad[i3] = dad[L];
+        if (R !== -1 && dad[R] !== R) dad[i3] = dad[R];
       }
-      if (C !== -1) dad[C] = i2;
-      if (L !== -1 && i2 != dad[i2]) {
-        dad[L] = dad[i2];
+      if (C !== -1) dad[C] = i3;
+      if (L !== -1 && i3 != dad[i3]) {
+        dad[L] = dad[i3];
         if (q2.lastIndexOf(L) < j) q2.push(L);
       }
-      if (R !== -1 && i2 != dad[i2]) {
-        dad[R] = dad[i2];
+      if (R !== -1 && i3 != dad[i3]) {
+        dad[R] = dad[i3];
         if (q2.lastIndexOf(R) < j) q2.push(R);
       }
     }
-    for (i2 = 1; i2 < pl; ++i2) if (dad[i2] === i2) {
-      if (R !== -1 && dad[R] !== R) dad[i2] = dad[R];
-      else if (L !== -1 && dad[L] !== L) dad[i2] = dad[L];
+    for (i3 = 1; i3 < pl; ++i3) if (dad[i3] === i3) {
+      if (R !== -1 && dad[R] !== R) dad[i3] = dad[R];
+      else if (L !== -1 && dad[L] !== L) dad[i3] = dad[L];
     }
-    for (i2 = 1; i2 < pl; ++i2) {
-      if (FI[i2].type === 0) continue;
-      j = i2;
+    for (i3 = 1; i3 < pl; ++i3) {
+      if (FI[i3].type === 0) continue;
+      j = i3;
       if (j != dad[j]) do {
         j = dad[j];
-        FP[i2] = FP[j] + "/" + FP[i2];
+        FP[i3] = FP[j] + "/" + FP[i3];
       } while (j !== 0 && -1 !== dad[j] && j != dad[j]);
-      dad[i2] = -1;
+      dad[i3] = -1;
     }
     FP[0] += "/";
-    for (i2 = 1; i2 < pl; ++i2) {
-      if (FI[i2].type !== 2) FP[i2] += "/";
+    for (i3 = 1; i3 < pl; ++i3) {
+      if (FI[i3].type !== 2) FP[i3] += "/";
     }
   }
   function get_mfat_entry(entry, payload, mini) {
@@ -4703,8 +4703,8 @@ var CFB = /* @__PURE__ */ (function _CFB() {
     } else if (idx !== -1) {
       var sector = sectors[idx], m = (ssz >>> 2) - 1;
       if (!sector) return;
-      for (var i2 = 0; i2 < m; ++i2) {
-        if ((q2 = __readInt32LE(sector, i2 * 4)) === ENDOFCHAIN) break;
+      for (var i3 = 0; i3 < m; ++i3) {
+        if ((q2 = __readInt32LE(sector, i3 * 4)) === ENDOFCHAIN) break;
         fat_addrs.push(q2);
       }
       if (cnt >= 1) sleuth_fat(__readInt32LE(sector, ssz - 4), cnt - 1, sectors, ssz, fat_addrs);
@@ -4729,10 +4729,10 @@ var CFB = /* @__PURE__ */ (function _CFB() {
   function make_sector_list(sectors, dir_start, fat_addrs, ssz) {
     var sl = sectors.length, sector_list = [];
     var chkd = [], buf = [], buf_chain = [];
-    var modulus = ssz - 1, i2 = 0, j = 0, k = 0, jj = 0;
-    for (i2 = 0; i2 < sl; ++i2) {
+    var modulus = ssz - 1, i3 = 0, j = 0, k = 0, jj = 0;
+    for (i3 = 0; i3 < sl; ++i3) {
       buf = [];
-      k = i2 + dir_start;
+      k = i3 + dir_start;
       if (k >= sl) k -= sl;
       if (chkd[k]) continue;
       buf_chain = [];
@@ -4756,11 +4756,11 @@ var CFB = /* @__PURE__ */ (function _CFB() {
   function read_directory(dir_start, sector_list, sectors, Paths, nmfs, files, FileIndex, mini) {
     var minifat_store = 0, pl = Paths.length ? 2 : 0;
     var sector = sector_list[dir_start].data;
-    var i2 = 0, namelen = 0, name;
-    for (; i2 < sector.length; i2 += 128) {
+    var i3 = 0, namelen = 0, name;
+    for (; i3 < sector.length; i3 += 128) {
       var blob = (
         /*::(*/
-        sector.slice(i2, i2 + 128)
+        sector.slice(i3, i3 + 128)
       );
       prep_blob(blob, 64);
       namelen = blob.read_shift(2);
@@ -4861,8 +4861,8 @@ var CFB = /* @__PURE__ */ (function _CFB() {
   function rebuild_cfb(cfb, f) {
     init_cfb(cfb);
     var gc = false, s = false;
-    for (var i2 = cfb.FullPaths.length - 1; i2 >= 0; --i2) {
-      var _file = cfb.FileIndex[i2];
+    for (var i3 = cfb.FullPaths.length - 1; i3 >= 0; --i3) {
+      var _file = cfb.FileIndex[i3];
       switch (_file.type) {
         case 0:
           if (s) gc = true;
@@ -4887,13 +4887,13 @@ var CFB = /* @__PURE__ */ (function _CFB() {
     var now = new Date(1987, 1, 19), j = 0;
     var fullPaths = Object.create ? /* @__PURE__ */ Object.create(null) : {};
     var data = [];
-    for (i2 = 0; i2 < cfb.FullPaths.length; ++i2) {
-      fullPaths[cfb.FullPaths[i2]] = true;
-      if (cfb.FileIndex[i2].type === 0) continue;
-      data.push([cfb.FullPaths[i2], cfb.FileIndex[i2]]);
+    for (i3 = 0; i3 < cfb.FullPaths.length; ++i3) {
+      fullPaths[cfb.FullPaths[i3]] = true;
+      if (cfb.FileIndex[i3].type === 0) continue;
+      data.push([cfb.FullPaths[i3], cfb.FileIndex[i3]]);
     }
-    for (i2 = 0; i2 < data.length; ++i2) {
-      var dad = dirname(data[i2][0]);
+    for (i3 = 0; i3 < data.length; ++i3) {
+      var dad = dirname(data[i3][0]);
       s = fullPaths[dad];
       while (!s) {
         while (dirname(dad) && !fullPaths[dirname(dad)]) dad = dirname(dad);
@@ -4906,39 +4906,39 @@ var CFB = /* @__PURE__ */ (function _CFB() {
           content: null
         }]);
         fullPaths[dad] = true;
-        dad = dirname(data[i2][0]);
+        dad = dirname(data[i3][0]);
         s = fullPaths[dad];
       }
     }
-    data.sort(function(x, y) {
-      return namecmp(x[0], y[0]);
+    data.sort(function(x2, y) {
+      return namecmp(x2[0], y[0]);
     });
     cfb.FullPaths = [];
     cfb.FileIndex = [];
-    for (i2 = 0; i2 < data.length; ++i2) {
-      cfb.FullPaths[i2] = data[i2][0];
-      cfb.FileIndex[i2] = data[i2][1];
+    for (i3 = 0; i3 < data.length; ++i3) {
+      cfb.FullPaths[i3] = data[i3][0];
+      cfb.FileIndex[i3] = data[i3][1];
     }
-    for (i2 = 0; i2 < data.length; ++i2) {
-      var elt = cfb.FileIndex[i2];
-      var nm = cfb.FullPaths[i2];
+    for (i3 = 0; i3 < data.length; ++i3) {
+      var elt = cfb.FileIndex[i3];
+      var nm = cfb.FullPaths[i3];
       elt.name = filename(nm).replace("/", "");
       elt.L = elt.R = elt.C = -(elt.color = 1);
       elt.size = elt.content ? elt.content.length : 0;
       elt.start = 0;
       elt.clsid = elt.clsid || HEADER_CLSID;
-      if (i2 === 0) {
+      if (i3 === 0) {
         elt.C = data.length > 1 ? 1 : -1;
         elt.size = 0;
         elt.type = 5;
       } else if (nm.slice(-1) == "/") {
-        for (j = i2 + 1; j < data.length; ++j) if (dirname(cfb.FullPaths[j]) == nm) break;
+        for (j = i3 + 1; j < data.length; ++j) if (dirname(cfb.FullPaths[j]) == nm) break;
         elt.C = j >= data.length ? -1 : j;
-        for (j = i2 + 1; j < data.length; ++j) if (dirname(cfb.FullPaths[j]) == dirname(nm)) break;
+        for (j = i3 + 1; j < data.length; ++j) if (dirname(cfb.FullPaths[j]) == dirname(nm)) break;
         elt.R = j >= data.length ? -1 : j;
         elt.type = 1;
       } else {
-        if (dirname(cfb.FullPaths[i2 + 1] || "") == dirname(nm)) elt.R = i2 + 1;
+        if (dirname(cfb.FullPaths[i3 + 1] || "") == dirname(nm)) elt.R = i3 + 1;
         elt.type = 2;
       }
     }
@@ -4953,8 +4953,8 @@ var CFB = /* @__PURE__ */ (function _CFB() {
     }
     var L = (function(cfb2) {
       var mini_size = 0, fat_size = 0;
-      for (var i3 = 0; i3 < cfb2.FileIndex.length; ++i3) {
-        var file2 = cfb2.FileIndex[i3];
+      for (var i4 = 0; i4 < cfb2.FileIndex.length; ++i4) {
+        var file2 = cfb2.FileIndex[i4];
         if (!file2.content) continue;
         var flen2 = file2.content.length;
         if (flen2 > 0) {
@@ -4975,16 +4975,16 @@ var CFB = /* @__PURE__ */ (function _CFB() {
       return L2;
     })(cfb);
     var o = new_buf(L[7] << 9);
-    var i2 = 0, T = 0;
+    var i3 = 0, T = 0;
     {
-      for (i2 = 0; i2 < 8; ++i2) o.write_shift(1, HEADER_SIG[i2]);
-      for (i2 = 0; i2 < 8; ++i2) o.write_shift(2, 0);
+      for (i3 = 0; i3 < 8; ++i3) o.write_shift(1, HEADER_SIG[i3]);
+      for (i3 = 0; i3 < 8; ++i3) o.write_shift(2, 0);
       o.write_shift(2, 62);
       o.write_shift(2, 3);
       o.write_shift(2, 65534);
       o.write_shift(2, 9);
       o.write_shift(2, 6);
-      for (i2 = 0; i2 < 3; ++i2) o.write_shift(2, 0);
+      for (i3 = 0; i3 < 3; ++i3) o.write_shift(2, 0);
       o.write_shift(4, 0);
       o.write_shift(4, L[2]);
       o.write_shift(4, L[0] + L[1] + L[2] + L[3] - 1);
@@ -4994,24 +4994,24 @@ var CFB = /* @__PURE__ */ (function _CFB() {
       o.write_shift(4, L[3]);
       o.write_shift(-4, L[1] ? L[0] - 1 : ENDOFCHAIN);
       o.write_shift(4, L[1]);
-      for (i2 = 0; i2 < 109; ++i2) o.write_shift(-4, i2 < L[2] ? L[1] + i2 : -1);
+      for (i3 = 0; i3 < 109; ++i3) o.write_shift(-4, i3 < L[2] ? L[1] + i3 : -1);
     }
     if (L[1]) {
       for (T = 0; T < L[1]; ++T) {
-        for (; i2 < 236 + T * 127; ++i2) o.write_shift(-4, i2 < L[2] ? L[1] + i2 : -1);
+        for (; i3 < 236 + T * 127; ++i3) o.write_shift(-4, i3 < L[2] ? L[1] + i3 : -1);
         o.write_shift(-4, T === L[1] - 1 ? ENDOFCHAIN : T + 1);
       }
     }
     var chainit = function(w) {
-      for (T += w; i2 < T - 1; ++i2) o.write_shift(-4, i2 + 1);
+      for (T += w; i3 < T - 1; ++i3) o.write_shift(-4, i3 + 1);
       if (w) {
-        ++i2;
+        ++i3;
         o.write_shift(-4, ENDOFCHAIN);
       }
     };
-    T = i2 = 0;
-    for (T += L[1]; i2 < T; ++i2) o.write_shift(-4, consts.DIFSECT);
-    for (T += L[2]; i2 < T; ++i2) o.write_shift(-4, consts.FATSECT);
+    T = i3 = 0;
+    for (T += L[1]; i3 < T; ++i3) o.write_shift(-4, consts.DIFSECT);
+    for (T += L[2]; i3 < T; ++i3) o.write_shift(-4, consts.FATSECT);
     chainit(L[3]);
     chainit(L[4]);
     var j = 0, flen = 0;
@@ -5026,7 +5026,7 @@ var CFB = /* @__PURE__ */ (function _CFB() {
     }
     chainit(L[6] + 7 >> 3);
     while (o.l & 511) o.write_shift(-4, consts.ENDOFCHAIN);
-    T = i2 = 0;
+    T = i3 = 0;
     for (j = 0; j < cfb.FileIndex.length; ++j) {
       file = cfb.FileIndex[j];
       if (!file.content) continue;
@@ -5036,17 +5036,17 @@ var CFB = /* @__PURE__ */ (function _CFB() {
       chainit(flen + 63 >> 6);
     }
     while (o.l & 511) o.write_shift(-4, consts.ENDOFCHAIN);
-    for (i2 = 0; i2 < L[4] << 2; ++i2) {
-      var nm = cfb.FullPaths[i2];
+    for (i3 = 0; i3 < L[4] << 2; ++i3) {
+      var nm = cfb.FullPaths[i3];
       if (!nm || nm.length === 0) {
         for (j = 0; j < 17; ++j) o.write_shift(4, 0);
         for (j = 0; j < 3; ++j) o.write_shift(4, -1);
         for (j = 0; j < 12; ++j) o.write_shift(4, 0);
         continue;
       }
-      file = cfb.FileIndex[i2];
-      if (i2 === 0) file.start = file.size ? file.start - 1 : ENDOFCHAIN;
-      var _nm = i2 === 0 && _opts.root || file.name;
+      file = cfb.FileIndex[i3];
+      if (i3 === 0) file.start = file.size ? file.start - 1 : ENDOFCHAIN;
+      var _nm = i3 === 0 && _opts.root || file.name;
       if (_nm.length > 31) {
         console.error("Name " + _nm + " will be truncated to " + _nm.slice(0, 31));
         _nm = _nm.slice(0, 31);
@@ -5070,8 +5070,8 @@ var CFB = /* @__PURE__ */ (function _CFB() {
       o.write_shift(4, file.size);
       o.write_shift(4, 0);
     }
-    for (i2 = 1; i2 < cfb.FileIndex.length; ++i2) {
-      file = cfb.FileIndex[i2];
+    for (i3 = 1; i3 < cfb.FileIndex.length; ++i3) {
+      file = cfb.FileIndex[i3];
       if (file.size >= 4096) {
         o.l = file.start + 1 << 9;
         if (has_buf && Buffer.isBuffer(file.content)) {
@@ -5083,8 +5083,8 @@ var CFB = /* @__PURE__ */ (function _CFB() {
         }
       }
     }
-    for (i2 = 1; i2 < cfb.FileIndex.length; ++i2) {
-      file = cfb.FileIndex[i2];
+    for (i3 = 1; i3 < cfb.FileIndex.length; ++i3) {
+      file = cfb.FileIndex[i3];
       if (file.size > 0 && file.size < 4096) {
         if (has_buf && Buffer.isBuffer(file.content)) {
           file.content.copy(o, o.l, 0, file.size);
@@ -5103,12 +5103,12 @@ var CFB = /* @__PURE__ */ (function _CFB() {
     return o;
   }
   function find(cfb, path) {
-    var UCFullPaths = cfb.FullPaths.map(function(x) {
-      return x.toUpperCase();
+    var UCFullPaths = cfb.FullPaths.map(function(x2) {
+      return x2.toUpperCase();
     });
-    var UCPaths = UCFullPaths.map(function(x) {
-      var y = x.split("/");
-      return y[y.length - (x.slice(-1) == "/" ? 2 : 1)];
+    var UCPaths = UCFullPaths.map(function(x2) {
+      var y = x2.split("/");
+      return y[y.length - (x2.slice(-1) == "/" ? 2 : 1)];
     });
     var k = false;
     if (path.charCodeAt(0) === 47) {
@@ -5155,7 +5155,7 @@ var CFB = /* @__PURE__ */ (function _CFB() {
   }
   function a2s2(o) {
     var out = new Array(o.length);
-    for (var i2 = 0; i2 < o.length; ++i2) out[i2] = String.fromCharCode(o[i2]);
+    for (var i3 = 0; i3 < o.length; ++i3) out[i3] = String.fromCharCode(o[i3]);
     return out.join("");
   }
   function write(cfb, options) {
@@ -5211,12 +5211,12 @@ var CFB = /* @__PURE__ */ (function _CFB() {
   var bitswap8 = use_typed_arrays ? new Uint8Array(1 << 8) : [];
   for (var q = 0; q < 1 << 8; ++q) bitswap8[q] = bit_swap_8(q);
   function bit_swap_n(n, b) {
-    var rev = bitswap8[n & 255];
-    if (b <= 8) return rev >>> 8 - b;
-    rev = rev << 8 | bitswap8[n >> 8 & 255];
-    if (b <= 16) return rev >>> 16 - b;
-    rev = rev << 8 | bitswap8[n >> 16 & 255];
-    return rev >>> 24 - b;
+    var rev2 = bitswap8[n & 255];
+    if (b <= 8) return rev2 >>> 8 - b;
+    rev2 = rev2 << 8 | bitswap8[n >> 8 & 255];
+    if (b <= 16) return rev2 >>> 16 - b;
+    rev2 = rev2 << 8 | bitswap8[n >> 16 & 255];
+    return rev2 >>> 24 - b;
   }
   function read_bits_2(buf, bl) {
     var w = bl & 7, h = bl >>> 3;
@@ -5282,17 +5282,17 @@ var CFB = /* @__PURE__ */ (function _CFB() {
     return bl + 16;
   }
   function realloc(b, sz) {
-    var L = b.length, M = 2 * L > sz ? 2 * L : sz + 5, i2 = 0;
+    var L = b.length, M = 2 * L > sz ? 2 * L : sz + 5, i3 = 0;
     if (L >= sz) return b;
     if (has_buf) {
       var o = new_unsafe_buf(M);
       if (b.copy) b.copy(o);
-      else for (; i2 < b.length; ++i2) o[i2] = b[i2];
+      else for (; i3 < b.length; ++i3) o[i3] = b[i3];
       return o;
     } else if (use_typed_arrays) {
       var a = new Uint8Array(M);
       if (a.set) a.set(b);
-      else for (; i2 < L; ++i2) a[i2] = b[i2];
+      else for (; i3 < L; ++i3) a[i3] = b[i3];
       return a;
     }
     b.length = M;
@@ -5300,34 +5300,34 @@ var CFB = /* @__PURE__ */ (function _CFB() {
   }
   function zero_fill_array(n) {
     var o = new Array(n);
-    for (var i2 = 0; i2 < n; ++i2) o[i2] = 0;
+    for (var i3 = 0; i3 < n; ++i3) o[i3] = 0;
     return o;
   }
   function build_tree(clens, cmap, MAX) {
-    var maxlen = 1, w = 0, i2 = 0, j = 0, ccode = 0, L = clens.length;
+    var maxlen = 1, w = 0, i3 = 0, j = 0, ccode = 0, L = clens.length;
     var bl_count = use_typed_arrays ? new Uint16Array(32) : zero_fill_array(32);
-    for (i2 = 0; i2 < 32; ++i2) bl_count[i2] = 0;
-    for (i2 = L; i2 < MAX; ++i2) clens[i2] = 0;
+    for (i3 = 0; i3 < 32; ++i3) bl_count[i3] = 0;
+    for (i3 = L; i3 < MAX; ++i3) clens[i3] = 0;
     L = clens.length;
     var ctree = use_typed_arrays ? new Uint16Array(L) : zero_fill_array(L);
-    for (i2 = 0; i2 < L; ++i2) {
-      bl_count[w = clens[i2]]++;
+    for (i3 = 0; i3 < L; ++i3) {
+      bl_count[w = clens[i3]]++;
       if (maxlen < w) maxlen = w;
-      ctree[i2] = 0;
+      ctree[i3] = 0;
     }
     bl_count[0] = 0;
-    for (i2 = 1; i2 <= maxlen; ++i2) bl_count[i2 + 16] = ccode = ccode + bl_count[i2 - 1] << 1;
-    for (i2 = 0; i2 < L; ++i2) {
-      ccode = clens[i2];
-      if (ccode != 0) ctree[i2] = bl_count[ccode + 16]++;
+    for (i3 = 1; i3 <= maxlen; ++i3) bl_count[i3 + 16] = ccode = ccode + bl_count[i3 - 1] << 1;
+    for (i3 = 0; i3 < L; ++i3) {
+      ccode = clens[i3];
+      if (ccode != 0) ctree[i3] = bl_count[ccode + 16]++;
     }
     var cleni = 0;
-    for (i2 = 0; i2 < L; ++i2) {
-      cleni = clens[i2];
+    for (i3 = 0; i3 < L; ++i3) {
+      cleni = clens[i3];
       if (cleni != 0) {
-        ccode = bit_swap_n(ctree[i2], maxlen) >> maxlen - cleni;
+        ccode = bit_swap_n(ctree[i3], maxlen) >> maxlen - cleni;
         for (j = (1 << maxlen + 4 - cleni) - 1; j >= 0; --j)
-          cmap[ccode | j << cleni] = cleni & 15 | i2 << 4;
+          cmap[ccode | j << cleni] = cleni & 15 | i3 << 4;
       }
     }
     return maxlen;
@@ -5335,20 +5335,20 @@ var CFB = /* @__PURE__ */ (function _CFB() {
   var fix_lmap = use_typed_arrays ? new Uint16Array(512) : zero_fill_array(512);
   var fix_dmap = use_typed_arrays ? new Uint16Array(32) : zero_fill_array(32);
   if (!use_typed_arrays) {
-    for (var i = 0; i < 512; ++i) fix_lmap[i] = 0;
-    for (i = 0; i < 32; ++i) fix_dmap[i] = 0;
+    for (var i2 = 0; i2 < 512; ++i2) fix_lmap[i2] = 0;
+    for (i2 = 0; i2 < 32; ++i2) fix_dmap[i2] = 0;
   }
   (function() {
     var dlens = [];
-    var i2 = 0;
-    for (; i2 < 32; i2++) dlens.push(5);
+    var i3 = 0;
+    for (; i3 < 32; i3++) dlens.push(5);
     build_tree(dlens, fix_dmap, 32);
     var clens = [];
-    i2 = 0;
-    for (; i2 <= 143; i2++) clens.push(8);
-    for (; i2 <= 255; i2++) clens.push(9);
-    for (; i2 <= 279; i2++) clens.push(7);
-    for (; i2 <= 287; i2++) clens.push(8);
+    i3 = 0;
+    for (; i3 <= 143; i3++) clens.push(8);
+    for (; i3 <= 255; i3++) clens.push(9);
+    for (; i3 <= 279; i3++) clens.push(7);
+    for (; i3 <= 287; i3++) clens.push(8);
     build_tree(clens, fix_lmap, 288);
   })();
   var _deflateRaw = /* @__PURE__ */ (function _deflateRawIIFE() {
@@ -5473,22 +5473,22 @@ var CFB = /* @__PURE__ */ (function _CFB() {
     var bl_count = use_typed_arrays ? new Uint8Array(8) : zero_fill_array(8);
     var next_code = use_typed_arrays ? new Uint8Array(8) : zero_fill_array(8);
     var L = clens.length;
-    for (var i2 = 0; i2 < _HCLEN; ++i2) {
-      clens[CLEN_ORDER[i2]] = w = read_bits_3(data, boff);
+    for (var i3 = 0; i3 < _HCLEN; ++i3) {
+      clens[CLEN_ORDER[i3]] = w = read_bits_3(data, boff);
       if (maxlen < w) maxlen = w;
       bl_count[w]++;
       boff += 3;
     }
     var ccode = 0;
     bl_count[0] = 0;
-    for (i2 = 1; i2 <= maxlen; ++i2) next_code[i2] = ccode = ccode + bl_count[i2 - 1] << 1;
-    for (i2 = 0; i2 < L; ++i2) if ((ccode = clens[i2]) != 0) ctree[i2] = next_code[ccode]++;
+    for (i3 = 1; i3 <= maxlen; ++i3) next_code[i3] = ccode = ccode + bl_count[i3 - 1] << 1;
+    for (i3 = 0; i3 < L; ++i3) if ((ccode = clens[i3]) != 0) ctree[i3] = next_code[ccode]++;
     var cleni = 0;
-    for (i2 = 0; i2 < L; ++i2) {
-      cleni = clens[i2];
+    for (i3 = 0; i3 < L; ++i3) {
+      cleni = clens[i3];
       if (cleni != 0) {
-        ccode = bitswap8[ctree[i2]] >> 8 - cleni;
-        for (var j = (1 << 7 - cleni) - 1; j >= 0; --j) dyn_cmap[ccode | j << cleni] = cleni & 7 | i2 << 3;
+        ccode = bitswap8[ctree[i3]] >> 8 - cleni;
+        for (var j = (1 << 7 - cleni) - 1; j >= 0; --j) dyn_cmap[ccode | j << cleni] = cleni & 7 | i3 << 3;
       }
     }
     var hcodes = [];
@@ -5520,8 +5520,8 @@ var CFB = /* @__PURE__ */ (function _CFB() {
       }
     }
     var h1 = hcodes.slice(0, _HLIT), h2 = hcodes.slice(_HLIT);
-    for (i2 = _HLIT; i2 < 286; ++i2) h1[i2] = 0;
-    for (i2 = _HDIST; i2 < 30; ++i2) h2[i2] = 0;
+    for (i3 = _HLIT; i3 < 286; ++i3) h1[i3] = 0;
+    for (i3 = _HDIST; i3 < 30; ++i3) h2[i3] = 0;
     dyn_len_1 = build_tree(h1, dyn_lmap, 286);
     dyn_len_2 = build_tree(h2, dyn_dmap, 30);
     return boff;
@@ -5629,15 +5629,15 @@ var CFB = /* @__PURE__ */ (function _CFB() {
       FullPaths
     };
     init_cfb(o, { root: options.root });
-    var i2 = blob.length - 4;
-    while ((blob[i2] != 80 || blob[i2 + 1] != 75 || blob[i2 + 2] != 5 || blob[i2 + 3] != 6) && i2 >= 0) --i2;
-    blob.l = i2 + 4;
+    var i3 = blob.length - 4;
+    while ((blob[i3] != 80 || blob[i3 + 1] != 75 || blob[i3 + 2] != 5 || blob[i3 + 3] != 6) && i3 >= 0) --i3;
+    blob.l = i3 + 4;
     blob.l += 4;
     var fcnt = blob.read_shift(2);
     blob.l += 6;
     var start_cd = blob.read_shift(4);
     blob.l = start_cd;
-    for (i2 = 0; i2 < fcnt; ++i2) {
+    for (i3 = 0; i3 < fcnt; ++i3) {
       blob.l += 20;
       var csz = blob.read_shift(4);
       var usz = blob.read_shift(4);
@@ -5669,13 +5669,13 @@ var CFB = /* @__PURE__ */ (function _CFB() {
     var meth = blob.read_shift(2);
     var date = parse_dos_date(blob);
     if (flags & 8257) throw new Error("Unsupported ZIP encryption");
-    var crc32 = blob.read_shift(4);
+    var crc322 = blob.read_shift(4);
     var _csz = blob.read_shift(4);
     var _usz = blob.read_shift(4);
     var namelen = blob.read_shift(2);
     var efsz = blob.read_shift(2);
     var name = "";
-    for (var i2 = 0; i2 < namelen; ++i2) name += String.fromCharCode(blob[blob.l++]);
+    for (var i3 = 0; i3 < namelen; ++i3) name += String.fromCharCode(blob[blob.l++]);
     if (efsz) {
       var ef = parse_extra_field(
         /*::(*/
@@ -5706,9 +5706,9 @@ var CFB = /* @__PURE__ */ (function _CFB() {
     }
     var wrn = false;
     if (flags & 8) {
-      crc32 = blob.read_shift(4);
-      if (crc32 == 134695760) {
-        crc32 = blob.read_shift(4);
+      crc322 = blob.read_shift(4);
+      if (crc322 == 134695760) {
+        crc322 = blob.read_shift(4);
         wrn = true;
       }
       _csz = blob.read_shift(4);
@@ -5725,14 +5725,14 @@ var CFB = /* @__PURE__ */ (function _CFB() {
     var method = _opts.compression ? 8 : 0, flags = 0;
     var desc = false;
     if (desc) flags |= 8;
-    var i2 = 0, j = 0;
+    var i3 = 0, j = 0;
     var start_cd = 0, fcnt = 0;
     var root = cfb.FullPaths[0], fp = root, fi = cfb.FileIndex[0];
     var crcs = [];
     var sz_cd = 0;
-    for (i2 = 1; i2 < cfb.FullPaths.length; ++i2) {
-      fp = cfb.FullPaths[i2].slice(root.length);
-      fi = cfb.FileIndex[i2];
+    for (i3 = 1; i3 < cfb.FullPaths.length; ++i3) {
+      fp = cfb.FullPaths[i3].slice(root.length);
+      fi = cfb.FileIndex[i3];
       if (!fi.size || !fi.content || Array.isArray(fi.content) && fi.content.length == 0 || fp == "Sh33tJ5") continue;
       var start = start_cd;
       var namebuf = new_buf(fp.length);
@@ -5839,7 +5839,7 @@ var CFB = /* @__PURE__ */ (function _CFB() {
   function write_base64_76(bstr) {
     var data = Base64_encode(bstr);
     var o = [];
-    for (var i2 = 0; i2 < data.length; i2 += 76) o.push(data.slice(i2, i2 + 76));
+    for (var i3 = 0; i3 < data.length; i3 += 76) o.push(data.slice(i3, i3 + 76));
     return o.join("\r\n") + "\r\n";
   }
   function write_quoted_printable(text) {
@@ -5857,15 +5857,15 @@ var CFB = /* @__PURE__ */ (function _CFB() {
         o.push("");
         continue;
       }
-      for (var i2 = 0; i2 < str.length; ) {
+      for (var i3 = 0; i3 < str.length; ) {
         var end = 76;
-        var tmp = str.slice(i2, i2 + end);
+        var tmp = str.slice(i3, i3 + end);
         if (tmp.charAt(end - 1) == "=") end--;
         else if (tmp.charAt(end - 2) == "=") end -= 2;
         else if (tmp.charAt(end - 3) == "=") end -= 3;
-        tmp = str.slice(i2, i2 + end);
-        i2 += end;
-        if (i2 < str.length) tmp += "=";
+        tmp = str.slice(i3, i3 + end);
+        i3 += end;
+        if (i3 < str.length) tmp += "=";
         o.push(tmp);
       }
     }
@@ -5963,9 +5963,9 @@ var CFB = /* @__PURE__ */ (function _CFB() {
       ""
     ];
     var root = cfb.FullPaths[0], fp = root, fi = cfb.FileIndex[0];
-    for (var i2 = 1; i2 < cfb.FullPaths.length; ++i2) {
-      fp = cfb.FullPaths[i2].slice(root.length);
-      fi = cfb.FileIndex[i2];
+    for (var i3 = 1; i3 < cfb.FullPaths.length; ++i3) {
+      fp = cfb.FullPaths[i3].slice(root.length);
+      fi = cfb.FileIndex[i3];
       if (!fi.size || !fi.content || fp == "Sh33tJ5") continue;
       fp = fp.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7E-\xFF]/g, function(c) {
         return "_x" + c.charCodeAt(0).toString(16) + "_";
@@ -6084,12 +6084,12 @@ function read_binary(path) {
 }
 function keys(o) {
   var ks = Object.keys(o), o2 = [];
-  for (var i = 0; i < ks.length; ++i) if (Object.prototype.hasOwnProperty.call(o, ks[i])) o2.push(ks[i]);
+  for (var i2 = 0; i2 < ks.length; ++i2) if (Object.prototype.hasOwnProperty.call(o, ks[i2])) o2.push(ks[i2]);
   return o2;
 }
 function evert(obj) {
   var o = [], K = keys(obj);
-  for (var i = 0; i !== K.length; ++i) o[obj[K[i]]] = K[i];
+  for (var i2 = 0; i2 !== K.length; ++i2) o[obj[K[i2]]] = K[i2];
   return o;
 }
 var dnthresh = /* @__PURE__ */ Date.UTC(1899, 11, 30, 0, 0, 0);
@@ -6114,13 +6114,13 @@ function parse_isodur(s) {
   var sec = 0, mt = 0, time = false;
   var m = s.match(/P([0-9\.]+Y)?([0-9\.]+M)?([0-9\.]+D)?T([0-9\.]+H)?([0-9\.]+M)?([0-9\.]+S)?/);
   if (!m) throw new Error("|" + s + "| is not an ISO8601 Duration");
-  for (var i = 1; i != m.length; ++i) {
-    if (!m[i]) continue;
+  for (var i2 = 1; i2 != m.length; ++i2) {
+    if (!m[i2]) continue;
     mt = 1;
-    if (i > 3) time = true;
-    switch (m[i].slice(m[i].length - 1)) {
+    if (i2 > 3) time = true;
+    switch (m[i2].slice(m[i2].length - 1)) {
       case "Y":
-        throw new Error("Unsupported ISO Duration Field: " + m[i].slice(m[i].length - 1));
+        throw new Error("Unsupported ISO Duration Field: " + m[i2].slice(m[i2].length - 1));
       case "D":
         mt *= 24;
       /* falls through */
@@ -6134,7 +6134,7 @@ function parse_isodur(s) {
       case "S":
         break;
     }
-    sec += mt * parseInt(m[i], 10);
+    sec += mt * parseInt(m[i2], 10);
   }
   return sec;
 }
@@ -6165,7 +6165,7 @@ function cc2str(arr, debomit) {
       if (arr[0] == 255 && arr[1] == 254) return utf8write(new TextDecoder("utf-16le").decode(arr.slice(2)));
       if (arr[0] == 254 && arr[1] == 255) return utf8write(new TextDecoder("utf-16be").decode(arr.slice(2)));
     }
-    var rev = {
+    var rev2 = {
       "\u20AC": "\x80",
       "\u201A": "\x82",
       "\u0192": "\x83",
@@ -6196,20 +6196,20 @@ function cc2str(arr, debomit) {
     };
     if (Array.isArray(arr)) arr = new Uint8Array(arr);
     return new TextDecoder("latin1").decode(arr).replace(/[€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ]/g, function(c) {
-      return rev[c] || c;
+      return rev2[c] || c;
     });
   } catch (e) {
   }
-  var o = [], i = 0;
+  var o = [], i2 = 0;
   try {
-    for (i = 0; i < arr.length - 65536; i += 65536) o.push(String.fromCharCode.apply(0, arr.slice(i, i + 65536)));
-    o.push(String.fromCharCode.apply(0, arr.slice(i)));
+    for (i2 = 0; i2 < arr.length - 65536; i2 += 65536) o.push(String.fromCharCode.apply(0, arr.slice(i2, i2 + 65536)));
+    o.push(String.fromCharCode.apply(0, arr.slice(i2)));
   } catch (e) {
     try {
-      for (; i < arr.length - 16384; i += 16384) o.push(String.fromCharCode.apply(0, arr.slice(i, i + 16384)));
-      o.push(String.fromCharCode.apply(0, arr.slice(i)));
+      for (; i2 < arr.length - 16384; i2 += 16384) o.push(String.fromCharCode.apply(0, arr.slice(i2, i2 + 16384)));
+      o.push(String.fromCharCode.apply(0, arr.slice(i2)));
     } catch (e2) {
-      for (; i != arr.length; ++i) o.push(String.fromCharCode(arr[i]));
+      for (; i2 != arr.length; ++i2) o.push(String.fromCharCode(arr[i2]));
     }
   }
   return o.join("");
@@ -6290,9 +6290,9 @@ var split_regex = /* @__PURE__ */ (function() {
   return function split_regex2(str, re, def) {
     if (safe_split_regex || typeof re == "string") return str.split(re);
     var p = str.split(re), o = [p[0]];
-    for (var i = 1; i < p.length; ++i) {
+    for (var i2 = 1; i2 < p.length; ++i2) {
       o.push(def);
-      o.push(p[i]);
+      o.push(p[i2]);
     }
     return o;
   };
@@ -6341,10 +6341,10 @@ function str_match_xml(str, tag) {
   if (si === -1) return null;
   var sf = str.indexOf(">", si + tag.length);
   if (sf === -1) return null;
-  var et = "</" + tag + ">";
-  var ei = str.indexOf(et, sf);
+  var et2 = "</" + tag + ">";
+  var ei = str.indexOf(et2, sf);
   if (ei == -1) return null;
-  return [str.slice(si, ei + et.length), str.slice(sf + 1, ei)];
+  return [str.slice(si, ei + et2.length), str.slice(sf + 1, ei)];
 }
 var str_match_xml_ns = /* @__PURE__ */ (function() {
   var str_match_xml_ns_cache = {};
@@ -6466,9 +6466,9 @@ function getdata(data) {
 function safegetzipfile(zip, file) {
   var k = zip.FullPaths || keys(zip.files);
   var f = file.toLowerCase().replace(/[\/]/g, "\\"), g = f.replace(/\\/g, "/");
-  for (var i = 0; i < k.length; ++i) {
-    var n = k[i].replace(/^Root Entry[\/]/, "").toLowerCase();
-    if (f == n || g == n) return zip.files ? zip.files[k[i]] : zip.FileIndex[i];
+  for (var i2 = 0; i2 < k.length; ++i2) {
+    var n = k[i2].replace(/^Root Entry[\/]/, "").toLowerCase();
+    if (f == n || g == n) return zip.files ? zip.files[k[i2]] : zip.FileIndex[i2];
   }
   return null;
 }
@@ -6506,7 +6506,7 @@ function getzipbin(zip, file, safe) {
 }
 function zipentries(zip) {
   var k = zip.FullPaths || keys(zip.files), o = [];
-  for (var i = 0; i < k.length; ++i) if (k[i].slice(-1) != "/") o.push(k[i].replace(/^Root Entry[\/]/, ""));
+  for (var i2 = 0; i2 < k.length; ++i2) if (k[i2].slice(-1) != "/") o.push(k[i2].replace(/^Root Entry[\/]/, ""));
   return o.sort();
 }
 function zip_add_file(zip, path, content) {
@@ -6560,9 +6560,9 @@ function parsexmltag(tag, skip_root, skip_LC) {
   for (; eq !== tag.length; ++eq) if ((c = tag.charCodeAt(eq)) === 32 || c === 10 || c === 13) break;
   if (!skip_root) z[0] = tag.slice(0, eq);
   if (eq === tag.length) return z;
-  var m = tag.match(attregexg), j = 0, v = "", i = 0, q = "", cc = "", quot = 1;
-  if (m) for (i = 0; i != m.length; ++i) {
-    cc = m[i].slice(1);
+  var m = tag.match(attregexg), j = 0, v = "", i2 = 0, q = "", cc = "", quot = 1;
+  if (m) for (i2 = 0; i2 != m.length; ++i2) {
+    cc = m[i2].slice(1);
     for (c = 0; c != cc.length; ++c) if (cc.charCodeAt(c) === 61) break;
     q = cc.slice(0, c).trim();
     while (cc.charCodeAt(c + 1) == 32) ++c;
@@ -6588,9 +6588,9 @@ function parsexmltagraw(tag, skip_root, skip_LC) {
   for (; eq !== tag.length; ++eq) if ((c = tag.charCodeAt(eq)) === 32 || c === 10 || c === 13) break;
   if (!skip_root) z[0] = tag.slice(0, eq);
   if (eq === tag.length) return z;
-  var m = tag.match(attregexg), j = 0, v = "", i = 0, q = "", cc = "", quot = 1;
-  if (m) for (i = 0; i != m.length; ++i) {
-    cc = m[i].slice(1);
+  var m = tag.match(attregexg), j = 0, v = "", i2 = 0, q = "", cc = "", quot = 1;
+  if (m) for (i2 = 0; i2 != m.length; ++i2) {
+    cc = m[i2].slice(1);
     for (c = 0; c != cc.length; ++c) if (cc.charCodeAt(c) === 61) break;
     q = cc.slice(0, c).trim();
     while (cc.charCodeAt(c + 1) == 32) ++c;
@@ -6602,8 +6602,8 @@ function parsexmltagraw(tag, skip_root, skip_LC) {
   }
   return z;
 }
-function strip_ns(x) {
-  return x.replace(nsregex2, "<$1");
+function strip_ns(x2) {
+  return x2.replace(nsregex2, "<$1");
 }
 var encodings = {
   "&quot;": '"',
@@ -6616,14 +6616,14 @@ var rencoding = /* @__PURE__ */ evert(encodings);
 var unescapexml = /* @__PURE__ */ (function() {
   var encregex = /&(?:quot|apos|gt|lt|amp|#x?([\da-fA-F]+));/ig, coderegex = /_x([\da-fA-F]{4})_/ig;
   function raw_unescapexml(text) {
-    var s = text + "", i = s.indexOf("<![CDATA[");
-    if (i == -1) return s.replace(encregex, function($$, $1) {
+    var s = text + "", i2 = s.indexOf("<![CDATA[");
+    if (i2 == -1) return s.replace(encregex, function($$, $1) {
       return encodings[$$] || String.fromCharCode(parseInt($1, $$.indexOf("x") > -1 ? 16 : 10)) || $$;
     }).replace(coderegex, function(m, c) {
       return String.fromCharCode(parseInt(c, 16));
     });
     var j = s.indexOf("]]>");
-    return raw_unescapexml(s.slice(0, i)) + s.slice(i + 9, j) + raw_unescapexml(s.slice(j + 3));
+    return raw_unescapexml(s.slice(0, i2)) + s.slice(i2 + 9, j) + raw_unescapexml(s.slice(j + 3));
   }
   return function unescapexml2(text, xlsx) {
     var out = raw_unescapexml(text);
@@ -6665,26 +6665,26 @@ function parsexmlbool(value) {
   return false;
 }
 function utf8reada(orig) {
-  var out = "", i = 0, c = 0, d = 0, e = 0, f = 0, w = 0;
-  while (i < orig.length) {
-    c = orig.charCodeAt(i++);
+  var out = "", i2 = 0, c = 0, d = 0, e = 0, f = 0, w = 0;
+  while (i2 < orig.length) {
+    c = orig.charCodeAt(i2++);
     if (c < 128) {
       out += String.fromCharCode(c);
       continue;
     }
-    d = orig.charCodeAt(i++);
+    d = orig.charCodeAt(i2++);
     if (c > 191 && c < 224) {
       f = (c & 31) << 6;
       f |= d & 63;
       out += String.fromCharCode(f);
       continue;
     }
-    e = orig.charCodeAt(i++);
+    e = orig.charCodeAt(i2++);
     if (c < 240) {
       out += String.fromCharCode((c & 15) << 12 | (d & 63) << 6 | e & 63);
       continue;
     }
-    f = orig.charCodeAt(i++);
+    f = orig.charCodeAt(i2++);
     w = ((c & 7) << 18 | (d & 63) << 12 | (e & 63) << 6 | f & 63) - 65536;
     out += String.fromCharCode(55296 + (w >>> 10 & 1023));
     out += String.fromCharCode(56320 + (w & 1023));
@@ -6692,19 +6692,19 @@ function utf8reada(orig) {
   return out;
 }
 function utf8readb(data) {
-  var out = new_raw_buf(2 * data.length), w, i, j = 1, k = 0, ww = 0, c;
-  for (i = 0; i < data.length; i += j) {
+  var out = new_raw_buf(2 * data.length), w, i2, j = 1, k = 0, ww = 0, c;
+  for (i2 = 0; i2 < data.length; i2 += j) {
     j = 1;
-    if ((c = data.charCodeAt(i)) < 128) w = c;
+    if ((c = data.charCodeAt(i2)) < 128) w = c;
     else if (c < 224) {
-      w = (c & 31) * 64 + (data.charCodeAt(i + 1) & 63);
+      w = (c & 31) * 64 + (data.charCodeAt(i2 + 1) & 63);
       j = 2;
     } else if (c < 240) {
-      w = (c & 15) * 4096 + (data.charCodeAt(i + 1) & 63) * 64 + (data.charCodeAt(i + 2) & 63);
+      w = (c & 15) * 4096 + (data.charCodeAt(i2 + 1) & 63) * 64 + (data.charCodeAt(i2 + 2) & 63);
       j = 3;
     } else {
       j = 4;
-      w = (c & 7) * 262144 + (data.charCodeAt(i + 1) & 63) * 4096 + (data.charCodeAt(i + 2) & 63) * 64 + (data.charCodeAt(i + 3) & 63);
+      w = (c & 7) * 262144 + (data.charCodeAt(i2 + 1) & 63) * 4096 + (data.charCodeAt(i2 + 2) & 63) * 64 + (data.charCodeAt(i2 + 3) & 63);
       w -= 65536;
       ww = 55296 + (w >>> 10 & 1023);
       w = 56320 + (w & 1023);
@@ -6727,9 +6727,9 @@ var utf8read = has_buf && (/* @__PURE__ */ utf8readc(utf8corpus) == /* @__PURE__
 var utf8write = has_buf ? function(data) {
   return Buffer_from(data, "utf8").toString("binary");
 } : function(orig) {
-  var out = [], i = 0, c = 0, d = 0;
-  while (i < orig.length) {
-    c = orig.charCodeAt(i++);
+  var out = [], i2 = 0, c = 0, d = 0;
+  while (i2 < orig.length) {
+    c = orig.charCodeAt(i2++);
     switch (true) {
       case c < 128:
         out.push(String.fromCharCode(c));
@@ -6740,7 +6740,7 @@ var utf8write = has_buf ? function(data) {
         break;
       case (c >= 55296 && c < 57344):
         c -= 55296;
-        d = orig.charCodeAt(i++) - 56320 + (c << 10);
+        d = orig.charCodeAt(i2++) - 56320 + (c << 10);
         out.push(String.fromCharCode(240 + (d >> 18 & 7)));
         out.push(String.fromCharCode(144 + (d >> 12 & 63)));
         out.push(String.fromCharCode(128 + (d >> 6 & 63)));
@@ -6763,12 +6763,12 @@ var htmldecode = /* @__PURE__ */ (function() {
     ["gt", ">"],
     ["lt", "<"],
     ["amp", "&"]
-  ].map(function(x) {
-    return [new RegExp("&" + x[0] + ";", "ig"), x[1]];
+  ].map(function(x2) {
+    return [new RegExp("&" + x2[0] + ";", "ig"), x2[1]];
   });
   return function htmldecode2(str) {
     var o = str.replace(/^[\t\n\r ]+/, "").replace(/(^|[^\t\n\r ])[\t\n\r ]+$/, "$1").replace(/>\s+/g, ">").replace(/\b\s+</g, "<").replace(/[\t\n\r ]+/g, " ").replace(/<\s*[bB][rR]\s*\/?>/g, "\n").replace(/<[^<>]*>/g, "");
-    for (var i = 0; i < entities.length; ++i) o = o.replace(entities[i][0], entities[i][1]);
+    for (var i2 = 0; i2 < entities.length; ++i2) o = o.replace(entities[i2][0], entities[i2][1]);
     return o;
   };
 })();
@@ -6782,8 +6782,8 @@ function parseVector(data, opts) {
     if (opts.WTF) throw new Error("unexpected vector length " + matches.length + " != " + h.size);
     return res;
   }
-  matches.forEach(function(x) {
-    var v = x.replace(vtvregex, "").match(vtmregex);
+  matches.forEach(function(x2) {
+    var v = x2.replace(vtvregex, "").match(vtmregex);
     if (v) res.push({ v: utf8read(v[2]), t: v[1] });
   });
   return res;
@@ -6832,7 +6832,7 @@ function read_double_le(b, idx) {
   var s = 1 - 2 * (b[idx + 7] >>> 7);
   var e = ((b[idx + 7] & 127) << 4) + (b[idx + 6] >>> 4 & 15);
   var m = b[idx + 6] & 15;
-  for (var i = 5; i >= 0; --i) m = m * 256 + b[idx + i];
+  for (var i2 = 5; i2 >= 0; --i2) m = m * 256 + b[idx + i2];
   if (e == 2047) return m == 0 ? s * Infinity : NaN;
   if (e == 0) e = -1022;
   else {
@@ -6858,23 +6858,23 @@ function write_double_le(b, v, idx) {
       e += 1023;
     }
   }
-  for (var i = 0; i <= 5; ++i, m /= 256) b[idx + i] = m & 255;
+  for (var i2 = 0; i2 <= 5; ++i2, m /= 256) b[idx + i2] = m & 255;
   b[idx + 6] = (e & 15) << 4 | m & 15;
   b[idx + 7] = e >> 4 | bs;
 }
 var ___toBuffer = function(bufs) {
-  var x = [], w = 10240;
-  for (var i = 0; i < bufs[0].length; ++i) if (bufs[0][i]) for (var j = 0, L = bufs[0][i].length; j < L; j += w) x.push.apply(x, bufs[0][i].slice(j, j + w));
-  return x;
+  var x2 = [], w = 10240;
+  for (var i2 = 0; i2 < bufs[0].length; ++i2) if (bufs[0][i2]) for (var j = 0, L = bufs[0][i2].length; j < L; j += w) x2.push.apply(x2, bufs[0][i2].slice(j, j + w));
+  return x2;
 };
 var __toBuffer = has_buf ? function(bufs) {
-  return bufs[0].length > 0 && Buffer.isBuffer(bufs[0][0]) ? Buffer.concat(bufs[0].map(function(x) {
-    return Buffer.isBuffer(x) ? x : Buffer_from(x);
+  return bufs[0].length > 0 && Buffer.isBuffer(bufs[0][0]) ? Buffer.concat(bufs[0].map(function(x2) {
+    return Buffer.isBuffer(x2) ? x2 : Buffer_from(x2);
   })) : ___toBuffer(bufs);
 } : ___toBuffer;
 var ___utf16le = function(b, s, e) {
   var ss = [];
-  for (var i = s; i < e; i += 2) ss.push(String.fromCharCode(__readUInt16LE(b, i)));
+  for (var i2 = s; i2 < e; i2 += 2) ss.push(String.fromCharCode(__readUInt16LE(b, i2)));
   return ss.join("").replace(chr0, "");
 };
 var __utf16le = has_buf ? function(b, s, e) {
@@ -6883,7 +6883,7 @@ var __utf16le = has_buf ? function(b, s, e) {
 } : ___utf16le;
 var ___hexlify = function(b, s, l) {
   var ss = [];
-  for (var i = s; i < s + l; ++i) ss.push(("0" + b[i].toString(16)).slice(-2));
+  for (var i2 = s; i2 < s + l; ++i2) ss.push(("0" + b[i2].toString(16)).slice(-2));
   return ss.join("");
 };
 var __hexlify = has_buf ? function(b, s, l) {
@@ -6891,35 +6891,35 @@ var __hexlify = has_buf ? function(b, s, l) {
 } : ___hexlify;
 var ___utf8 = function(b, s, e) {
   var ss = [];
-  for (var i = s; i < e; i++) ss.push(String.fromCharCode(__readUInt8(b, i)));
+  for (var i2 = s; i2 < e; i2++) ss.push(String.fromCharCode(__readUInt8(b, i2)));
   return ss.join("");
 };
 var __utf8 = has_buf ? function utf8_b(b, s, e) {
   return Buffer.isBuffer(b) ? b.toString("utf8", s, e) : ___utf8(b, s, e);
 } : ___utf8;
-var ___lpstr = function(b, i) {
-  var len = __readUInt32LE(b, i);
-  return len > 0 ? __utf8(b, i + 4, i + 4 + len - 1) : "";
+var ___lpstr = function(b, i2) {
+  var len = __readUInt32LE(b, i2);
+  return len > 0 ? __utf8(b, i2 + 4, i2 + 4 + len - 1) : "";
 };
 var __lpstr = ___lpstr;
-var ___cpstr = function(b, i) {
-  var len = __readUInt32LE(b, i);
-  return len > 0 ? __utf8(b, i + 4, i + 4 + len - 1) : "";
+var ___cpstr = function(b, i2) {
+  var len = __readUInt32LE(b, i2);
+  return len > 0 ? __utf8(b, i2 + 4, i2 + 4 + len - 1) : "";
 };
 var __cpstr = ___cpstr;
-var ___lpwstr = function(b, i) {
-  var len = 2 * __readUInt32LE(b, i);
-  return len > 0 ? __utf8(b, i + 4, i + 4 + len - 1) : "";
+var ___lpwstr = function(b, i2) {
+  var len = 2 * __readUInt32LE(b, i2);
+  return len > 0 ? __utf8(b, i2 + 4, i2 + 4 + len - 1) : "";
 };
 var __lpwstr = ___lpwstr;
-var ___lpp4 = function lpp4_(b, i) {
-  var len = __readUInt32LE(b, i);
-  return len > 0 ? __utf16le(b, i + 4, i + 4 + len) : "";
+var ___lpp4 = function lpp4_(b, i2) {
+  var len = __readUInt32LE(b, i2);
+  return len > 0 ? __utf16le(b, i2 + 4, i2 + 4 + len) : "";
 };
 var __lpp4 = ___lpp4;
-var ___8lpp4 = function(b, i) {
-  var len = __readUInt32LE(b, i);
-  return len > 0 ? __utf8(b, i + 4, i + 4 + len) : "";
+var ___8lpp4 = function(b, i2) {
+  var len = __readUInt32LE(b, i2);
+  return len > 0 ? __utf8(b, i2 + 4, i2 + 4 + len) : "";
 };
 var __8lpp4 = ___8lpp4;
 var ___double = function(b, idx) {
@@ -6930,34 +6930,34 @@ var is_buf = function is_buf_a(a) {
   return Array.isArray(a) || typeof Uint8Array !== "undefined" && a instanceof Uint8Array;
 };
 if (has_buf) {
-  __lpstr = function lpstr_b(b, i) {
-    if (!Buffer.isBuffer(b)) return ___lpstr(b, i);
-    var len = b.readUInt32LE(i);
-    return len > 0 ? b.toString("utf8", i + 4, i + 4 + len - 1) : "";
+  __lpstr = function lpstr_b(b, i2) {
+    if (!Buffer.isBuffer(b)) return ___lpstr(b, i2);
+    var len = b.readUInt32LE(i2);
+    return len > 0 ? b.toString("utf8", i2 + 4, i2 + 4 + len - 1) : "";
   };
-  __cpstr = function cpstr_b(b, i) {
-    if (!Buffer.isBuffer(b)) return ___cpstr(b, i);
-    var len = b.readUInt32LE(i);
-    return len > 0 ? b.toString("utf8", i + 4, i + 4 + len - 1) : "";
+  __cpstr = function cpstr_b(b, i2) {
+    if (!Buffer.isBuffer(b)) return ___cpstr(b, i2);
+    var len = b.readUInt32LE(i2);
+    return len > 0 ? b.toString("utf8", i2 + 4, i2 + 4 + len - 1) : "";
   };
-  __lpwstr = function lpwstr_b(b, i) {
-    if (!Buffer.isBuffer(b) || !buf_utf16le) return ___lpwstr(b, i);
-    var len = 2 * b.readUInt32LE(i);
-    return b.toString("utf16le", i + 4, i + 4 + len - 1);
+  __lpwstr = function lpwstr_b(b, i2) {
+    if (!Buffer.isBuffer(b) || !buf_utf16le) return ___lpwstr(b, i2);
+    var len = 2 * b.readUInt32LE(i2);
+    return b.toString("utf16le", i2 + 4, i2 + 4 + len - 1);
   };
-  __lpp4 = function lpp4_b(b, i) {
-    if (!Buffer.isBuffer(b) || !buf_utf16le) return ___lpp4(b, i);
-    var len = b.readUInt32LE(i);
-    return b.toString("utf16le", i + 4, i + 4 + len);
+  __lpp4 = function lpp4_b(b, i2) {
+    if (!Buffer.isBuffer(b) || !buf_utf16le) return ___lpp4(b, i2);
+    var len = b.readUInt32LE(i2);
+    return b.toString("utf16le", i2 + 4, i2 + 4 + len);
   };
-  __8lpp4 = function lpp4_8b(b, i) {
-    if (!Buffer.isBuffer(b)) return ___8lpp4(b, i);
-    var len = b.readUInt32LE(i);
-    return b.toString("utf8", i + 4, i + 4 + len);
+  __8lpp4 = function lpp4_8b(b, i2) {
+    if (!Buffer.isBuffer(b)) return ___8lpp4(b, i2);
+    var len = b.readUInt32LE(i2);
+    return b.toString("utf8", i2 + 4, i2 + 4 + len);
   };
-  __double = function double_(b, i) {
-    if (Buffer.isBuffer(b)) return b.readDoubleLE(i);
-    return ___double(b, i);
+  __double = function double_(b, i2) {
+    if (Buffer.isBuffer(b)) return b.readDoubleLE(i2);
+    return ___double(b, i2);
   };
   is_buf = function is_buf_b(a) {
     return Buffer.isBuffer(a) || Array.isArray(a) || typeof Uint8Array !== "undefined" && a instanceof Uint8Array;
@@ -6970,25 +6970,25 @@ function cpdoit() {
   __utf8 = function(b, s, e) {
     return $cptable.utils.decode(65001, b.slice(s, e));
   };
-  __lpstr = function(b, i) {
-    var len = __readUInt32LE(b, i);
-    return len > 0 ? $cptable.utils.decode(current_ansi, b.slice(i + 4, i + 4 + len - 1)) : "";
+  __lpstr = function(b, i2) {
+    var len = __readUInt32LE(b, i2);
+    return len > 0 ? $cptable.utils.decode(current_ansi, b.slice(i2 + 4, i2 + 4 + len - 1)) : "";
   };
-  __cpstr = function(b, i) {
-    var len = __readUInt32LE(b, i);
-    return len > 0 ? $cptable.utils.decode(current_codepage, b.slice(i + 4, i + 4 + len - 1)) : "";
+  __cpstr = function(b, i2) {
+    var len = __readUInt32LE(b, i2);
+    return len > 0 ? $cptable.utils.decode(current_codepage, b.slice(i2 + 4, i2 + 4 + len - 1)) : "";
   };
-  __lpwstr = function(b, i) {
-    var len = 2 * __readUInt32LE(b, i);
-    return len > 0 ? $cptable.utils.decode(1200, b.slice(i + 4, i + 4 + len - 1)) : "";
+  __lpwstr = function(b, i2) {
+    var len = 2 * __readUInt32LE(b, i2);
+    return len > 0 ? $cptable.utils.decode(1200, b.slice(i2 + 4, i2 + 4 + len - 1)) : "";
   };
-  __lpp4 = function(b, i) {
-    var len = __readUInt32LE(b, i);
-    return len > 0 ? $cptable.utils.decode(1200, b.slice(i + 4, i + 4 + len)) : "";
+  __lpp4 = function(b, i2) {
+    var len = __readUInt32LE(b, i2);
+    return len > 0 ? $cptable.utils.decode(1200, b.slice(i2 + 4, i2 + 4 + len)) : "";
   };
-  __8lpp4 = function(b, i) {
-    var len = __readUInt32LE(b, i);
-    return len > 0 ? $cptable.utils.decode(65001, b.slice(i + 4, i + 4 + len)) : "";
+  __8lpp4 = function(b, i2) {
+    var len = __readUInt32LE(b, i2);
+    return len > 0 ? $cptable.utils.decode(65001, b.slice(i2 + 4, i2 + 4 + len)) : "";
   };
 }
 if (typeof $cptable !== "undefined") cpdoit();
@@ -7012,12 +7012,12 @@ var __readInt32BE = function(b, idx) {
   return b[idx] << 24 | b[idx + 1] << 16 | b[idx + 2] << 8 | b[idx + 3];
 };
 function ReadShift(size, t) {
-  var o = "", oI, oR, oo = [], w, vv, i, loc;
+  var o = "", oI, oR, oo = [], w, vv, i2, loc;
   switch (t) {
     case "dbcs":
       loc = this.l;
       if (has_buf && Buffer.isBuffer(this) && buf_utf16le) o = this.slice(this.l, this.l + 2 * size).toString("utf16le");
-      else for (i = 0; i < size; ++i) {
+      else for (i2 = 0; i2 < size; ++i2) {
         o += String.fromCharCode(__readUInt16LE(this, loc));
         loc += 2;
       }
@@ -7081,11 +7081,11 @@ function ReadShift(size, t) {
     case "dbcs-cont":
       o = "";
       loc = this.l;
-      for (i = 0; i < size; ++i) {
+      for (i2 = 0; i2 < size; ++i2) {
         if (this.lens && this.lens.indexOf(loc) !== -1) {
           w = __readUInt8(this, loc);
           this.l = loc + 1;
-          vv = ReadShift.call(this, size - i, w ? "dbcs-cont" : "sbcs-cont");
+          vv = ReadShift.call(this, size - i2, w ? "dbcs-cont" : "sbcs-cont");
           return oo.join("") + vv;
         }
         oo.push(_getchar(__readUInt16LE(this, loc)));
@@ -7103,11 +7103,11 @@ function ReadShift(size, t) {
     case "sbcs-cont":
       o = "";
       loc = this.l;
-      for (i = 0; i != size; ++i) {
+      for (i2 = 0; i2 != size; ++i2) {
         if (this.lens && this.lens.indexOf(loc) !== -1) {
           w = __readUInt8(this, loc);
           this.l = loc + 1;
-          vv = ReadShift.call(this, size - i, w ? "dbcs-cont" : "sbcs-cont");
+          vv = ReadShift.call(this, size - i2, w ? "dbcs-cont" : "sbcs-cont");
           return oo.join("") + vv;
         }
         oo.push(_getchar(__readUInt8(this, loc)));
@@ -7170,41 +7170,41 @@ var __writeUInt16LE = function(b, val2, idx) {
   b[idx + 1] = val2 >>> 8 & 255;
 };
 function WriteShift(t, val2, f) {
-  var size = 0, i = 0;
+  var size = 0, i2 = 0;
   if (f === "dbcs") {
-    for (i = 0; i != val2.length; ++i) __writeUInt16LE(this, val2.charCodeAt(i), this.l + 2 * i);
+    for (i2 = 0; i2 != val2.length; ++i2) __writeUInt16LE(this, val2.charCodeAt(i2), this.l + 2 * i2);
     size = 2 * val2.length;
   } else if (f === "sbcs" || f == "cpstr") {
     if (typeof $cptable !== "undefined" && current_ansi == 874) {
-      for (i = 0; i != val2.length; ++i) {
-        var cpp = $cptable.utils.encode(current_ansi, val2.charAt(i));
-        this[this.l + i] = cpp[0];
+      for (i2 = 0; i2 != val2.length; ++i2) {
+        var cpp = $cptable.utils.encode(current_ansi, val2.charAt(i2));
+        this[this.l + i2] = cpp[0];
       }
       size = val2.length;
     } else if (typeof $cptable !== "undefined" && f == "cpstr") {
       cpp = $cptable.utils.encode(current_codepage, val2);
       if (cpp.length == val2.length) {
-        for (i = 0; i < val2.length; ++i) if (cpp[i] == 0 && val2.charCodeAt(i) != 0) cpp[i] = 95;
+        for (i2 = 0; i2 < val2.length; ++i2) if (cpp[i2] == 0 && val2.charCodeAt(i2) != 0) cpp[i2] = 95;
       }
       if (cpp.length == 2 * val2.length) {
-        for (i = 0; i < val2.length; ++i) if (cpp[2 * i] == 0 && cpp[2 * i + 1] == 0 && val2.charCodeAt(i) != 0) cpp[2 * i] = 95;
+        for (i2 = 0; i2 < val2.length; ++i2) if (cpp[2 * i2] == 0 && cpp[2 * i2 + 1] == 0 && val2.charCodeAt(i2) != 0) cpp[2 * i2] = 95;
       }
-      for (i = 0; i < cpp.length; ++i) this[this.l + i] = cpp[i];
+      for (i2 = 0; i2 < cpp.length; ++i2) this[this.l + i2] = cpp[i2];
       size = cpp.length;
     } else {
       val2 = val2.replace(/[^\x00-\x7F]/g, "_");
-      for (i = 0; i != val2.length; ++i) this[this.l + i] = val2.charCodeAt(i) & 255;
+      for (i2 = 0; i2 != val2.length; ++i2) this[this.l + i2] = val2.charCodeAt(i2) & 255;
       size = val2.length;
     }
   } else if (f === "hex") {
-    for (; i < t; ++i) {
-      this[this.l++] = parseInt(val2.slice(2 * i, 2 * i + 2), 16) || 0;
+    for (; i2 < t; ++i2) {
+      this[this.l++] = parseInt(val2.slice(2 * i2, 2 * i2 + 2), 16) || 0;
     }
     return this;
   } else if (f === "utf16le") {
     var end = Math.min(this.l + t, this.length);
-    for (i = 0; i < Math.min(val2.length, t); ++i) {
-      var cc = val2.charCodeAt(i);
+    for (i2 = 0; i2 < Math.min(val2.length, t); ++i2) {
+      var cc = val2.charCodeAt(i2);
       this[this.l++] = cc & 255;
       this[this.l++] = cc >> 8;
     }
@@ -7390,8 +7390,8 @@ function unfix_row(cstr) {
   return cstr.replace(/\$(\d+)$/, "$1");
 }
 function decode_col(colstr) {
-  var c = unfix_col(colstr), d = 0, i = 0;
-  for (; i !== c.length; ++i) d = 26 * d + c.charCodeAt(i) - 64;
+  var c = unfix_col(colstr), d = 0, i2 = 0;
+  for (; i2 !== c.length; ++i2) d = 26 * d + c.charCodeAt(i2) - 64;
   return d - 1;
 }
 function encode_col(col) {
@@ -7411,8 +7411,8 @@ function split_cell(cstr) {
 }
 function decode_cell(cstr) {
   var R = 0, C = 0;
-  for (var i = 0; i < cstr.length; ++i) {
-    var cc = cstr.charCodeAt(i);
+  for (var i2 = 0; i2 < cstr.length; ++i2) {
+    var cc = cstr.charCodeAt(i2);
     if (cc >= 48 && cc <= 57) R = 10 * R + (cc - 48);
     else if (cc >= 65 && cc <= 90) C = 26 * C + (cc - 64);
   }
@@ -7444,31 +7444,31 @@ function formula_quote_sheet_name(sname, opts) {
 }
 function safe_decode_range(range) {
   var o = { s: { c: 0, r: 0 }, e: { c: 0, r: 0 } };
-  var idx = 0, i = 0, cc = 0;
+  var idx = 0, i2 = 0, cc = 0;
   var len = range.length;
-  for (idx = 0; i < len; ++i) {
-    if ((cc = range.charCodeAt(i) - 64) < 1 || cc > 26) break;
+  for (idx = 0; i2 < len; ++i2) {
+    if ((cc = range.charCodeAt(i2) - 64) < 1 || cc > 26) break;
     idx = 26 * idx + cc;
   }
   o.s.c = --idx;
-  for (idx = 0; i < len; ++i) {
-    if ((cc = range.charCodeAt(i) - 48) < 0 || cc > 9) break;
+  for (idx = 0; i2 < len; ++i2) {
+    if ((cc = range.charCodeAt(i2) - 48) < 0 || cc > 9) break;
     idx = 10 * idx + cc;
   }
   o.s.r = --idx;
-  if (i === len || cc != 10) {
+  if (i2 === len || cc != 10) {
     o.e.c = o.s.c;
     o.e.r = o.s.r;
     return o;
   }
-  ++i;
-  for (idx = 0; i != len; ++i) {
-    if ((cc = range.charCodeAt(i) - 64) < 1 || cc > 26) break;
+  ++i2;
+  for (idx = 0; i2 != len; ++i2) {
+    if ((cc = range.charCodeAt(i2) - 64) < 1 || cc > 26) break;
     idx = 26 * idx + cc;
   }
   o.e.c = --idx;
-  for (idx = 0; i != len; ++i) {
-    if ((cc = range.charCodeAt(i) - 48) < 0 || cc > 9) break;
+  for (idx = 0; i2 != len; ++i2) {
+    if ((cc = range.charCodeAt(i2) - 48) < 0 || cc > 9) break;
     idx = 10 * idx + cc;
   }
   o.e.r = --idx;
@@ -7621,7 +7621,7 @@ function parse_RichStr(data, length) {
   var z = { t: str, h: str };
   if ((flags & 1) !== 0) {
     var dwSizeStrRun = data.read_shift(4);
-    for (var i = 0; i != dwSizeStrRun; ++i) rgsStrRun.push(parse_StrRun(data));
+    for (var i2 = 0; i2 != dwSizeStrRun; ++i2) rgsStrRun.push(parse_StrRun(data));
     z.r = rgsStrRun;
   } else z.r = [{ ich: 0, ifnt: 0 }];
   data.l = start + length;
@@ -7935,8 +7935,8 @@ var XLSFillPattern = [
   "gray0625"
 ];
 function rgbify(arr) {
-  return arr.map(function(x) {
-    return [x >> 16 & 255, x >> 8 & 255, x & 255];
+  return arr.map(function(x2) {
+    return [x2 >> 16 & 255, x2 >> 8 & 255, x2 & 255];
   });
 }
 var _XLSIcv = /* @__PURE__ */ rgbify([
@@ -8249,8 +8249,8 @@ function parse_ct(data) {
   var ct = new_ct();
   if (!data || !data.match) return ct;
   var ctext = {};
-  (data.match(tagregex) || []).forEach(function(x) {
-    var y = parsexmltag(x);
+  (data.match(tagregex) || []).forEach(function(x2) {
+    var y = parsexmltag(x2);
     switch (y[0].replace(nsregex, "<")) {
       case "<?xml":
         break;
@@ -8318,17 +8318,17 @@ function parse_rels(data, currentFilePath) {
     currentFilePath = "/" + currentFilePath;
   }
   var hash = {};
-  (data.match(tagregex) || []).forEach(function(x) {
-    var y = parsexmltag(x);
+  (data.match(tagregex) || []).forEach(function(x2) {
+    var y = parsexmltag(x2);
     if (y[0] === "<Relationship") {
-      var rel = {};
-      rel.Type = y.Type;
-      rel.Target = unescapexml(y.Target);
-      rel.Id = y.Id;
-      if (y.TargetMode) rel.TargetMode = y.TargetMode;
+      var rel2 = {};
+      rel2.Type = y.Type;
+      rel2.Target = unescapexml(y.Target);
+      rel2.Id = y.Id;
+      if (y.TargetMode) rel2.TargetMode = y.TargetMode;
       var canonictarget = y.TargetMode === "External" ? y.Target : resolve_path(y.Target, currentFilePath);
-      rels[canonictarget] = rel;
-      hash[y.Id] = rel;
+      rels[canonictarget] = rel2;
+      hash[y.Id] = rel2;
     }
   });
   rels["!id"] = hash;
@@ -8378,8 +8378,8 @@ var CORE_PROPS = [
 function parse_core_props(data) {
   var p = {};
   data = utf8read(data);
-  for (var i = 0; i < CORE_PROPS.length; ++i) {
-    var f = CORE_PROPS[i], cur = str_match_xml(data, f[0]);
+  for (var i2 = 0; i2 < CORE_PROPS.length; ++i2) {
+    var f = CORE_PROPS[i2], cur = str_match_xml(data, f[0]);
     if (cur != null && cur.length > 0) p[f[1]] = unescapexml(cur[1]);
     if (f[2] === "date" && p[f[1]]) p[f[1]] = parseDate(p[f[1]]);
   }
@@ -8404,13 +8404,13 @@ function load_props_pairs(HP, TOP, props, opts) {
   else for (var j = 0; j < HP.length; ++j) v = v.concat(HP[j].map(function(hp) {
     return { v: hp };
   }));
-  var parts = typeof TOP == "string" ? parseVector(TOP, opts).map(function(x) {
-    return x.v;
+  var parts = typeof TOP == "string" ? parseVector(TOP, opts).map(function(x2) {
+    return x2.v;
   }) : TOP;
   var idx = 0, len = 0;
-  if (parts.length > 0) for (var i = 0; i !== v.length; i += 2) {
-    len = +v[i + 1].v;
-    switch (v[i].v) {
+  if (parts.length > 0) for (var i2 = 0; i2 !== v.length; i2 += 2) {
+    len = +v[i2 + 1].v;
+    switch (v[i2].v) {
       case "Worksheets":
       case "\u5DE5\u4F5C\u8868":
       case "\u041B\u0438\u0441\u0442\u044B":
@@ -8472,8 +8472,8 @@ var custregex = /<[^<>]+>[^<]*/g;
 function parse_cust_props(data, opts) {
   var p = {}, name = "";
   var m = data.match(custregex);
-  if (m) for (var i = 0; i != m.length; ++i) {
-    var x = m[i], y = parsexmltag(x);
+  if (m) for (var i2 = 0; i2 != m.length; ++i2) {
+    var x2 = m[i2], y = parsexmltag(x2);
     switch (strip_ns(y[0])) {
       case "<?xml":
         break;
@@ -8486,8 +8486,8 @@ function parse_cust_props(data, opts) {
         name = null;
         break;
       default:
-        if (x.indexOf("<vt:") === 0) {
-          var toks = x.split(">");
+        if (x2.indexOf("<vt:") === 0) {
+          var toks = x2.split(">");
           var type = toks[0].slice(4), text = toks[1];
           switch (type) {
             case "lpstr":
@@ -8521,10 +8521,10 @@ function parse_cust_props(data, opts) {
               break;
             default:
               if (type.slice(-1) == "/") break;
-              if (opts.WTF && typeof console !== "undefined") console.warn("Unexpected", x, type, toks);
+              if (opts.WTF && typeof console !== "undefined") console.warn("Unexpected", x2, type, toks);
           }
-        } else if (x.slice(0, 2) === "</") {
-        } else if (opts.WTF) throw new Error(x);
+        } else if (x2.slice(0, 2) === "</") {
+        } else if (opts.WTF) throw new Error(x2);
     }
   }
   return p;
@@ -8598,9 +8598,9 @@ function parse_VtUnalignedString(blob, t) {
 function parse_VtVecLpwstrValue(blob) {
   var length = blob.read_shift(4);
   var ret = [];
-  for (var i = 0; i != length; ++i) {
+  for (var i2 = 0; i2 != length; ++i2) {
     var start = blob.l;
-    ret[i] = blob.read_shift(0, "lpwstr").replace(chr0, "");
+    ret[i2] = blob.read_shift(0, "lpwstr").replace(chr0, "");
     if (blob.l - start & 2) blob.l += 2;
   }
   return ret;
@@ -8608,7 +8608,7 @@ function parse_VtVecLpwstrValue(blob) {
 function parse_VtVecUnalignedLpstrValue(blob) {
   var length = blob.read_shift(4);
   var ret = [];
-  for (var i = 0; i != length; ++i) ret[i] = blob.read_shift(0, "lpstr-cp").replace(chr0, "");
+  for (var i2 = 0; i2 != length; ++i2) ret[i2] = blob.read_shift(0, "lpstr-cp").replace(chr0, "");
   return ret;
 }
 function parse_VtHeadingPair(blob) {
@@ -8621,7 +8621,7 @@ function parse_VtHeadingPair(blob) {
 function parse_VtVecHeadingPairValue(blob) {
   var cElements = blob.read_shift(4);
   var out = [];
-  for (var i = 0; i < cElements / 2; ++i) out.push(parse_VtHeadingPair(blob));
+  for (var i2 = 0; i2 < cElements / 2; ++i2) out.push(parse_VtHeadingPair(blob));
   return out;
 }
 function parse_dictionary(blob, CodePage) {
@@ -8703,50 +8703,50 @@ function parse_PropertySet(blob, PIDSI) {
   var start_addr = blob.l;
   var size = blob.read_shift(4);
   var NumProps = blob.read_shift(4);
-  var Props = [], i = 0;
+  var Props = [], i2 = 0;
   var CodePage = 0;
   var Dictionary = -1, DictObj = {};
-  for (i = 0; i != NumProps; ++i) {
+  for (i2 = 0; i2 != NumProps; ++i2) {
     var PropID = blob.read_shift(4);
     var Offset = blob.read_shift(4);
-    Props[i] = [PropID, Offset + start_addr];
+    Props[i2] = [PropID, Offset + start_addr];
   }
-  Props.sort(function(x, y) {
-    return x[1] - y[1];
+  Props.sort(function(x2, y) {
+    return x2[1] - y[1];
   });
   var PropH = {};
-  for (i = 0; i != NumProps; ++i) {
-    if (blob.l !== Props[i][1]) {
+  for (i2 = 0; i2 != NumProps; ++i2) {
+    if (blob.l !== Props[i2][1]) {
       var fail = true;
-      if (i > 0 && PIDSI) switch (PIDSI[Props[i - 1][0]].t) {
+      if (i2 > 0 && PIDSI) switch (PIDSI[Props[i2 - 1][0]].t) {
         case 2:
-          if (blob.l + 2 === Props[i][1]) {
+          if (blob.l + 2 === Props[i2][1]) {
             blob.l += 2;
             fail = false;
           }
           break;
         case 80:
-          if (blob.l <= Props[i][1]) {
-            blob.l = Props[i][1];
+          if (blob.l <= Props[i2][1]) {
+            blob.l = Props[i2][1];
             fail = false;
           }
           break;
         case 4108:
-          if (blob.l <= Props[i][1]) {
-            blob.l = Props[i][1];
+          if (blob.l <= Props[i2][1]) {
+            blob.l = Props[i2][1];
             fail = false;
           }
           break;
       }
-      if ((!PIDSI || i == 0) && blob.l <= Props[i][1]) {
+      if ((!PIDSI || i2 == 0) && blob.l <= Props[i2][1]) {
         fail = false;
-        blob.l = Props[i][1];
+        blob.l = Props[i2][1];
       }
-      if (fail) throw new Error("Read Error: Expected address " + Props[i][1] + " at " + blob.l + " :" + i);
+      if (fail) throw new Error("Read Error: Expected address " + Props[i2][1] + " at " + blob.l + " :" + i2);
     }
     if (PIDSI) {
-      if (Props[i][0] == 0 && Props.length > i + 1 && Props[i][1] == Props[i + 1][1]) continue;
-      var piddsi = PIDSI[Props[i][0]];
+      if (Props[i2][0] == 0 && Props.length > i2 + 1 && Props[i2][1] == Props[i2 + 1][1]) continue;
+      var piddsi = PIDSI[Props[i2][0]];
       PropH[piddsi.n] = parse_TypedPropertyValue(blob, piddsi.t, { raw: true });
       if (piddsi.p === "version") PropH[piddsi.n] = String(PropH[piddsi.n] >> 16) + "." + ("0000" + String(PropH[piddsi.n] & 65535)).slice(-4);
       if (piddsi.n == "CodePage") switch (PropH[piddsi.n]) {
@@ -8780,7 +8780,7 @@ function parse_PropertySet(blob, PIDSI) {
           throw new Error("Unsupported CodePage: " + PropH[piddsi.n]);
       }
     } else {
-      if (Props[i][0] === 1) {
+      if (Props[i2][0] === 1) {
         CodePage = PropH.CodePage = parse_TypedPropertyValue(blob, VT_I2);
         set_cp(CodePage);
         if (Dictionary !== -1) {
@@ -8789,15 +8789,15 @@ function parse_PropertySet(blob, PIDSI) {
           DictObj = parse_dictionary(blob, CodePage);
           blob.l = oldpos;
         }
-      } else if (Props[i][0] === 0) {
+      } else if (Props[i2][0] === 0) {
         if (CodePage === 0) {
-          Dictionary = i;
-          blob.l = Props[i + 1][1];
+          Dictionary = i2;
+          blob.l = Props[i2 + 1][1];
           continue;
         }
         DictObj = parse_dictionary(blob, CodePage);
       } else {
-        var name = DictObj[Props[i][0]];
+        var name = DictObj[Props[i2][0]];
         var val2;
         switch (blob[blob.l]) {
           case 65:
@@ -9054,9 +9054,9 @@ function parse_LongRGBA(blob) {
   return [r, g, b, a];
 }
 function parse_LongRGB(blob, length) {
-  var x = parse_LongRGBA(blob, length);
-  x[3] = 0;
-  return x;
+  var x2 = parse_LongRGBA(blob, length);
+  x2[3] = 0;
+  return x2;
 }
 function parse_XLSCell(blob, length, opts) {
   var rw = blob.read_shift(2);
@@ -9276,7 +9276,7 @@ function parse_SST(blob, length) {
   var cnt = blob.read_shift(4);
   var ucnt = blob.read_shift(4);
   var strs2 = [];
-  for (var i = 0; i != ucnt && blob.l < end; ++i) {
+  for (var i2 = 0; i2 != ucnt && blob.l < end; ++i2) {
     strs2.push(parse_XLUnicodeRichExtendedString(blob));
   }
   strs2.Count = cnt;
@@ -9323,8 +9323,8 @@ function parse_DefaultRowHeight(blob, length, opts) {
     f = 1 - (miyRw >> 15);
     miyRw &= 32767;
   }
-  var fl = { Unsynced: f & 1, DyZero: (f & 2) >> 1, ExAsc: (f & 4) >> 2, ExDsc: (f & 8) >> 3 };
-  return [fl, miyRw];
+  var fl2 = { Unsynced: f & 1, DyZero: (f & 2) >> 1, ExAsc: (f & 4) >> 2, ExDsc: (f & 8) >> 3 };
+  return [fl2, miyRw];
 }
 function parse_Window1(blob) {
   var xWn = blob.read_shift(2), yWn = blob.read_shift(2), dxWn = blob.read_shift(2), dyWn = blob.read_shift(2);
@@ -9703,10 +9703,10 @@ function parse_TxO(blob, length, opts) {
     parseuint16(blob, 2);
     var len = blob.read_shift(2);
     blob.l += len;
-    for (var i = 1; i < blob.lens.length - 1; ++i) {
-      if (blob.l - s != blob.lens[i]) throw new Error("TxO: bad continue record");
+    for (var i2 = 1; i2 < blob.lens.length - 1; ++i2) {
+      if (blob.l - s != blob.lens[i2]) throw new Error("TxO: bad continue record");
       var hdr = blob[blob.l];
-      var t = parse_XLUnicodeStringNoCch(blob, blob.lens[i + 1] - blob.lens[i] - 1);
+      var t = parse_XLUnicodeStringNoCch(blob, blob.lens[i2 + 1] - blob.lens[i2] - 1);
       texts += t;
       if (texts.length >= (hdr ? cchText : 2 * cchText)) break;
     }
@@ -10235,21 +10235,21 @@ var DBF = /* @__PURE__ */ (function() {
     var ba = buf_array();
     var aoa = sheet_to_json(ws, { header: 1, raw: true, cellDates: true });
     var headers = aoa[0], data = aoa.slice(1), cols = ws["!cols"] || [];
-    var i = 0, j = 0, hcnt = 0, rlen = 1;
-    for (i = 0; i < headers.length; ++i) {
-      if (((cols[i] || {}).DBF || {}).name) {
-        headers[i] = cols[i].DBF.name;
+    var i2 = 0, j = 0, hcnt = 0, rlen = 1;
+    for (i2 = 0; i2 < headers.length; ++i2) {
+      if (((cols[i2] || {}).DBF || {}).name) {
+        headers[i2] = cols[i2].DBF.name;
         ++hcnt;
         continue;
       }
-      if (headers[i] == null) continue;
+      if (headers[i2] == null) continue;
       ++hcnt;
-      if (typeof headers[i] === "number") headers[i] = headers[i].toString(10);
-      if (typeof headers[i] !== "string") throw new Error("DBF Invalid column name " + headers[i] + " |" + typeof headers[i] + "|");
-      if (headers.indexOf(headers[i]) !== i) {
+      if (typeof headers[i2] === "number") headers[i2] = headers[i2].toString(10);
+      if (typeof headers[i2] !== "string") throw new Error("DBF Invalid column name " + headers[i2] + " |" + typeof headers[i2] + "|");
+      if (headers.indexOf(headers[i2]) !== i2) {
         for (j = 0; j < 1024; ++j)
-          if (headers.indexOf(headers[i] + "_" + j) == -1) {
-            headers[i] += "_" + j;
+          if (headers.indexOf(headers[i2] + "_" + j) == -1) {
+            headers[i2] += "_" + j;
             break;
           }
       }
@@ -10258,14 +10258,14 @@ var DBF = /* @__PURE__ */ (function() {
     var coltypes = [];
     var colwidths = [];
     var coldecimals = [];
-    for (i = 0; i <= range.e.c - range.s.c; ++i) {
+    for (i2 = 0; i2 <= range.e.c - range.s.c; ++i2) {
       var guess = "", _guess = "", maxlen = 0;
       var col = [];
       for (j = 0; j < data.length; ++j) {
-        if (data[j][i] != null) col.push(data[j][i]);
+        if (data[j][i2] != null) col.push(data[j][i2]);
       }
-      if (col.length == 0 || headers[i] == null) {
-        coltypes[i] = "?";
+      if (col.length == 0 || headers[i2] == null) {
+        coltypes[i2] = "?";
         continue;
       }
       for (j = 0; j < col.length; ++j) {
@@ -10290,25 +10290,25 @@ var DBF = /* @__PURE__ */ (function() {
         guess = guess && guess != _guess ? "C" : _guess;
       }
       if (maxlen > 250) maxlen = 250;
-      _guess = ((cols[i] || {}).DBF || {}).type;
+      _guess = ((cols[i2] || {}).DBF || {}).type;
       if (_guess == "C") {
-        if (cols[i].DBF.len > maxlen) maxlen = cols[i].DBF.len;
+        if (cols[i2].DBF.len > maxlen) maxlen = cols[i2].DBF.len;
       }
       if (guess == "B" && _guess == "N") {
         guess = "N";
-        coldecimals[i] = cols[i].DBF.dec;
-        maxlen = cols[i].DBF.len;
+        coldecimals[i2] = cols[i2].DBF.dec;
+        maxlen = cols[i2].DBF.len;
       }
-      colwidths[i] = guess == "C" || _guess == "N" ? maxlen : _RLEN[guess] || 0;
-      rlen += colwidths[i];
-      coltypes[i] = guess;
+      colwidths[i2] = guess == "C" || _guess == "N" ? maxlen : _RLEN[guess] || 0;
+      rlen += colwidths[i2];
+      coltypes[i2] = guess;
     }
     var h = ba.next(32);
     h.write_shift(4, 318902576);
     h.write_shift(4, data.length);
     h.write_shift(2, 296 + 32 * hcnt);
     h.write_shift(2, rlen);
-    for (i = 0; i < 4; ++i) h.write_shift(4, 0);
+    for (i2 = 0; i2 < 4; ++i2) h.write_shift(4, 0);
     var cp = +dbf_reverse_map[
       /*::String(*/
       current_codepage
@@ -10319,55 +10319,55 @@ var DBF = /* @__PURE__ */ (function() {
       if (o.codepage) console.error("DBF Unsupported codepage " + current_codepage + ", using 1252");
       current_codepage = 1252;
     }
-    for (i = 0, j = 0; i < headers.length; ++i) {
-      if (headers[i] == null) continue;
+    for (i2 = 0, j = 0; i2 < headers.length; ++i2) {
+      if (headers[i2] == null) continue;
       var hf = ba.next(32);
-      var _f = (headers[i].slice(-10) + "\0\0\0\0\0\0\0\0\0\0\0").slice(0, 11);
+      var _f = (headers[i2].slice(-10) + "\0\0\0\0\0\0\0\0\0\0\0").slice(0, 11);
       hf.write_shift(1, _f, "sbcs");
-      hf.write_shift(1, coltypes[i] == "?" ? "C" : coltypes[i], "sbcs");
+      hf.write_shift(1, coltypes[i2] == "?" ? "C" : coltypes[i2], "sbcs");
       hf.write_shift(4, j);
-      hf.write_shift(1, colwidths[i] || _RLEN[coltypes[i]] || 0);
-      hf.write_shift(1, coldecimals[i] || 0);
+      hf.write_shift(1, colwidths[i2] || _RLEN[coltypes[i2]] || 0);
+      hf.write_shift(1, coldecimals[i2] || 0);
       hf.write_shift(1, 2);
       hf.write_shift(4, 0);
       hf.write_shift(1, 0);
       hf.write_shift(4, 0);
       hf.write_shift(4, 0);
-      j += colwidths[i] || _RLEN[coltypes[i]] || 0;
+      j += colwidths[i2] || _RLEN[coltypes[i2]] || 0;
     }
     var hb = ba.next(264);
     hb.write_shift(4, 13);
-    for (i = 0; i < 65; ++i) hb.write_shift(4, 0);
-    for (i = 0; i < data.length; ++i) {
+    for (i2 = 0; i2 < 65; ++i2) hb.write_shift(4, 0);
+    for (i2 = 0; i2 < data.length; ++i2) {
       var rout = ba.next(rlen);
       rout.write_shift(1, 0);
       for (j = 0; j < headers.length; ++j) {
         if (headers[j] == null) continue;
         switch (coltypes[j]) {
           case "L":
-            rout.write_shift(1, data[i][j] == null ? 63 : data[i][j] ? 84 : 70);
+            rout.write_shift(1, data[i2][j] == null ? 63 : data[i2][j] ? 84 : 70);
             break;
           case "B":
-            rout.write_shift(8, data[i][j] || 0, "f");
+            rout.write_shift(8, data[i2][j] || 0, "f");
             break;
           case "N":
             var _n = "0";
-            if (typeof data[i][j] == "number") _n = data[i][j].toFixed(coldecimals[j] || 0);
+            if (typeof data[i2][j] == "number") _n = data[i2][j].toFixed(coldecimals[j] || 0);
             if (_n.length > colwidths[j]) _n = _n.slice(0, colwidths[j]);
             for (hcnt = 0; hcnt < colwidths[j] - _n.length; ++hcnt) rout.write_shift(1, 32);
             rout.write_shift(1, _n, "sbcs");
             break;
           case "D":
-            if (!data[i][j]) rout.write_shift(8, "00000000", "sbcs");
+            if (!data[i2][j]) rout.write_shift(8, "00000000", "sbcs");
             else {
-              rout.write_shift(4, ("0000" + data[i][j].getFullYear()).slice(-4), "sbcs");
-              rout.write_shift(2, ("00" + (data[i][j].getMonth() + 1)).slice(-2), "sbcs");
-              rout.write_shift(2, ("00" + data[i][j].getDate()).slice(-2), "sbcs");
+              rout.write_shift(4, ("0000" + data[i2][j].getFullYear()).slice(-4), "sbcs");
+              rout.write_shift(2, ("00" + (data[i2][j].getMonth() + 1)).slice(-2), "sbcs");
+              rout.write_shift(2, ("00" + data[i2][j].getDate()).slice(-2), "sbcs");
             }
             break;
           case "C":
             var _l = rout.l;
-            var _s = String(data[i][j] != null ? data[i][j] : "").slice(0, colwidths[j]);
+            var _s = String(data[i2][j] != null ? data[i2][j] : "").slice(0, colwidths[j]);
             rout.write_shift(1, _s, "cpstr");
             _l += colwidths[j] - rout.l;
             for (hcnt = 0; hcnt < _l; ++hcnt) rout.write_shift(1, 32);
@@ -10516,8 +10516,8 @@ var SYLK = /* @__PURE__ */ (function() {
     for (; ri !== records.length; ++ri) {
       Mval = 0;
       var rstr = records[ri].trim().replace(/\x1B([\x20-\x2F])([\x30-\x3F])/g, decode_sylk_char).replace(sylk_char_regex, sylk_char_fn);
-      var record = rstr.replace(/;;/g, "\0").split(";").map(function(x) {
-        return x.replace(/\u0000/g, ";");
+      var record = rstr.replace(/;;/g, "\0").split(";").map(function(x2) {
+        return x2.replace(/\u0000/g, ";");
       });
       var RT = record[0], val2;
       if (rstr.length > 0) switch (RT) {
@@ -10767,8 +10767,8 @@ var SYLK = /* @__PURE__ */ (function() {
     return o;
   }
   function write_ws_cols_sylk(out, cols) {
-    cols.forEach(function(col, i) {
-      var rec = "F;W" + (i + 1) + " " + (i + 1) + " ";
+    cols.forEach(function(col, i2) {
+      var rec = "F;W" + (i2 + 1) + " " + (i2 + 1) + " ";
       if (col.hidden) rec += "0";
       else {
         if (typeof col.width == "number" && !col.wpx) col.wpx = width2px(col.width);
@@ -10779,12 +10779,12 @@ var SYLK = /* @__PURE__ */ (function() {
     });
   }
   function write_ws_rows_sylk(out, rows) {
-    rows.forEach(function(row, i) {
+    rows.forEach(function(row, i2) {
       var rec = "F;";
       if (row.hidden) rec += "M0;";
       else if (row.hpt) rec += "M" + 20 * row.hpt + ";";
       else if (row.hpx) rec += "M" + 20 * px2pt(row.hpx) + ";";
-      if (rec.length > 2) out.push(rec + "R" + (i + 1));
+      if (rec.length > 2) out.push(rec + "R" + (i2 + 1));
     });
   }
   function sheet_to_sylk(ws, opts, wb) {
@@ -11575,12 +11575,12 @@ var WK_ = /* @__PURE__ */ (function() {
     snames.push(next_n || n);
     if (!realnames.length) return { SheetNames: snames, Sheets: sheets };
     var osheets = {}, rnames = [];
-    for (var i = 0; i < realnames.length; ++i) if (sheets[snames[i]]) {
-      rnames.push(realnames[i] || snames[i]);
-      osheets[realnames[i]] = sheets[realnames[i]] || sheets[snames[i]];
+    for (var i2 = 0; i2 < realnames.length; ++i2) if (sheets[snames[i2]]) {
+      rnames.push(realnames[i2] || snames[i2]);
+      osheets[realnames[i2]] = sheets[realnames[i2]] || sheets[snames[i2]];
     } else {
-      rnames.push(realnames[i]);
-      osheets[realnames[i]] = { "!ref": "A1" };
+      rnames.push(realnames[i2]);
+      osheets[realnames[i2]] = { "!ref": "A1" };
     }
     return { SheetNames: rnames, Sheets: osheets };
   }
@@ -11627,10 +11627,10 @@ var WK_ = /* @__PURE__ */ (function() {
     if (o.type == "string") throw new Error("Cannot write WK3 to JS string");
     var ba = buf_array();
     write_biff_rec(ba, 0, write_BOF_WK3(wb));
-    for (var i = 0, cnt = 0; i < wb.SheetNames.length; ++i) if ((wb.Sheets[wb.SheetNames[i]] || {})["!ref"]) write_biff_rec(ba, 27, write_XFORMAT_SHEETNAME(wb.SheetNames[i], cnt++));
+    for (var i2 = 0, cnt = 0; i2 < wb.SheetNames.length; ++i2) if ((wb.Sheets[wb.SheetNames[i2]] || {})["!ref"]) write_biff_rec(ba, 27, write_XFORMAT_SHEETNAME(wb.SheetNames[i2], cnt++));
     var wsidx = 0;
-    for (i = 0; i < wb.SheetNames.length; ++i) {
-      var ws = wb.Sheets[wb.SheetNames[i]];
+    for (i2 = 0; i2 < wb.SheetNames.length; ++i2) {
+      var ws = wb.Sheets[wb.SheetNames[i2]];
       if (!ws || !ws["!ref"]) continue;
       var range = safe_decode_range(ws["!ref"]);
       var dense = ws["!data"] != null;
@@ -11667,8 +11667,8 @@ var WK_ = /* @__PURE__ */ (function() {
     out.write_shift(2, 4);
     out.write_shift(4, 0);
     var rows = 0, cols = 0, wscnt = 0;
-    for (var i = 0; i < wb.SheetNames.length; ++i) {
-      var name = wb.SheetNames[i];
+    for (var i2 = 0; i2 < wb.SheetNames.length; ++i2) {
+      var name = wb.SheetNames[i2];
       var ws = wb.Sheets[name];
       if (!ws || !ws["!ref"]) continue;
       ++wscnt;
@@ -11760,8 +11760,8 @@ var WK_ = /* @__PURE__ */ (function() {
     o.write_shift(2, C);
     o.write_shift(2, R);
     o.write_shift(1, 39);
-    for (var i = 0; i < o.length; ++i) {
-      var cc = s.charCodeAt(i);
+    for (var i2 = 0; i2 < o.length; ++i2) {
+      var cc = s.charCodeAt(i2);
       o.write_shift(1, cc >= 128 ? 95 : cc);
     }
     o.write_shift(1, 0);
@@ -11818,10 +11818,10 @@ var WK_ = /* @__PURE__ */ (function() {
     return o;
   }
   function wk1_parse_rc(B, V, col) {
-    var rel = V & 32768;
+    var rel2 = V & 32768;
     V &= ~32768;
-    V = (rel ? B : 0) + (V >= 8192 ? V - 16384 : V);
-    return (rel ? "" : "$") + (col ? encode_col(V) : encode_row(V));
+    V = (rel2 ? B : 0) + (V >= 8192 ? V - 16384 : V);
+    return (rel2 ? "" : "$") + (col ? encode_col(V) : encode_row(V));
   }
   var FuncTab = {
     31: ["NA", 0],
@@ -12050,8 +12050,8 @@ var WK_ = /* @__PURE__ */ (function() {
     o.write_shift(1, wsidx);
     o.write_shift(1, C);
     o.write_shift(1, 39);
-    for (var i = 0; i < s.length; ++i) {
-      var cc = s.charCodeAt(i);
+    for (var i2 = 0; i2 < s.length; ++i2) {
+      var cc = s.charCodeAt(i2);
       o.write_shift(1, cc >= 128 ? 95 : cc);
     }
     o.write_shift(1, 0);
@@ -12208,8 +12208,8 @@ var WK_ = /* @__PURE__ */ (function() {
     var out = new_buf(5 + name.length);
     out.write_shift(2, 14e3);
     out.write_shift(2, wsidx);
-    for (var i = 0; i < name.length; ++i) {
-      var cc = name.charCodeAt(i);
+    for (var i2 = 0; i2 < name.length; ++i2) {
+      var cc = name.charCodeAt(i2);
       out[out.l++] = cc > 127 ? 95 : cc;
     }
     out[out.l++] = 0;
@@ -12674,10 +12674,10 @@ var WK_ = /* @__PURE__ */ (function() {
   };
 })();
 function parse_rpr(rpr) {
-  var font = {}, m = rpr.match(tagregex), i = 0;
+  var font = {}, m = rpr.match(tagregex), i2 = 0;
   var pass = false;
-  if (m) for (; i != m.length; ++i) {
-    var y = parsexmltag(m[i]);
+  if (m) for (; i2 != m.length; ++i2) {
+    var y = parsexmltag(m[i2]);
     switch (y[0].replace(/<\w*:/g, "<")) {
       /* 18.8.12 condense CT_BooleanProperty */
       /* ** not required . */
@@ -12880,20 +12880,20 @@ var rs_to_html = /* @__PURE__ */ (function parse_rs_factory() {
 })();
 var sitregex = /<(?:\w+:)?t\b[^<>]*>([^<]*)<\/(?:\w+:)?t>/g;
 var sirregex = /<(?:\w+:)?r\b[^<>]*>/;
-function parse_si(x, opts) {
+function parse_si(x2, opts) {
   var html = opts ? opts.cellHTML : true;
   var z = {};
-  if (!x) return { t: "" };
-  if (x.match(/^\s*<(?:\w+:)?t[^>]*>/)) {
-    z.t = unescapexml(utf8read(x.slice(x.indexOf(">") + 1).split(/<\/(?:\w+:)?t>/)[0] || ""), true);
-    z.r = utf8read(x);
+  if (!x2) return { t: "" };
+  if (x2.match(/^\s*<(?:\w+:)?t[^>]*>/)) {
+    z.t = unescapexml(utf8read(x2.slice(x2.indexOf(">") + 1).split(/<\/(?:\w+:)?t>/)[0] || ""), true);
+    z.r = utf8read(x2);
     if (html) z.h = escapehtml(z.t);
   } else if (
     /*y = */
-    x.match(sirregex)
+    x2.match(sirregex)
   ) {
-    z.r = utf8read(x);
-    z.t = unescapexml(utf8read((str_remove_xml_ns_g(x, "rPh").match(sitregex) || []).join("").replace(tagregex, "")), true);
+    z.r = utf8read(x2);
+    z.t = unescapexml(utf8read((str_remove_xml_ns_g(x2, "rPh").match(sitregex) || []).join("").replace(tagregex, "")), true);
     if (html) z.h = rs_to_html(parse_rs(z.r));
   }
   return z;
@@ -12906,8 +12906,8 @@ function parse_sst_xml(data, opts) {
   var sst = str_match_xml_ns(data, "sst");
   if (sst) {
     ss = sst[1].replace(sstr1, "").split(sstr2);
-    for (var i = 0; i != ss.length; ++i) {
-      var o = parse_si(ss[i].trim(), opts);
+    for (var i2 = 0; i2 != ss.length; ++i2) {
+      var o = parse_si(ss[i2].trim(), opts);
       if (o != null) s[s.length] = o;
     }
     sst = parsexmltag(sst[0].slice(0, sst[0].indexOf(">")));
@@ -12950,7 +12950,7 @@ function parse_sst_bin(data, opts) {
 function _JS2ANSI(str) {
   if (typeof $cptable !== "undefined") return $cptable.utils.encode(current_ansi, str);
   var o = [], oo = str.split("");
-  for (var i = 0; i < oo.length; ++i) o[i] = oo[i].charCodeAt(0);
+  for (var i2 = 0; i2 < oo.length; ++i2) o[i2] = oo[i2].charCodeAt(0);
   return o;
 }
 function parse_CRYPTOVersion(blob, length) {
@@ -13084,8 +13084,8 @@ function parse_EncInfoAgl(blob) {
   blob.l += 4;
   var xml = blob.read_shift(blob.length - blob.l, "utf8");
   var o = {};
-  xml.replace(tagregex, function xml_agile(x) {
-    var y = parsexmltag(x);
+  xml.replace(tagregex, function xml_agile(x2) {
+    var y = parsexmltag(x2);
     switch (strip_ns(y[0])) {
       case "<?xml":
         break;
@@ -13148,13 +13148,13 @@ function parse_RC4Header(blob) {
 function crypto_CreatePasswordVerifier_Method1(Password) {
   var Verifier = 0, PasswordArray;
   var PasswordDecoded = _JS2ANSI(Password);
-  var len = PasswordDecoded.length + 1, i, PasswordByte;
+  var len = PasswordDecoded.length + 1, i2, PasswordByte;
   var Intermediate1, Intermediate2, Intermediate3;
   PasswordArray = new_raw_buf(len);
   PasswordArray[0] = PasswordDecoded.length;
-  for (i = 1; i != len; ++i) PasswordArray[i] = PasswordDecoded[i - 1];
-  for (i = len - 1; i >= 0; --i) {
-    PasswordByte = PasswordArray[i];
+  for (i2 = 1; i2 != len; ++i2) PasswordArray[i2] = PasswordDecoded[i2 - 1];
+  for (i2 = len - 1; i2 >= 0; --i2) {
+    PasswordByte = PasswordArray[i2];
     Intermediate1 = (Verifier & 16384) === 0 ? 0 : 1;
     Intermediate2 = Verifier << 1 & 32767;
     Intermediate3 = Intermediate1 | Intermediate2;
@@ -13175,8 +13175,8 @@ var crypto_CreateXorArray_Method1 = /* @__PURE__ */ (function() {
   var CreateXorKey_Method1 = function(Password) {
     var XorKey = InitialCode[Password.length - 1];
     var CurrentElement = 104;
-    for (var i = Password.length - 1; i >= 0; --i) {
-      var Char = Password[i];
+    for (var i2 = Password.length - 1; i2 >= 0; --i2) {
+      var Char = Password[i2];
       for (var j = 0; j != 7; ++j) {
         if (Char & 64) XorKey ^= XorMatrix[CurrentElement];
         Char *= 2;
@@ -13190,7 +13190,7 @@ var crypto_CreateXorArray_Method1 = /* @__PURE__ */ (function() {
     var XorKey = CreateXorKey_Method1(Password);
     var Index = Password.length;
     var ObfuscationArray = new_raw_buf(16);
-    for (var i = 0; i != 16; ++i) ObfuscationArray[i] = 0;
+    for (var i2 = 0; i2 != 16; ++i2) ObfuscationArray[i2] = 0;
     var Temp, PasswordLastChar, PadIndex;
     if ((Index & 1) === 1) {
       Temp = XorKey >> 8;
@@ -13350,7 +13350,7 @@ function hex2RGB(h) {
   return [parseInt(o.slice(0, 2), 16), parseInt(o.slice(2, 4), 16), parseInt(o.slice(4, 6), 16)];
 }
 function rgb2Hex(rgb) {
-  for (var i = 0, o = 1; i != 3; ++i) o = o * 256 + (rgb[i] > 255 ? 255 : rgb[i] < 0 ? 0 : rgb[i]);
+  for (var i2 = 0, o = 1; i2 != 3; ++i2) o = o * 256 + (rgb[i2] > 255 ? 255 : rgb[i2] < 0 ? 0 : rgb[i2]);
   return o.toString(16).toUpperCase().slice(1);
 }
 function rgb2HSL(rgb) {
@@ -13410,7 +13410,7 @@ function hsl2RGB(hsl) {
       rgb[0] += C;
       break;
   }
-  for (var i = 0; i != 3; ++i) rgb[i] = Math.round(rgb[i] * 255);
+  for (var i2 = 0; i2 != 3; ++i2) rgb[i2] = Math.round(rgb[i2] * 255);
   return rgb;
 }
 function rgb_tint(hex, tint) {
@@ -13491,8 +13491,8 @@ function parse_borders(t, styles, themes, opts) {
   styles.Borders = [];
   var border = {};
   var pass = false;
-  (t.match(tagregex) || []).forEach(function(x) {
-    var y = parsexmltag(x);
+  (t.match(tagregex) || []).forEach(function(x2) {
+    var y = parsexmltag(x2);
     switch (strip_ns(y[0])) {
       case "<borders":
       case "<borders>":
@@ -13606,8 +13606,8 @@ function parse_fills(t, styles, themes, opts) {
   styles.Fills = [];
   var fill2 = {};
   var pass = false;
-  (t.match(tagregex) || []).forEach(function(x) {
-    var y = parsexmltag(x);
+  (t.match(tagregex) || []).forEach(function(x2) {
+    var y = parsexmltag(x2);
     switch (strip_ns(y[0])) {
       case "<fills":
       case "<fills>":
@@ -13693,8 +13693,8 @@ function parse_fonts(t, styles, themes, opts) {
   styles.Fonts = [];
   var font = {};
   var pass = false;
-  (t.match(tagregex) || []).forEach(function(x) {
-    var y = parsexmltag(x);
+  (t.match(tagregex) || []).forEach(function(x2) {
+    var y = parsexmltag(x2);
     switch (strip_ns(y[0])) {
       case "<fonts":
       case "<fonts>":
@@ -13905,11 +13905,11 @@ function parse_fonts(t, styles, themes, opts) {
 function parse_numFmts(t, styles, opts) {
   styles.NumberFmt = [];
   var k = keys(table_fmt);
-  for (var i = 0; i < k.length; ++i) styles.NumberFmt[k[i]] = table_fmt[k[i]];
+  for (var i2 = 0; i2 < k.length; ++i2) styles.NumberFmt[k[i2]] = table_fmt[k[i2]];
   var m = t.match(tagregex);
   if (!m) return;
-  for (i = 0; i < m.length; ++i) {
-    var y = parsexmltag(m[i]);
+  for (i2 = 0; i2 < m.length; ++i2) {
+    var y = parsexmltag(m[i2]);
     switch (strip_ns(y[0])) {
       case "<numFmts":
       case "</numFmts>":
@@ -13942,8 +13942,8 @@ function parse_cellXfs(t, styles, opts) {
   styles.CellXf = [];
   var xf;
   var pass = false;
-  (t.match(tagregex) || []).forEach(function(x) {
-    var y = parsexmltag(x), i = 0;
+  (t.match(tagregex) || []).forEach(function(x2) {
+    var y = parsexmltag(x2), i2 = 0;
     switch (strip_ns(y[0])) {
       case "<cellXfs":
       case "<cellXfs>":
@@ -13956,13 +13956,13 @@ function parse_cellXfs(t, styles, opts) {
       case "<xf>":
         xf = y;
         delete xf[0];
-        for (i = 0; i < cellXF_uint.length; ++i) if (xf[cellXF_uint[i]])
-          xf[cellXF_uint[i]] = parseInt(xf[cellXF_uint[i]], 10);
-        for (i = 0; i < cellXF_bool.length; ++i) if (xf[cellXF_bool[i]])
-          xf[cellXF_bool[i]] = parsexmlbool(xf[cellXF_bool[i]]);
+        for (i2 = 0; i2 < cellXF_uint.length; ++i2) if (xf[cellXF_uint[i2]])
+          xf[cellXF_uint[i2]] = parseInt(xf[cellXF_uint[i2]], 10);
+        for (i2 = 0; i2 < cellXF_bool.length; ++i2) if (xf[cellXF_bool[i2]])
+          xf[cellXF_bool[i2]] = parsexmlbool(xf[cellXF_bool[i2]]);
         if (styles.NumberFmt && xf.numFmtId > 392) {
-          for (i = 392; i > 60; --i) if (styles.NumberFmt[xf.numFmtId] == styles.NumberFmt[i]) {
-            xf.numFmtId = i;
+          for (i2 = 392; i2 > 60; --i2) if (styles.NumberFmt[xf.numFmtId] == styles.NumberFmt[i2]) {
+            xf.numFmtId = i2;
             break;
           }
         }
@@ -14176,8 +14176,8 @@ var XLSXThemeClrScheme = [
 function parse_clrScheme(t, themes, opts) {
   themes.themeElements.clrScheme = [];
   var color = {};
-  (t[0].match(tagregex) || []).forEach(function(x) {
-    var y = parsexmltag(x);
+  (t[0].match(tagregex) || []).forEach(function(x2) {
+    var y = parsexmltag(x2);
     switch (y[0]) {
       /* 20.1.6.2 clrScheme (Color Scheme) CT_ColorScheme */
       case "<a:clrScheme":
@@ -14627,8 +14627,8 @@ function parse_xlmeta_xml(data, name, opts) {
   var pass = false;
   var metatype = 2;
   var lastmeta;
-  data.replace(tagregex, function(x) {
-    var y = parsexmltag(x);
+  data.replace(tagregex, function(x2) {
+    var y = parsexmltag(x2);
     switch (strip_ns(y[0])) {
       case "<?xml":
         break;
@@ -14696,16 +14696,16 @@ function parse_xlmeta_xml(data, name, opts) {
         if (!pass && (opts == null ? void 0 : opts.WTF))
           throw new Error("unrecognized " + y[0] + " in metadata");
     }
-    return x;
+    return x2;
   });
   return out;
 }
 function parse_cc_xml(data) {
   var d = [];
   if (!data) return d;
-  var i = 1;
-  (data.match(tagregex) || []).forEach(function(x) {
-    var y = parsexmltag(x);
+  var i2 = 1;
+  (data.match(tagregex) || []).forEach(function(x2) {
+    var y = parsexmltag(x2);
     switch (y[0]) {
       case "<?xml":
         break;
@@ -14717,8 +14717,8 @@ function parse_cc_xml(data) {
       /* 18.6.1  c CT_CalcCell 1 */
       case "<c":
         delete y[0];
-        if (y.i) i = y.i;
-        else y.i = i;
+        if (y.i) i2 = y.i;
+        else y.i = i2;
         d.push(y);
         break;
     }
@@ -14754,7 +14754,7 @@ function parse_cc_bin(data, name, opts) {
 }
 function parse_xlink_xml() {
 }
-function parse_xlink_bin(data, rel, name, _opts) {
+function parse_xlink_bin(data, rel2, name, _opts) {
   if (!data) return data;
   var opts = _opts || {};
   var pass = false, end = false;
@@ -14827,8 +14827,8 @@ function parse_vml(data, sheet, comments) {
     var hidden = true;
     var aidx = -1;
     var R = -1, C = -1;
-    m.replace(tagregex, function(x, idx) {
-      var y = parsexmltag(x);
+    m.replace(tagregex, function(x2, idx) {
+      var y = parsexmltag(x2);
       switch (strip_ns(y[0])) {
         case "<ClientData":
           if (y.ObjectType) type = y.ObjectType;
@@ -14839,14 +14839,14 @@ function parse_vml(data, sheet, comments) {
           break;
         case "<Row":
         case "<Row>":
-          aidx = idx + x.length;
+          aidx = idx + x2.length;
           break;
         case "</Row>":
           R = +m.slice(aidx, idx).trim();
           break;
         case "<Column":
         case "<Column>":
-          aidx = idx + x.length;
+          aidx = idx + x2.length;
           break;
         case "</Column>":
           C = +m.slice(aidx, idx).trim();
@@ -14890,13 +14890,13 @@ function sheet_insert_comments(sheet, comments, threaded, people) {
     if (!cell.c) cell.c = [];
     var o = { a: comment.author, t: comment.t, r: comment.r, T: threaded };
     if (comment.h) o.h = comment.h;
-    for (var i = cell.c.length - 1; i >= 0; --i) {
-      if (!threaded && cell.c[i].T) return;
-      if (threaded && !cell.c[i].T) cell.c.splice(i, 1);
+    for (var i2 = cell.c.length - 1; i2 >= 0; --i2) {
+      if (!threaded && cell.c[i2].T) return;
+      if (threaded && !cell.c[i2].T) cell.c.splice(i2, 1);
     }
-    if (threaded && people) for (i = 0; i < people.length; ++i) {
-      if (o.a == people[i].id) {
-        o.a = people[i].name || o.a;
+    if (threaded && people) for (i2 = 0; i2 < people.length; ++i2) {
+      if (o.a == people[i2].id) {
+        o.a = people[i2].name || o.a;
         break;
       }
     }
@@ -14908,21 +14908,21 @@ function parse_comments_xml(data, opts) {
   var authors = [];
   var commentList = [];
   var authtag = str_match_xml_ns(data, "authors");
-  if (authtag && authtag[1]) authtag[1].split(/<\/\w*:?author>/).forEach(function(x) {
-    if (x === "" || x.trim() === "") return;
-    var a = x.match(/<(?:\w+:)?author[^<>]*>(.*)/);
+  if (authtag && authtag[1]) authtag[1].split(/<\/\w*:?author>/).forEach(function(x2) {
+    if (x2 === "" || x2.trim() === "") return;
+    var a = x2.match(/<(?:\w+:)?author[^<>]*>(.*)/);
     if (a) authors.push(a[1]);
   });
   var cmnttag = str_match_xml_ns(data, "commentList");
-  if (cmnttag && cmnttag[1]) cmnttag[1].split(/<\/\w*:?comment>/).forEach(function(x) {
-    if (x === "" || x.trim() === "") return;
-    var cm = x.match(/<(?:\w+:)?comment[^<>]*>/);
+  if (cmnttag && cmnttag[1]) cmnttag[1].split(/<\/\w*:?comment>/).forEach(function(x2) {
+    if (x2 === "" || x2.trim() === "") return;
+    var cm = x2.match(/<(?:\w+:)?comment[^<>]*>/);
     if (!cm) return;
     var y = parsexmltag(cm[0]);
     var comment = { author: y.authorId && authors[y.authorId] || "sheetjsghost", ref: y.ref, guid: y.guid };
     var cell = decode_cell(y.ref);
     if (opts.sheetRows && opts.sheetRows <= cell.r) return;
-    var textMatch = str_match_xml_ns(x, "text");
+    var textMatch = str_match_xml_ns(x2, "text");
     var rt = !!textMatch && !!textMatch[1] && parse_si(textMatch[1]) || { r: "", t: "", h: "" };
     comment.r = rt.r;
     if (rt.r == "<t></t>") rt.t = rt.h = "";
@@ -14935,8 +14935,8 @@ function parse_comments_xml(data, opts) {
 function parse_tcmnt_xml(data, opts) {
   var out = [];
   var pass = false, comment = {}, tidx = 0;
-  data.replace(tagregex, function xml_tcmnt(x, idx) {
-    var y = parsexmltag(x);
+  data.replace(tagregex, function xml_tcmnt(x2, idx) {
+    var y = parsexmltag(x2);
     switch (strip_ns(y[0])) {
       case "<?xml":
         break;
@@ -14954,7 +14954,7 @@ function parse_tcmnt_xml(data, opts) {
         break;
       case "<text>":
       case "<text":
-        tidx = idx + x.length;
+        tidx = idx + x2.length;
         break;
       case "</text>":
         comment.t = data.slice(tidx, idx).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
@@ -14984,15 +14984,15 @@ function parse_tcmnt_xml(data, opts) {
       default:
         if (!pass && opts.WTF) throw new Error("unrecognized " + y[0] + " in threaded comments");
     }
-    return x;
+    return x2;
   });
   return out;
 }
 function parse_people_xml(data, opts) {
   var out = [];
   var pass = false;
-  data.replace(tagregex, function xml_tcmnt(x) {
-    var y = parsexmltag(x);
+  data.replace(tagregex, function xml_tcmnt(x2) {
+    var y = parsexmltag(x2);
     switch (strip_ns(y[0])) {
       case "<?xml":
         break;
@@ -15023,7 +15023,7 @@ function parse_people_xml(data, opts) {
       default:
         if (!pass && opts.WTF) throw new Error("unrecognized " + y[0] + " in threaded comments");
     }
-    return x;
+    return x2;
   });
   return out;
 }
@@ -15085,11 +15085,11 @@ function parse_comments_bin(data, opts) {
 var CT_VBA = "application/vnd.ms-office.vbaProject";
 function make_vba_xls(cfb) {
   var newcfb = CFB.utils.cfb_new({ root: "R" });
-  cfb.FullPaths.forEach(function(p, i) {
+  cfb.FullPaths.forEach(function(p, i2) {
     if (p.slice(-1) === "/" || !p.match(/_VBA_PROJECT_CUR/))
       return;
     var newpath = p.replace(/^[^\/]*/, "R").replace(/\/_VBA_PROJECT_CUR\u0000*/, "");
-    CFB.utils.cfb_add(newcfb, newpath, cfb.FileIndex[i].content);
+    CFB.utils.cfb_add(newcfb, newpath, cfb.FileIndex[i2].content);
   });
   return CFB.write(newcfb);
 }
@@ -15295,7 +15295,7 @@ function parse_PtgAttrChoose(blob, length, opts) {
   blob.l += 2;
   var offset = blob.read_shift(opts && opts.biff == 2 ? 1 : 2);
   var o = [];
-  for (var i = 0; i <= offset; ++i) o.push(blob.read_shift(opts && opts.biff == 2 ? 1 : 2));
+  for (var i2 = 0; i2 <= offset; ++i2) o.push(blob.read_shift(opts && opts.biff == 2 ? 1 : 2));
   return o;
 }
 function parse_PtgAttrGoto(blob, length, opts) {
@@ -15442,7 +15442,7 @@ function parse_SerAr(blob, biff) {
 function parse_PtgExtraMem(blob, cce, opts) {
   var count = blob.read_shift(opts.biff == 12 ? 4 : 2);
   var out = [];
-  for (var i = 0; i != count; ++i) out.push((opts.biff == 12 ? parse_UncheckedRfX : parse_Ref8U)(blob, 8));
+  for (var i2 = 0; i2 != count; ++i2) out.push((opts.biff == 12 ? parse_UncheckedRfX : parse_Ref8U)(blob, 8));
   return out;
 }
 function parse_PtgExtraArray(blob, length, opts) {
@@ -15458,8 +15458,8 @@ function parse_PtgExtraArray(blob, length, opts) {
     --rows;
     if (--cols == 0) cols = 256;
   }
-  for (var i = 0, o = []; i != rows && (o[i] = []); ++i)
-    for (var j = 0; j != cols; ++j) o[i][j] = parse_SerAr(blob, opts.biff);
+  for (var i2 = 0, o = []; i2 != rows && (o[i2] = []); ++i2)
+    for (var j = 0; j != cols; ++j) o[i2][j] = parse_SerAr(blob, opts.biff);
   return o;
 }
 function parse_PtgName(blob, length, opts) {
@@ -15741,20 +15741,20 @@ function parse_RgbExtra(blob, length, rgce, opts) {
   if (opts.biff < 8) return parsenoop(blob, length);
   var target = blob.l + length;
   var o = [];
-  for (var i = 0; i !== rgce.length; ++i) {
-    switch (rgce[i][0]) {
+  for (var i2 = 0; i2 !== rgce.length; ++i2) {
+    switch (rgce[i2][0]) {
       case "PtgArray":
-        rgce[i][1] = parse_PtgExtraArray(blob, 0, opts);
-        o.push(rgce[i][1]);
+        rgce[i2][1] = parse_PtgExtraArray(blob, 0, opts);
+        o.push(rgce[i2][1]);
         break;
       case "PtgMemArea":
-        rgce[i][2] = parse_PtgExtraMem(blob, rgce[i][1], opts);
-        o.push(rgce[i][2]);
+        rgce[i2][2] = parse_PtgExtraMem(blob, rgce[i2][1], opts);
+        o.push(rgce[i2][2]);
         break;
       case "PtgExp":
         if (opts && opts.biff == 12) {
-          rgce[i][1][1] = blob.read_shift(4);
-          o.push(rgce[i][1]);
+          rgce[i2][1][1] = blob.read_shift(4);
+          o.push(rgce[i2][1]);
         }
         break;
       case "PtgList":
@@ -15764,7 +15764,7 @@ function parse_RgbExtra(blob, length, rgce, opts) {
       case "PtgElfColS":
       /* TODO: PtgElfColS -> PtgExtraElf */
       case "PtgElfColSV":
-        throw "Unsupported " + rgce[i][0];
+        throw "Unsupported " + rgce[i2][0];
       default:
         break;
     }
@@ -15791,10 +15791,10 @@ function parse_Rgce(blob, length, opts) {
 }
 function stringify_array(f) {
   var o = [];
-  for (var i = 0; i < f.length; ++i) {
-    var x = f[i], r = [];
-    for (var j = 0; j < x.length; ++j) {
-      var y = x[j];
+  for (var i2 = 0; i2 < f.length; ++i2) {
+    var x2 = f[i2], r = [];
+    for (var j = 0; j < x2.length; ++j) {
+      var y = x2[j];
       if (y) switch (y[0]) {
         // TODO: handle embedded quotes
         case 2:
@@ -17599,18 +17599,18 @@ function parse_ws_xml_sheetpr2(sheetPr, body, s, wb, idx) {
 }
 function parse_ws_xml_hlinks(s, data, rels) {
   var dense = s["!data"] != null;
-  for (var i = 0; i != data.length; ++i) {
-    var val2 = parsexmltag(utf8read(data[i]), true);
+  for (var i2 = 0; i2 != data.length; ++i2) {
+    var val2 = parsexmltag(utf8read(data[i2]), true);
     if (!val2.ref) return;
-    var rel = ((rels || {})["!id"] || [])[val2.id];
-    if (rel) {
-      val2.Target = rel.Target;
+    var rel2 = ((rels || {})["!id"] || [])[val2.id];
+    if (rel2) {
+      val2.Target = rel2.Target;
       if (val2.location) val2.Target += "#" + unescapexml(val2.location);
     } else {
       val2.Target = "#" + unescapexml(val2.location);
-      rel = { Target: val2.Target, TargetMode: "Internal" };
+      rel2 = { Target: val2.Target, TargetMode: "Internal" };
     }
-    val2.Rel = rel;
+    val2.Rel = rel2;
     if (val2.tooltip) {
       val2.Tooltip = val2.tooltip;
       delete val2.tooltip;
@@ -17661,11 +17661,11 @@ function parse_ws_xml_autofilter(data) {
 var sviewregex = /<(?:\w:)?sheetView(?:[^<>a-z][^<>]*)?\/?>/g;
 function parse_ws_xml_sheetviews(data, wb) {
   if (!wb.Views) wb.Views = [{}];
-  (data.match(sviewregex) || []).forEach(function(r, i) {
+  (data.match(sviewregex) || []).forEach(function(r, i2) {
     var tag = parsexmltag(r);
-    if (!wb.Views[i]) wb.Views[i] = {};
-    if (+tag.zoomScale) wb.Views[i].zoom = +tag.zoomScale;
-    if (tag.rightToLeft && parsexmlbool(tag.rightToLeft)) wb.Views[i].RTL = true;
+    if (!wb.Views[i2]) wb.Views[i2] = {};
+    if (+tag.zoomScale) wb.Views[i2].zoom = +tag.zoomScale;
+    if (tag.rightToLeft && parsexmlbool(tag.rightToLeft)) wb.Views[i2].RTL = true;
   });
 }
 var parse_ws_xml_data = /* @__PURE__ */ (function() {
@@ -17673,7 +17673,7 @@ var parse_ws_xml_data = /* @__PURE__ */ (function() {
   var rregex = /r=["']([^"']*)["']/;
   var refregex = /ref=["']([^"']*)["']/;
   return function parse_ws_xml_data2(sdata, s, opts, guess, themes, styles, wb) {
-    var ri = 0, x = "", cells = [], cref = [], idx = 0, i = 0, cc = 0, d = "", p;
+    var ri = 0, x2 = "", cells = [], cref = [], idx = 0, i2 = 0, cc = 0, d = "", p;
     var tag, tagr = 0, tagc = 0;
     var sstr, ftag;
     var fmtid = 0, fillid = 0;
@@ -17685,24 +17685,24 @@ var parse_ws_xml_data = /* @__PURE__ */ (function() {
     var sheetStubs = !!opts.sheetStubs;
     var date1904 = !!((wb || {}).WBProps || {}).date1904;
     for (var marr = sdata.split(rowregex), mt = 0, marrlen = marr.length; mt != marrlen; ++mt) {
-      x = marr[mt].trim();
-      var xlen = x.length;
+      x2 = marr[mt].trim();
+      var xlen = x2.length;
       if (xlen === 0) continue;
       var rstarti = 0;
       outa: for (ri = 0; ri < xlen; ++ri) switch (
         /*x.charCodeAt(ri)*/
-        x[ri]
+        x2[ri]
       ) {
         case ">":
           if (
             /*x.charCodeAt(ri-1) != 47*/
-            x[ri - 1] != "/"
+            x2[ri - 1] != "/"
           ) {
             ++ri;
             break outa;
           }
           if (opts && opts.cellStyles) {
-            tag = parsexmltag(x.slice(rstarti, ri), true);
+            tag = parsexmltag(x2.slice(rstarti, ri), true);
             tagr = tag.r != null ? parseInt(tag.r, 10) : tagr + 1;
             tagc = -1;
             if (opts.sheetRows && opts.sheetRows < tagr) continue;
@@ -17729,7 +17729,7 @@ var parse_ws_xml_data = /* @__PURE__ */ (function() {
           break;
       }
       if (rstarti >= ri) break;
-      tag = parsexmltag(x.slice(rstarti, ri), true);
+      tag = parsexmltag(x2.slice(rstarti, ri), true);
       tagr = tag.r != null ? parseInt(tag.r, 10) : tagr + 1;
       tagc = -1;
       if (opts.sheetRows && opts.sheetRows < tagr) continue;
@@ -17755,32 +17755,32 @@ var parse_ws_xml_data = /* @__PURE__ */ (function() {
         }
         if (rowrite) rows[tagr - 1] = rowobj;
       }
-      cells = x.slice(ri).split(cellregex);
+      cells = x2.slice(ri).split(cellregex);
       for (var rslice = 0; rslice != cells.length; ++rslice) if (cells[rslice].trim().charAt(0) != "<") break;
       cells = cells.slice(rslice);
       for (ri = 0; ri != cells.length; ++ri) {
-        x = cells[ri].trim();
-        if (x.length === 0) continue;
-        cref = x.match(rregex);
+        x2 = cells[ri].trim();
+        if (x2.length === 0) continue;
+        cref = x2.match(rregex);
         idx = ri;
-        i = 0;
+        i2 = 0;
         cc = 0;
-        x = "<c " + (x.slice(0, 1) == "<" ? ">" : "") + x;
+        x2 = "<c " + (x2.slice(0, 1) == "<" ? ">" : "") + x2;
         if (cref != null && cref.length === 2) {
           idx = 0;
           d = cref[1];
-          for (i = 0; i != d.length; ++i) {
-            if ((cc = d.charCodeAt(i) - 64) < 1 || cc > 26) break;
+          for (i2 = 0; i2 != d.length; ++i2) {
+            if ((cc = d.charCodeAt(i2) - 64) < 1 || cc > 26) break;
             idx = 26 * idx + cc;
           }
           --idx;
           tagc = idx;
         } else ++tagc;
-        for (i = 0; i != x.length; ++i) if (x.charCodeAt(i) === 62) break;
-        ++i;
-        tag = parsexmltag(x.slice(0, i), true);
+        for (i2 = 0; i2 != x2.length; ++i2) if (x2.charCodeAt(i2) === 62) break;
+        ++i2;
+        tag = parsexmltag(x2.slice(0, i2), true);
         if (!tag.r) tag.r = encode_cell({ r: tagr - 1, c: tagc });
-        d = x.slice(i);
+        d = x2.slice(i2);
         p = { t: "" };
         if ((cref = str_match_xml_ns(d, "v")) != null && /*::cref != null && */
         cref[1] !== "") p.v = unescapexml(cref[1]);
@@ -17818,10 +17818,10 @@ var parse_ws_xml_data = /* @__PURE__ */ (function() {
             if (sharedf[ftag.si]) p.f = shift_formula_xlsx(sharedf[ftag.si][1], sharedf[ftag.si][2], tag.r);
           }
           var _tag = decode_cell(tag.r);
-          for (i = 0; i < arrayf.length; ++i)
-            if (_tag.r >= arrayf[i][0].s.r && _tag.r <= arrayf[i][0].e.r) {
-              if (_tag.c >= arrayf[i][0].s.c && _tag.c <= arrayf[i][0].e.c)
-                p.F = arrayf[i][1];
+          for (i2 = 0; i2 < arrayf.length; ++i2)
+            if (_tag.r >= arrayf[i2][0].s.r && _tag.r <= arrayf[i2][0].e.r) {
+              if (_tag.c >= arrayf[i2][0].s.c && _tag.c <= arrayf[i2][0].e.c)
+                p.F = arrayf[i2][1];
             }
         }
         if (tag.t == null && p.v === void 0) {
@@ -18145,12 +18145,12 @@ function parse_ws_bin(data, _opts, idx, rels, wb, themes, styles) {
   wb.supbooks || [[]];
   supbooks.sharedf = sharedf;
   supbooks.arrayf = arrayf;
-  supbooks.SheetNames = wb.SheetNames || wb.Sheets.map(function(x) {
-    return x.name;
+  supbooks.SheetNames = wb.SheetNames || wb.Sheets.map(function(x2) {
+    return x2.name;
   });
   if (!opts.supbooks) {
     opts.supbooks = supbooks;
-    if (wb.Names) for (var i = 0; i < wb.Names.length; ++i) supbooks[0][i + 1] = wb.Names[i];
+    if (wb.Names) for (var i2 = 0; i2 < wb.Names.length; ++i2) supbooks[0][i2 + 1] = wb.Names[i2];
   }
   var colinfo = [], rowinfo = [];
   var seencol = false;
@@ -18297,11 +18297,11 @@ function parse_ws_bin(data, _opts, idx, rels, wb, themes, styles) {
         }
         break;
       case 494:
-        var rel = rels["!id"][val2.relId];
-        if (rel) {
-          val2.Target = rel.Target;
+        var rel2 = rels["!id"][val2.relId];
+        if (rel2) {
+          val2.Target = rel2.Target;
           if (val2.loc) val2.Target += "#" + val2.loc;
-          val2.Rel = rel;
+          val2.Rel = rel2;
         } else if (val2.relId == "") {
           val2.Target = "#" + val2.loc;
         }
@@ -18532,12 +18532,12 @@ function parse_chart(data, name, opts, rels, wb, csheet) {
     refguess.s.r = refguess.s.c = 0;
     refguess.e.c = C;
     col = encode_col(C);
-    cache[0].forEach(function(n, i) {
+    cache[0].forEach(function(n, i2) {
       if (cs["!data"]) {
-        if (!cs["!data"][i]) cs["!data"][i] = [];
-        cs["!data"][i][C] = { t: "n", v: n, z: cache[1] };
-      } else cs[col + encode_row(i)] = { t: "n", v: n, z: cache[1] };
-      R = i;
+        if (!cs["!data"][i2]) cs["!data"][i2] = [];
+        cs["!data"][i2][C] = { t: "n", v: n, z: cache[1] };
+      } else cs[col + encode_row(i2)] = { t: "n", v: n, z: cache[1] };
+      R = i2;
     });
     if (refguess.e.r < R) refguess.e.r = R;
     ++C;
@@ -18663,8 +18663,8 @@ var CalcPrDef = [
 function push_defaults_array(target, defaults) {
   for (var j = 0; j != target.length; ++j) {
     var w = target[j];
-    for (var i = 0; i != defaults.length; ++i) {
-      var z = defaults[i];
+    for (var i2 = 0; i2 != defaults.length; ++i2) {
+      var z = defaults[i2];
       if (w[z[0]] == null) w[z[0]] = z[1];
       else switch (z[2]) {
         case "bool":
@@ -18678,8 +18678,8 @@ function push_defaults_array(target, defaults) {
   }
 }
 function push_defaults(target, defaults) {
-  for (var i = 0; i != defaults.length; ++i) {
-    var z = defaults[i];
+  for (var i2 = 0; i2 != defaults.length; ++i2) {
+    var z = defaults[i2];
     if (target[z[0]] == null) target[z[0]] = z[1];
     else switch (z[2]) {
       case "bool":
@@ -18724,14 +18724,14 @@ function parse_wb_xml(data, opts) {
   );
   var pass = false, xmlns = "xmlns";
   var dname = {}, dnstart = 0;
-  data.replace(tagregex, function xml_wb(x, idx) {
-    var y = parsexmltag(x);
+  data.replace(tagregex, function xml_wb(x2, idx) {
+    var y = parsexmltag(x2);
     switch (strip_ns(y[0])) {
       case "<?xml":
         break;
       /* 18.2.27 workbook CT_Workbook 1 */
       case "<workbook":
-        if (x.match(wbnsregex)) xmlns = "xmlns" + x.match(/<(\w+):/)[1];
+        if (x2.match(wbnsregex)) xmlns = "xmlns" + x2.match(/<(\w+):/)[1];
         wb.xmlns = y[xmlns];
         break;
       case "</workbook>":
@@ -18845,7 +18845,7 @@ function parse_wb_xml(data, opts) {
           if (y.comment) dname.Comment = y.comment;
           if (y.localSheetId) dname.Sheet = +y.localSheetId;
           if (parsexmlbool(y.hidden || "0")) dname.Hidden = true;
-          dnstart = idx + x.length;
+          dnstart = idx + x2.length;
         }
         break;
       case "</definedName>":
@@ -18945,7 +18945,7 @@ function parse_wb_xml(data, opts) {
       default:
         if (!pass && opts.WTF) throw new Error("unrecognized " + y[0] + " in workbook");
     }
-    return x;
+    return x2;
   });
   if (XMLNS_main.indexOf(wb.xmlns) === -1) throw new Error("Unknown Namespace: " + wb.xmlns);
   parse_wb_defaults(wb);
@@ -19188,9 +19188,9 @@ function parse_cc(data, name, opts) {
   if (name.slice(-4) === ".bin") return parse_cc_bin(data, name, opts);
   return parse_cc_xml(data, name, opts);
 }
-function parse_xlink(data, rel, name, opts) {
-  if (name.slice(-4) === ".bin") return parse_xlink_bin(data, rel, name, opts);
-  return parse_xlink_xml(data, rel, name, opts);
+function parse_xlink(data, rel2, name, opts) {
+  if (name.slice(-4) === ".bin") return parse_xlink_bin(data, rel2, name, opts);
+  return parse_xlink_xml(data, rel2, name, opts);
 }
 function parse_xlmeta(data, name, opts) {
   if (name.slice(-4) === ".bin") return parse_xlmeta_bin(data, name, opts);
@@ -19203,9 +19203,9 @@ function xlml_parsexmltag(tag, skip_root) {
   var z = [];
   if (!skip_root) z[0] = words[0];
   if (words.length === 1) return z;
-  var m = tag.match(attregexg2), y, j, w, i;
-  if (m) for (i = 0; i != m.length; ++i) {
-    y = m[i].match(attregex2);
+  var m = tag.match(attregexg2), y, j, w, i2;
+  if (m) for (i2 = 0; i2 != m.length; ++i2) {
+    y = m[i2].match(attregex2);
     if ((j = y[1].indexOf(":")) === -1) z[y[1]] = y[2].slice(1, y[2].length - 1);
     else {
       if (y[1].slice(0, 6) === "xmlns:") w = "xmlns" + y[1].slice(6);
@@ -19219,9 +19219,9 @@ function xlml_parsexmltagobj(tag) {
   var words = tag.split(/\s+/);
   var z = {};
   if (words.length === 1) return z;
-  var m = tag.match(attregexg2), y, j, w, i;
-  if (m) for (i = 0; i != m.length; ++i) {
-    y = m[i].match(attregex2);
+  var m = tag.match(attregexg2), y, j, w, i2;
+  if (m) for (i2 = 0; i2 != m.length; ++i2) {
+    y = m[i2].match(attregex2);
     if ((j = y[1].indexOf(":")) === -1) z[y[1]] = y[2].slice(1, y[2].length - 1);
     else {
       if (y[1].slice(0, 6) === "xmlns:") w = "xmlns" + y[1].slice(6);
@@ -19307,7 +19307,7 @@ function parse_xlml_data(xml, ss, data, cell, base, styles, csty, row, arrayf, o
   var nf = "General", sid = cell.StyleID, S = {};
   o = o || {};
   var interiors = [];
-  var i = 0;
+  var i2 = 0;
   if (sid === void 0 && row) sid = row.StyleID;
   if (sid === void 0 && csty) sid = csty.StyleID;
   while (styles[sid] !== void 0) {
@@ -19364,16 +19364,16 @@ function parse_xlml_data(xml, ss, data, cell, base, styles, csty, row, arrayf, o
         arrayf.push([safe_decode_range(cell.F), cell.F]);
       }
     } else {
-      for (i = 0; i < arrayf.length; ++i)
-        if (base.r >= arrayf[i][0].s.r && base.r <= arrayf[i][0].e.r) {
-          if (base.c >= arrayf[i][0].s.c && base.c <= arrayf[i][0].e.c)
-            cell.F = arrayf[i][1];
+      for (i2 = 0; i2 < arrayf.length; ++i2)
+        if (base.r >= arrayf[i2][0].s.r && base.r <= arrayf[i2][0].e.r) {
+          if (base.c >= arrayf[i2][0].s.c && base.c <= arrayf[i2][0].e.c)
+            cell.F = arrayf[i2][1];
         }
     }
   }
   if (o.cellStyles) {
-    interiors.forEach(function(x) {
-      if (!S.patternType && x.patternType) S.patternType = x.patternType;
+    interiors.forEach(function(x2) {
+      if (!S.patternType && x2.patternType) S.patternType = x2.patternType;
     });
     cell.s = S;
   }
@@ -19605,7 +19605,7 @@ function parse_xlml_xml(d, _opts) {
       }
       if (seencol) process_col(csty);
       cstys[csty.Index - 1 || cstys.length] = csty;
-      for (var i = 0; i < +csty.Span; ++i) cstys[cstys.length] = dup(csty);
+      for (var i2 = 0; i2 < +csty.Span; ++i2) cstys[cstys.length] = dup(csty);
       break;
     case "namedrange":
       if (Rn[1] === "/") break;
@@ -21250,16 +21250,16 @@ function parse_workbook(blob, options) {
   }
   wb.SheetNames = keys(Directory).sort(function(a, b) {
     return Number(a) - Number(b);
-  }).map(function(x) {
-    return Directory[x].name;
+  }).map(function(x2) {
+    return Directory[x2].name;
   });
   if (!options.bookSheets) wb.Sheets = Sheets;
   if (!wb.SheetNames.length && Preamble["!ref"]) {
     wb.SheetNames.push("Sheet1");
     if (wb.Sheets) wb.Sheets["Sheet1"] = Preamble;
   } else wb.Preamble = Preamble;
-  if (wb.Sheets) FilterDatabases.forEach(function(r, i) {
-    wb.Sheets[wb.SheetNames[i]]["!autofilter"] = r;
+  if (wb.Sheets) FilterDatabases.forEach(function(r, i2) {
+    wb.Sheets[wb.SheetNames[i2]]["!autofilter"] = r;
   });
   wb.Strings = sst;
   wb.SSF = dup(table_fmt);
@@ -26087,13 +26087,13 @@ function html_to_sheet(str, _opts) {
   var mtch = str.match(/<table/i);
   if (!mtch) throw new Error("Invalid HTML: could not find <table>");
   var mtch2 = str.match(/<\/table/i);
-  var i = mtch.index, j = mtch2 && mtch2.index || str.length;
-  var rows = split_regex(str.slice(i, j), /(:?<tr[^<>]*>)/i, "<tr>");
+  var i2 = mtch.index, j = mtch2 && mtch2.index || str.length;
+  var rows = split_regex(str.slice(i2, j), /(:?<tr[^<>]*>)/i, "<tr>");
   var R = -1, C = 0, RS = 0, CS = 0;
   var range = { s: { r: 1e7, c: 1e7 }, e: { r: 0, c: 0 } };
   var merges = [];
-  for (i = 0; i < rows.length; ++i) {
-    var row = rows[i].trim();
+  for (i2 = 0; i2 < rows.length; ++i2) {
+    var row = rows[i2].trim();
     var hd = row.slice(0, 3).toLowerCase();
     if (hd == "<tr") {
       ++R;
@@ -26652,7 +26652,7 @@ function parse_content_xml(d, _opts, _nfm) {
   var comments = [], comment = {};
   var creator = "", creatoridx = 0;
   var isstub = false, intable = false;
-  var i = 0;
+  var i2 = 0;
   xlmlregex.lastIndex = 0;
   str = remove_doctype(str_remove_ng(str, "<!--", "-->"));
   while (Rn = xlmlregex.exec(str)) switch (Rn[3] = Rn[3].replace(/_[\s\S]*$/, "")) {
@@ -26701,7 +26701,7 @@ function parse_content_xml(d, _opts, _nfm) {
       else if (R == -1) R = 0;
       rowpeat = +rowtag["number-rows-repeated"] || 1;
       if (rowpeat < 10) {
-        for (i = 0; i < rowpeat; ++i) if (row_ol > 0) rowinfo[R + i] = { level: row_ol };
+        for (i2 = 0; i2 < rowpeat; ++i2) if (row_ol > 0) rowinfo[R + i2] = { level: row_ol };
       }
       C = -1;
       break;
@@ -26781,10 +26781,10 @@ function parse_content_xml(d, _opts, _nfm) {
             arrayf.push([mrange, q.F]);
           }
           if (ctag.formula) q.f = ods_to_csf_formula(ctag.formula);
-          else for (i = 0; i < arrayf.length; ++i)
-            if (R >= arrayf[i][0].s.r && R <= arrayf[i][0].e.r) {
-              if (C >= arrayf[i][0].s.c && C <= arrayf[i][0].e.c)
-                q.F = arrayf[i][1];
+          else for (i2 = 0; i2 < arrayf.length; ++i2)
+            if (R >= arrayf[i2][0].s.r && R <= arrayf[i2][0].e.r) {
+              if (C >= arrayf[i2][0].s.c && C <= arrayf[i2][0].e.c)
+                q.F = arrayf[i2][1];
             }
         }
         if (ctag["number-columns-spanned"] || ctag["number-rows-spanned"]) {
@@ -27504,31 +27504,31 @@ var subarray = (function() {
 function u8_to_dataview(array) {
   return new DataView(array.buffer, array.byteOffset, array.byteLength);
 }
-function u8str(u8) {
-  return typeof TextDecoder != "undefined" ? new TextDecoder().decode(u8) : utf8read(a2s(u8));
+function u8str(u82) {
+  return typeof TextDecoder != "undefined" ? new TextDecoder().decode(u82) : utf8read(a2s(u82));
 }
 function u8concat(u8a) {
   var len = 0;
-  for (var i = 0; i < u8a.length; ++i)
-    len += u8a[i].length;
+  for (var i2 = 0; i2 < u8a.length; ++i2)
+    len += u8a[i2].length;
   var out = new Uint8Array(len);
   var off = 0;
-  for (i = 0; i < u8a.length; ++i) {
-    var u8 = u8a[i], L = u8.length;
+  for (i2 = 0; i2 < u8a.length; ++i2) {
+    var u82 = u8a[i2], L = u82.length;
     if (L < 250) {
       for (var j = 0; j < L; ++j)
-        out[off++] = u8[j];
+        out[off++] = u82[j];
     } else {
-      out.set(u8, off);
+      out.set(u82, off);
       off += L;
     }
   }
   return out;
 }
-function popcnt(x) {
-  x -= x >> 1 & 1431655765;
-  x = (x & 858993459) + (x >> 2 & 858993459);
-  return (x + (x >> 4) & 252645135) * 16843009 >>> 24;
+function popcnt(x2) {
+  x2 -= x2 >> 1 & 1431655765;
+  x2 = (x2 & 858993459) + (x2 >> 2 & 858993459);
+  return (x2 + (x2 >> 4) & 252645135) * 16843009 >>> 24;
 }
 function readDecimal128LE(buf, offset) {
   var exp = (buf[offset + 15] & 127) << 7 | buf[offset + 14] >> 1;
@@ -27568,20 +27568,20 @@ function parse_varint49(buf, ptr) {
   return usz;
 }
 function varint_to_i32(buf) {
-  var l = 0, i32 = buf[l] & 127;
+  var l = 0, i322 = buf[l] & 127;
   if (buf[l++] < 128)
-    return i32;
-  i32 |= (buf[l] & 127) << 7;
+    return i322;
+  i322 |= (buf[l] & 127) << 7;
   if (buf[l++] < 128)
-    return i32;
-  i32 |= (buf[l] & 127) << 14;
+    return i322;
+  i322 |= (buf[l] & 127) << 14;
   if (buf[l++] < 128)
-    return i32;
-  i32 |= (buf[l] & 127) << 21;
+    return i322;
+  i322 |= (buf[l] & 127) << 21;
   if (buf[l++] < 128)
-    return i32;
-  i32 |= (buf[l] & 15) << 28;
-  return i32;
+    return i322;
+  i322 |= (buf[l] & 15) << 28;
+  return i322;
 }
 function parse_shallow(buf) {
   var out = [], ptr = { l: 0 };
@@ -27636,7 +27636,7 @@ function mappa(data, cb) {
   })) || [];
 }
 function parse_iwa_file(buf) {
-  var _a;
+  var _a2;
   var out = [], ptr = { l: 0 };
   while (ptr.l < buf.length) {
     var len = parse_varint49(buf, ptr);
@@ -27648,14 +27648,14 @@ function parse_iwa_file(buf) {
     };
     ai[2].forEach(function(b) {
       var mi = parse_shallow(b.data);
-      var fl = varint_to_i32(mi[3][0].data);
+      var fl2 = varint_to_i32(mi[3][0].data);
       res.messages.push({
         meta: mi,
-        data: buf[subarray](ptr.l, ptr.l + fl)
+        data: buf[subarray](ptr.l, ptr.l + fl2)
       });
-      ptr.l += fl;
+      ptr.l += fl2;
     });
-    if ((_a = ai[3]) == null ? void 0 : _a[0])
+    if ((_a2 = ai[3]) == null ? void 0 : _a2[0])
       res.merge = varint_to_i32(ai[3][0].data) >>> 0 > 0;
     out.push(res);
   }
@@ -27739,11 +27739,11 @@ function parse_snappy_chunk(type, buf) {
         chunks = [u8concat(chunks)];
     }
   }
-  var clen = 0;
+  var clen2 = 0;
   for (var u8i = 0; u8i < chunks.length; ++u8i)
-    clen += chunks[u8i].length;
-  if (clen != usz)
-    throw new Error("Unexpected length: ".concat(clen, " != ").concat(usz));
+    clen2 += chunks[u8i].length;
+  if (clen2 != usz)
+    throw new Error("Unexpected length: ".concat(clen2, " != ").concat(usz));
   return chunks;
 }
 function decompress_iwa_file(buf) {
@@ -27766,15 +27766,15 @@ var numbers_lut_new = function() {
   return { sst: [], rsst: [], ofmt: [], nfmt: [], fmla: [], ferr: [], cmnt: [] };
 };
 function numbers_format_cell(cell, t, flags, ofmt, nfmt) {
-  var _a, _b, _c, _d;
+  var _a2, _b2, _c, _d;
   var ctype = t & 255, ver = t >> 8;
   var fmt = ver >= 5 ? nfmt : ofmt;
   dur:
     if (flags & (ver > 4 ? 8 : 4) && cell.t == "n" && ctype == 7) {
-      var dstyle = ((_a = fmt[7]) == null ? void 0 : _a[0]) ? varint_to_i32(fmt[7][0].data) : -1;
+      var dstyle = ((_a2 = fmt[7]) == null ? void 0 : _a2[0]) ? varint_to_i32(fmt[7][0].data) : -1;
       if (dstyle == -1)
         break dur;
-      var dmin = ((_b = fmt[15]) == null ? void 0 : _b[0]) ? varint_to_i32(fmt[15][0].data) : -1;
+      var dmin = ((_b2 = fmt[15]) == null ? void 0 : _b2[0]) ? varint_to_i32(fmt[15][0].data) : -1;
       var dmax = ((_c = fmt[16]) == null ? void 0 : _c[0]) ? varint_to_i32(fmt[16][0].data) : -1;
       var auto = ((_d = fmt[40]) == null ? void 0 : _d[0]) ? varint_to_i32(fmt[40][0].data) : -1;
       var d = cell.v, dd = d;
@@ -28086,7 +28086,7 @@ function parse_TST_TableDataList(M, root) {
   var entries = pb[3];
   var data = [];
   (entries || []).forEach(function(entry) {
-    var _a, _b;
+    var _a2, _b2;
     var le = parse_shallow(entry.data);
     if (!le[1])
       return;
@@ -28104,20 +28104,20 @@ function parse_TST_TableDataList(M, root) {
           if (mtype != 2001)
             throw new Error("2000 unexpected reference to ".concat(mtype));
           var tswpsa = parse_shallow(rtpref.data);
-          var richtext = { v: tswpsa[3].map(function(x) {
-            return u8str(x.data);
+          var richtext = { v: tswpsa[3].map(function(x2) {
+            return u8str(x2.data);
           }).join("") };
           data[key] = richtext;
           sfields:
-            if ((_a = tswpsa == null ? void 0 : tswpsa[11]) == null ? void 0 : _a[0]) {
-              var smartfields = (_b = parse_shallow(tswpsa[11][0].data)) == null ? void 0 : _b[1];
+            if ((_a2 = tswpsa == null ? void 0 : tswpsa[11]) == null ? void 0 : _a2[0]) {
+              var smartfields = (_b2 = parse_shallow(tswpsa[11][0].data)) == null ? void 0 : _b2[1];
               if (!smartfields)
                 break sfields;
               smartfields.forEach(function(sf) {
-                var _a2, _b2, _c;
+                var _a22, _b22, _c;
                 var attr = parse_shallow(sf.data);
-                if ((_a2 = attr[2]) == null ? void 0 : _a2[0]) {
-                  var obj = M[parse_TSP_Reference((_b2 = attr[2]) == null ? void 0 : _b2[0].data)][0];
+                if ((_a22 = attr[2]) == null ? void 0 : _a22[0]) {
+                  var obj = M[parse_TSP_Reference((_b22 = attr[2]) == null ? void 0 : _b22[0].data)][0];
                   var objtype = varint_to_i32(obj.meta[1][0].data);
                   switch (objtype) {
                     case 2032:
@@ -28153,12 +28153,12 @@ function parse_TST_TableDataList(M, root) {
   });
   return data;
 }
-function parse_TST_TileRowInfo(u8, type) {
-  var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n;
-  var pb = parse_shallow(u8);
+function parse_TST_TileRowInfo(u82, type) {
+  var _a2, _b2, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n;
+  var pb = parse_shallow(u82);
   var R = varint_to_i32(pb[1][0].data) >>> 0;
   var cnt = varint_to_i32(pb[2][0].data) >>> 0;
-  var wide_offsets = ((_b = (_a = pb[8]) == null ? void 0 : _a[0]) == null ? void 0 : _b.data) && varint_to_i32(pb[8][0].data) > 0 || false;
+  var wide_offsets = ((_b2 = (_a2 = pb[8]) == null ? void 0 : _a2[0]) == null ? void 0 : _b2.data) && varint_to_i32(pb[8][0].data) > 0 || false;
   var used_storage_u8, used_storage;
   if (((_d = (_c = pb[7]) == null ? void 0 : _c[0]) == null ? void 0 : _d.data) && type != 0) {
     used_storage_u8 = (_f = (_e = pb[7]) == null ? void 0 : _e[0]) == null ? void 0 : _f.data;
@@ -28186,37 +28186,37 @@ function parse_TST_TileRowInfo(u8, type) {
   return { R, cells };
 }
 function parse_TST_Tile(M, root) {
-  var _a;
+  var _a2;
   var pb = parse_shallow(root.data);
   var storage = -1;
-  if ((_a = pb == null ? void 0 : pb[7]) == null ? void 0 : _a[0]) {
+  if ((_a2 = pb == null ? void 0 : pb[7]) == null ? void 0 : _a2[0]) {
     if (varint_to_i32(pb[7][0].data) >>> 0)
       storage = 1;
     else
       storage = 0;
   }
-  var ri = mappa(pb[5], function(u8) {
-    return parse_TST_TileRowInfo(u8, storage);
+  var ri = mappa(pb[5], function(u82) {
+    return parse_TST_TileRowInfo(u82, storage);
   });
   return {
     nrows: varint_to_i32(pb[4][0].data) >>> 0,
-    data: ri.reduce(function(acc, x) {
-      if (!acc[x.R])
-        acc[x.R] = [];
-      x.cells.forEach(function(cell, C) {
-        if (acc[x.R][C])
-          throw new Error("Duplicate cell r=".concat(x.R, " c=").concat(C));
-        acc[x.R][C] = cell;
+    data: ri.reduce(function(acc, x2) {
+      if (!acc[x2.R])
+        acc[x2.R] = [];
+      x2.cells.forEach(function(cell, C) {
+        if (acc[x2.R][C])
+          throw new Error("Duplicate cell r=".concat(x2.R, " c=").concat(C));
+        acc[x2.R][C] = cell;
       });
       return acc;
     }, [])
   };
 }
 function parse_TSD_CommentStorageArchive(M, data) {
-  var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j;
+  var _a2, _b2, _c, _d, _e, _f, _g, _h, _i, _j;
   var out = { t: "", a: "" };
   var csp = parse_shallow(data);
-  if ((_b = (_a = csp == null ? void 0 : csp[1]) == null ? void 0 : _a[0]) == null ? void 0 : _b.data)
+  if ((_b2 = (_a2 = csp == null ? void 0 : csp[1]) == null ? void 0 : _a2[0]) == null ? void 0 : _b2.data)
     out.t = u8str((_d = (_c = csp == null ? void 0 : csp[1]) == null ? void 0 : _c[0]) == null ? void 0 : _d.data) || "";
   if ((_f = (_e = csp == null ? void 0 : csp[3]) == null ? void 0 : _e[0]) == null ? void 0 : _f.data) {
     var as = M[parse_TSP_Reference((_h = (_g = csp == null ? void 0 : csp[3]) == null ? void 0 : _g[0]) == null ? void 0 : _h.data)][0];
@@ -28243,7 +28243,7 @@ function iwa_to_s5s_comment(iwa) {
   return out;
 }
 function parse_TST_TableModelArchive(M, root, ws, opts) {
-  var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n;
+  var _a2, _b2, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n;
   var pb = parse_shallow(root.data);
   var range = { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } };
   range.e.r = (varint_to_i32(pb[6][0].data) >>> 0) - 1;
@@ -28256,9 +28256,9 @@ function parse_TST_TableModelArchive(M, root, ws, opts) {
   var dense = ws["!data"] != null, dws = ws;
   var store = parse_shallow(pb[4][0].data);
   var lut = numbers_lut_new();
-  if ((_a = store[4]) == null ? void 0 : _a[0])
+  if ((_a2 = store[4]) == null ? void 0 : _a2[0])
     lut.sst = parse_TST_TableDataList(M, M[parse_TSP_Reference(store[4][0].data)][0]);
-  if ((_b = store[6]) == null ? void 0 : _b[0])
+  if ((_b2 = store[6]) == null ? void 0 : _b2[0])
     lut.fmla = parse_TST_TableDataList(M, M[parse_TSP_Reference(store[6][0].data)][0]);
   if ((_c = store[11]) == null ? void 0 : _c[0])
     lut.ofmt = parse_TST_TableDataList(M, M[parse_TSP_Reference(store[11][0].data)][0]);
@@ -28328,18 +28328,18 @@ function parse_TST_TableModelArchive(M, root, ws, opts) {
       var formula_store = parse_shallow(merge_owner[2][0].data);
       if ((_n = formula_store[3]) == null ? void 0 : _n[0]) {
         ws["!merges"] = mappa(formula_store[3], function(u) {
-          var _a2, _b2, _c2, _d2, _e2;
+          var _a22, _b22, _c2, _d2, _e2;
           var formula_pair = parse_shallow(u);
           var formula = parse_shallow(formula_pair[2][0].data);
           var AST_node_array = parse_shallow(formula[1][0].data);
-          if (!((_a2 = AST_node_array[1]) == null ? void 0 : _a2[0]))
+          if (!((_a22 = AST_node_array[1]) == null ? void 0 : _a22[0]))
             return;
           var AST_node0 = parse_shallow(AST_node_array[1][0].data);
           var AST_node_type = varint_to_i32(AST_node0[1][0].data);
           if (AST_node_type != 67)
             return;
           var AST_colon_tract = parse_shallow(AST_node0[40][0].data);
-          if (!((_b2 = AST_colon_tract[3]) == null ? void 0 : _b2[0]) || !((_c2 = AST_colon_tract[4]) == null ? void 0 : _c2[0]))
+          if (!((_b22 = AST_colon_tract[3]) == null ? void 0 : _b22[0]) || !((_c2 = AST_colon_tract[4]) == null ? void 0 : _c2[0]))
             return;
           var colrange = parse_shallow(AST_colon_tract[3][0].data);
           var rowrange = parse_shallow(AST_colon_tract[4][0].data);
@@ -28348,8 +28348,8 @@ function parse_TST_TableModelArchive(M, root, ws, opts) {
           var r = varint_to_i32(rowrange[1][0].data);
           var R = ((_e2 = rowrange[2]) == null ? void 0 : _e2[0]) ? varint_to_i32(rowrange[2][0].data) : r;
           return { s: { r, c }, e: { r: R, c: C } };
-        }).filter(function(x) {
-          return x != null;
+        }).filter(function(x2) {
+          return x2 != null;
         });
       }
     }
@@ -28368,10 +28368,10 @@ function parse_TST_TableInfoArchive(M, root, opts) {
   return out;
 }
 function parse_TN_SheetArchive(M, root, opts) {
-  var _a;
+  var _a2;
   var pb = parse_shallow(root.data);
   var out = {
-    name: ((_a = pb[1]) == null ? void 0 : _a[0]) ? u8str(pb[1][0].data) : "",
+    name: ((_a2 = pb[1]) == null ? void 0 : _a2[0]) ? u8str(pb[1][0].data) : "",
     sheets: []
   };
   var shapeoffs = mappa(pb[2], parse_TSP_Reference);
@@ -28385,11 +28385,11 @@ function parse_TN_SheetArchive(M, root, opts) {
   return out;
 }
 function parse_TN_DocumentArchive(M, root, opts) {
-  var _a;
+  var _a2;
   var out = book_new();
   out.Workbook = { WBProps: { date1904: true } };
   var pb = parse_shallow(root.data);
-  if ((_a = pb[2]) == null ? void 0 : _a[0])
+  if ((_a2 = pb[2]) == null ? void 0 : _a2[0])
     throw new Error("Keynote presentations are not supported");
   var sheetoffs = mappa(pb[1], parse_TSP_Reference);
   sheetoffs.forEach(function(off) {
@@ -28409,7 +28409,7 @@ function parse_TN_DocumentArchive(M, root, opts) {
   return out;
 }
 function parse_numbers_iwa(cfb, opts) {
-  var _a, _b, _c, _d, _e, _f, _g;
+  var _a2, _b2, _c, _d, _e, _f, _g;
   var M = {}, indices = [];
   cfb.FullPaths.forEach(function(p) {
     if (p.match(/\.iwpv2/))
@@ -28439,7 +28439,7 @@ function parse_numbers_iwa(cfb, opts) {
   });
   if (!indices.length)
     throw new Error("File has no messages");
-  if (((_c = (_b = (_a = M == null ? void 0 : M[1]) == null ? void 0 : _a[0].meta) == null ? void 0 : _b[1]) == null ? void 0 : _c[0].data) && varint_to_i32(M[1][0].meta[1][0].data) == 1e4)
+  if (((_c = (_b2 = (_a2 = M == null ? void 0 : M[1]) == null ? void 0 : _a2[0].meta) == null ? void 0 : _b2[1]) == null ? void 0 : _c[0].data) && varint_to_i32(M[1][0].meta[1][0].data) == 1e4)
     throw new Error("Pages documents are not supported");
   var docroot = ((_g = (_f = (_e = (_d = M == null ? void 0 : M[1]) == null ? void 0 : _d[0]) == null ? void 0 : _e.meta) == null ? void 0 : _f[1]) == null ? void 0 : _g[0].data) && varint_to_i32(M[1][0].meta[1][0].data) == 1 && M[1][0];
   if (!docroot)
@@ -28460,8 +28460,8 @@ function parse_numbers_iwa(cfb, opts) {
 }
 function fix_opts_func(defaults) {
   return function fix_opts(opts) {
-    for (var i = 0; i != defaults.length; ++i) {
-      var d = defaults[i];
+    for (var i2 = 0; i2 != defaults.length; ++i2) {
+      var d = defaults[i2];
       if (opts[d[0]] === void 0) opts[d[0]] = d[1];
       if (d[2] === "n") opts[d[0]] = Number(opts[d[0]]);
     }
@@ -28526,9 +28526,9 @@ function parse_sheet_legacy_drawing(sheet, type, zip, path, idx, opts, wb, comme
   var draw = getzipstr(zip, dfile, true);
   if (draw) parse_vml(utf8read(draw), sheet, comments || []);
 }
-function safe_parse_sheet(zip, path, relsPath, sheet, idx, sheetRels, sheets, stype, opts, wb, themes, styles) {
+function safe_parse_sheet(zip, path, relsPath2, sheet, idx, sheetRels, sheets, stype, opts, wb, themes, styles) {
   try {
-    sheetRels[sheet] = parse_rels(getzipstr(zip, relsPath, true), path);
+    sheetRels[sheet] = parse_rels(getzipstr(zip, relsPath2, true), path);
     var data = getzipdata(zip, path);
     var _ws;
     switch (stype) {
@@ -28575,8 +28575,8 @@ function safe_parse_sheet(zip, path, relsPath, sheet, idx, sheetRels, sheets, st
     if (opts.WTF) throw e;
   }
 }
-function strip_front_slash(x) {
-  return x.charAt(0) == "/" ? x.slice(1) : x;
+function strip_front_slash(x2) {
+  return x2.charAt(0) == "/" ? x2.slice(1) : x2;
 }
 function parse_zip(zip, opts) {
   make_ssf();
@@ -28662,8 +28662,8 @@ function parse_zip(zip, opts) {
   }
   var out = {};
   if (opts.bookSheets || opts.bookProps) {
-    if (wb.Sheets) sheets = wb.Sheets.map(function pluck(x) {
-      return x.name;
+    if (wb.Sheets) sheets = wb.Sheets.map(function pluck(x2) {
+      return x2.name;
     });
     else if (props.Worksheets && props.SheetNames.length > 0) sheets = props.SheetNames;
     if (opts.bookProps) {
@@ -28676,9 +28676,9 @@ function parse_zip(zip, opts) {
   sheets = {};
   var deps = {};
   if (opts.bookDeps && dir.calcchain) deps = parse_cc(getzipdata(zip, strip_front_slash(dir.calcchain)), dir.calcchain, opts);
-  var i = 0;
+  var i2 = 0;
   var sheetRels = {};
-  var path, relsPath;
+  var path, relsPath2;
   {
     var wbsheets = wb.Sheets;
     props.Worksheets = wbsheets.length;
@@ -28700,36 +28700,36 @@ function parse_zip(zip, opts) {
   }
   if (wbrels) wbrels = safe_parse_wbrels(wbrels, wb.Sheets);
   var nmode = getzipdata(zip, "xl/worksheets/sheet.xml", true) ? 1 : 0;
-  wsloop: for (i = 0; i != props.Worksheets; ++i) {
+  wsloop: for (i2 = 0; i2 != props.Worksheets; ++i2) {
     var stype = "sheet";
-    if (wbrels && wbrels[i]) {
-      path = "xl/" + wbrels[i][1].replace(/[\/]?xl\//, "");
-      if (!safegetzipfile(zip, path)) path = wbrels[i][1];
-      if (!safegetzipfile(zip, path)) path = wbrelsfile.replace(/_rels\/[\S\s]*$/, "") + wbrels[i][1];
-      stype = wbrels[i][2];
+    if (wbrels && wbrels[i2]) {
+      path = "xl/" + wbrels[i2][1].replace(/[\/]?xl\//, "");
+      if (!safegetzipfile(zip, path)) path = wbrels[i2][1];
+      if (!safegetzipfile(zip, path)) path = wbrelsfile.replace(/_rels\/[\S\s]*$/, "") + wbrels[i2][1];
+      stype = wbrels[i2][2];
     } else {
-      path = "xl/worksheets/sheet" + (i + 1 - nmode) + "." + wbext;
+      path = "xl/worksheets/sheet" + (i2 + 1 - nmode) + "." + wbext;
       path = path.replace(/sheet0\./, "sheet.");
     }
-    relsPath = path.replace(/^(.*)(\/)([^\/]*)$/, "$1/_rels/$3.rels");
+    relsPath2 = path.replace(/^(.*)(\/)([^\/]*)$/, "$1/_rels/$3.rels");
     if (opts && opts.sheets != null) switch (typeof opts.sheets) {
       case "number":
-        if (i != opts.sheets) continue wsloop;
+        if (i2 != opts.sheets) continue wsloop;
         break;
       case "string":
-        if (props.SheetNames[i].toLowerCase() != opts.sheets.toLowerCase()) continue wsloop;
+        if (props.SheetNames[i2].toLowerCase() != opts.sheets.toLowerCase()) continue wsloop;
         break;
       default:
         if (Array.isArray && Array.isArray(opts.sheets)) {
           var snjseen = false;
           for (var snj = 0; snj != opts.sheets.length; ++snj) {
-            if (typeof opts.sheets[snj] == "number" && opts.sheets[snj] == i) snjseen = 1;
-            if (typeof opts.sheets[snj] == "string" && opts.sheets[snj].toLowerCase() == props.SheetNames[i].toLowerCase()) snjseen = 1;
+            if (typeof opts.sheets[snj] == "number" && opts.sheets[snj] == i2) snjseen = 1;
+            if (typeof opts.sheets[snj] == "string" && opts.sheets[snj].toLowerCase() == props.SheetNames[i2].toLowerCase()) snjseen = 1;
           }
           if (!snjseen) continue wsloop;
         }
     }
-    safe_parse_sheet(zip, path, relsPath, props.SheetNames[i], i, sheetRels, sheets, stype, opts, wb, themes, styles);
+    safe_parse_sheet(zip, path, relsPath2, props.SheetNames[i2], i2, sheetRels, sheets, stype, opts, wb, themes, styles);
   }
   out = {
     Directory: dir,
@@ -28803,22 +28803,22 @@ function parse_xlsxcfb(cfb, _opts) {
   throw new Error("File is password-protected");
 }
 function firstbyte(f, o) {
-  var x = "";
+  var x2 = "";
   switch ((o || {}).type || "base64") {
     case "buffer":
       return [f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7]];
     case "base64":
-      x = Base64_decode(f.slice(0, 12));
+      x2 = Base64_decode(f.slice(0, 12));
       break;
     case "binary":
-      x = f;
+      x2 = f;
       break;
     case "array":
       return [f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7]];
     default:
       throw new Error("Unrecognized type " + (o && o.type || "undefined"));
   }
-  return [x.charCodeAt(0), x.charCodeAt(1), x.charCodeAt(2), x.charCodeAt(3), x.charCodeAt(4), x.charCodeAt(5), x.charCodeAt(6), x.charCodeAt(7)];
+  return [x2.charCodeAt(0), x2.charCodeAt(1), x2.charCodeAt(2), x2.charCodeAt(3), x2.charCodeAt(4), x2.charCodeAt(5), x2.charCodeAt(6), x2.charCodeAt(7)];
 }
 function read_cfb(cfb, opts) {
   if (CFB.find(cfb, "EncryptedPackage")) return parse_xlsxcfb(cfb, opts);
@@ -28832,15 +28832,15 @@ function read_zip(data, opts) {
   return parse_zip(zip, o);
 }
 function read_plaintext(data, o) {
-  var i = 0;
-  main: while (i < data.length) switch (data.charCodeAt(i)) {
+  var i2 = 0;
+  main: while (i2 < data.length) switch (data.charCodeAt(i2)) {
     case 10:
     case 13:
     case 32:
-      ++i;
+      ++i2;
       break;
     case 60:
-      return parse_xlml(data.slice(i), o);
+      return parse_xlml(data.slice(i2), o);
     default:
       break main;
   }
@@ -29117,7 +29117,7 @@ function make_csv_row(sheet, r, R, cols, fs, rs, FS, w, o) {
     else if (val2.v != null) {
       isempty = false;
       txt = "" + (o.rawNumbers && val2.t == "n" ? val2.v : format_cell(val2, null, o));
-      for (var i = 0, cc = 0; i !== txt.length; ++i) if ((cc = txt.charCodeAt(i)) === fs || cc === rs || cc === 34 || o.forceQuotes) {
+      for (var i2 = 0, cc = 0; i2 !== txt.length; ++i2) if ((cc = txt.charCodeAt(i2)) === fs || cc === rs || cc === 34 || o.forceQuotes) {
         txt = '"' + txt.replace(qreg, '""') + '"';
         break;
       }
@@ -29165,7 +29165,7 @@ function sheet_to_txt(sheet, opts) {
   return String.fromCharCode(255) + String.fromCharCode(254) + o;
 }
 function sheet_to_formulae(sheet, opts) {
-  var y = "", x, val2 = "";
+  var y = "", x2, val2 = "";
   if (sheet == null || sheet["!ref"] == null) return [];
   var r = safe_decode_range(sheet["!ref"]), rr = "", cols = [], C;
   var cmds = [];
@@ -29175,24 +29175,24 @@ function sheet_to_formulae(sheet, opts) {
     rr = encode_row(R);
     for (C = r.s.c; C <= r.e.c; ++C) {
       y = cols[C] + rr;
-      x = dense ? (sheet["!data"][R] || [])[C] : sheet[y];
+      x2 = dense ? (sheet["!data"][R] || [])[C] : sheet[y];
       val2 = "";
-      if (x === void 0) continue;
-      else if (x.F != null) {
-        y = x.F;
-        if (!x.f) continue;
-        val2 = x.f;
+      if (x2 === void 0) continue;
+      else if (x2.F != null) {
+        y = x2.F;
+        if (!x2.f) continue;
+        val2 = x2.f;
         if (y.indexOf(":") == -1) y = y + ":" + y;
       }
-      if (x.f != null) val2 = x.f;
+      if (x2.f != null) val2 = x2.f;
       else if (opts && opts.values === false) continue;
-      else if (x.t == "z") continue;
-      else if (x.t == "n" && x.v != null) val2 = "" + x.v;
-      else if (x.t == "b") val2 = x.v ? "TRUE" : "FALSE";
-      else if (x.w !== void 0) val2 = "'" + x.w;
-      else if (x.v === void 0) continue;
-      else if (x.t == "s") val2 = "'" + x.v;
-      else val2 = "" + x.v;
+      else if (x2.t == "z") continue;
+      else if (x2.t == "n" && x2.v != null) val2 = "" + x2.v;
+      else if (x2.t == "b") val2 = x2.v ? "TRUE" : "FALSE";
+      else if (x2.w !== void 0) val2 = "'" + x2.w;
+      else if (x2.v === void 0) continue;
+      else if (x2.t == "s") val2 = "'" + x2.v;
+      else val2 = "" + x2.v;
       cmds[cmds.length] = y + "=" + val2;
     }
   }
@@ -29315,16 +29315,16 @@ function book_new(ws, wsname) {
   return wb;
 }
 function book_append_sheet(wb, ws, name, roll) {
-  var i = 1;
+  var i2 = 1;
   if (!name) {
-    for (; i <= 65535; ++i, name = void 0) if (wb.SheetNames.indexOf(name = "Sheet" + i) == -1) break;
+    for (; i2 <= 65535; ++i2, name = void 0) if (wb.SheetNames.indexOf(name = "Sheet" + i2) == -1) break;
   }
   if (!name || wb.SheetNames.length >= 65535) throw new Error("Too many worksheets");
   if (roll && wb.SheetNames.indexOf(name) >= 0 && name.length < 32) {
     var m = name.match(/\d+$/);
-    i = m && +m[0] || 0;
+    i2 = m && +m[0] || 0;
     var root = m && name.slice(0, m.index) || name;
-    for (++i; i <= 65535; ++i) if (wb.SheetNames.indexOf(name = root + i) == -1) break;
+    for (++i2; i2 <= 65535; ++i2) if (wb.SheetNames.indexOf(name = root + i2) == -1) break;
   }
   check_ws_name(name);
   if (wb.SheetNames.indexOf(name) >= 0) throw new Error("Worksheet with name |" + name + "| already exists!");
@@ -29611,7 +29611,7 @@ var PARSER_RESOURCE_LIMITS = Object.freeze({
 });
 
 // packages/data-harness/src/workbook-preflight.ts
-function preflightWorkbookArchive(bytes) {
+function preflightWorkbookArchive(bytes, onEntry) {
   const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (!(data[0] === 80 && data[1] === 75 && data[2] < 9 && data[3] < 9)) return;
   if (data.readUInt32LE(0) !== 67324752) throw new Error("Workbook archive uses an unsupported ZIP signature.");
@@ -29677,6 +29677,7 @@ function preflightWorkbookArchive(bytes) {
     });
     if (result.byteLength !== uncompressed) throw new Error("Workbook archive expansion does not match its declared size.");
     expanded += result.byteLength;
+    onEntry?.(name, result, data.readUInt32LE(cursor + 16));
     cursor = next;
   }
   if (cursor !== end) throw new Error("Workbook archive directory is malformed.");
@@ -29791,13 +29792,16 @@ function parseWorkbookDataset(input, limits) {
       const columnEncodings = {};
       const xlsxDateColumns = [];
       const sourceDataRows = sourceRows.slice(hasHeader ? 1 : 0);
+      const literalTextColumns = [];
       for (const [columnIndex, column] of columns.entries()) {
         let durationCells = 0;
         let otherCells = 0;
         let dateCells = 0;
         let unambiguousDateCells = 0;
+        let literal = true;
         for (const row of sourceDataRows) {
           const cell = sheet[utils.encode_cell({ r: sheetRange.s.r + row.matrixRowIndex, c: sheetRange.s.c + columnIndex })];
+          if (cell && (typeof cell.v !== "string" || cell.v.replace(/ +/g, " ").replace(/^ | $/g, "") !== row.cells[columnIndex])) literal = false;
           if (!cell || cell.v === void 0 || cell.v === null || cell.v === "") continue;
           if (!columnFormats[column] && cell.z) columnFormats[column] = String(cell.z);
           const format = String(cell.z ?? "General");
@@ -29810,6 +29814,7 @@ function parseWorkbookDataset(input, limits) {
             }
           } else otherCells += 1;
         }
+        if (literal) literalTextColumns.push(column);
         if (dateCells > 0) {
           columnEncodings[column] = "excel_datetime";
           if (workbook.bookType === "xlsx") {
@@ -29828,6 +29833,9 @@ function parseWorkbookDataset(input, limits) {
         tableId: `sheet_${index + 1}`,
         name: sheetName,
         columns,
+        sourceRows: sourceDataRows.slice(0, limits.maxRows).map(({ matrixRowIndex }) => sheetRange.s.r + matrixRowIndex + 1),
+        sourceColumns: columns.map((_, columnIndex) => sheetRange.s.c + columnIndex + 1),
+        literalTextColumns,
         rows: dataRows.slice(0, limits.maxRows).map((row) => rowToRecord(columns, row)),
         truncated: dataRows.length > limits.maxRows || first.length > limits.maxColumns,
         layoutIssue,
@@ -29990,6 +29998,820 @@ function parseJsonDataset(text, limits) {
 
 // packages/data-harness/src/parser-worker-entry.ts
 var import_node_worker_threads = require("node:worker_threads");
+
+// packages/data-harness/src/verification-archive.ts
+var import_node_zlib2 = require("node:zlib");
+
+// node_modules/.pnpm/fflate@0.8.3/node_modules/fflate/esm/index.mjs
+var import_module = require("module");
+var require2 = (0, import_module.createRequire)("/");
+var _a;
+var Worker;
+var isMarkedAsUntransferable;
+try {
+  _a = require2("worker_threads"), Worker = _a.Worker, isMarkedAsUntransferable = _a.isMarkedAsUntransferable;
+} catch (e) {
+}
+var u8 = Uint8Array;
+var u16 = Uint16Array;
+var i32 = Int32Array;
+var fleb = new u8([
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  1,
+  1,
+  1,
+  1,
+  2,
+  2,
+  2,
+  2,
+  3,
+  3,
+  3,
+  3,
+  4,
+  4,
+  4,
+  4,
+  5,
+  5,
+  5,
+  5,
+  0,
+  /* unused */
+  0,
+  0,
+  /* impossible */
+  0
+]);
+var fdeb = new u8([
+  0,
+  0,
+  0,
+  0,
+  1,
+  1,
+  2,
+  2,
+  3,
+  3,
+  4,
+  4,
+  5,
+  5,
+  6,
+  6,
+  7,
+  7,
+  8,
+  8,
+  9,
+  9,
+  10,
+  10,
+  11,
+  11,
+  12,
+  12,
+  13,
+  13,
+  /* unused */
+  0,
+  0
+]);
+var clim = new u8([16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]);
+var freb = function(eb, start) {
+  var b = new u16(31);
+  for (var i2 = 0; i2 < 31; ++i2) {
+    b[i2] = start += 1 << eb[i2 - 1];
+  }
+  var r = new i32(b[30]);
+  for (var i2 = 1; i2 < 30; ++i2) {
+    for (var j = b[i2]; j < b[i2 + 1]; ++j) {
+      r[j] = j - b[i2] << 5 | i2;
+    }
+  }
+  return { b, r };
+};
+var _a = freb(fleb, 2);
+var fl = _a.b;
+var revfl = _a.r;
+fl[28] = 258, revfl[258] = 28;
+var _b = freb(fdeb, 0);
+var fd = _b.b;
+var revfd = _b.r;
+var rev = new u16(32768);
+for (i = 0; i < 32768; ++i) {
+  x = (i & 43690) >> 1 | (i & 21845) << 1;
+  x = (x & 52428) >> 2 | (x & 13107) << 2;
+  x = (x & 61680) >> 4 | (x & 3855) << 4;
+  rev[i] = ((x & 65280) >> 8 | (x & 255) << 8) >> 1;
+}
+var x;
+var i;
+var hMap = (function(cd, mb, r) {
+  var s = cd.length;
+  var i2 = 0;
+  var l = new u16(mb);
+  for (; i2 < s; ++i2) {
+    if (cd[i2])
+      ++l[cd[i2] - 1];
+  }
+  var le = new u16(mb);
+  for (i2 = 1; i2 < mb; ++i2) {
+    le[i2] = le[i2 - 1] + l[i2 - 1] << 1;
+  }
+  var co;
+  if (r) {
+    co = new u16(1 << mb);
+    var rvb = 15 - mb;
+    for (i2 = 0; i2 < s; ++i2) {
+      if (cd[i2]) {
+        var sv = i2 << 4 | cd[i2];
+        var r_1 = mb - cd[i2];
+        var v = le[cd[i2] - 1]++ << r_1;
+        for (var m = v | (1 << r_1) - 1; v <= m; ++v) {
+          co[rev[v] >> rvb] = sv;
+        }
+      }
+    }
+  } else {
+    co = new u16(s);
+    for (i2 = 0; i2 < s; ++i2) {
+      if (cd[i2]) {
+        co[i2] = rev[le[cd[i2] - 1]++] >> 15 - cd[i2];
+      }
+    }
+  }
+  return co;
+});
+var flt = new u8(288);
+for (i = 0; i < 144; ++i)
+  flt[i] = 8;
+var i;
+for (i = 144; i < 256; ++i)
+  flt[i] = 9;
+var i;
+for (i = 256; i < 280; ++i)
+  flt[i] = 7;
+var i;
+for (i = 280; i < 288; ++i)
+  flt[i] = 8;
+var i;
+var fdt = new u8(32);
+for (i = 0; i < 32; ++i)
+  fdt[i] = 5;
+var i;
+var flm = /* @__PURE__ */ hMap(flt, 9, 0);
+var fdm = /* @__PURE__ */ hMap(fdt, 5, 0);
+var shft = function(p) {
+  return (p + 7) / 8 | 0;
+};
+var slc = function(v, s, e) {
+  if (s == null || s < 0)
+    s = 0;
+  if (e == null || e > v.length)
+    e = v.length;
+  return new u8(v.subarray(s, e));
+};
+var ec = [
+  "unexpected EOF",
+  "invalid block type",
+  "invalid length/literal",
+  "invalid distance",
+  "stream finished",
+  "no stream handler",
+  ,
+  // determined by compression function
+  "no callback",
+  "invalid UTF-8 data",
+  "extra field too long",
+  "date not in range 1980-2099",
+  "filename too long",
+  "stream finishing",
+  "invalid zip data"
+  // determined by unknown compression method
+];
+var err = function(ind, msg, nt) {
+  var e = new Error(msg || ec[ind]);
+  e.code = ind;
+  if (Error.captureStackTrace)
+    Error.captureStackTrace(e, err);
+  if (!nt)
+    throw e;
+  return e;
+};
+var wbits = function(d, p, v) {
+  v <<= p & 7;
+  var o = p / 8 | 0;
+  d[o] |= v;
+  d[o + 1] |= v >> 8;
+};
+var wbits16 = function(d, p, v) {
+  v <<= p & 7;
+  var o = p / 8 | 0;
+  d[o] |= v;
+  d[o + 1] |= v >> 8;
+  d[o + 2] |= v >> 16;
+};
+var hTree = function(d, mb) {
+  var t = [];
+  for (var i2 = 0; i2 < d.length; ++i2) {
+    if (d[i2])
+      t.push({ s: i2, f: d[i2] });
+  }
+  var s = t.length;
+  var t2 = t.slice();
+  if (!s)
+    return { t: et, l: 0 };
+  if (s == 1) {
+    var v = new u8(t[0].s + 1);
+    v[t[0].s] = 1;
+    return { t: v, l: 1 };
+  }
+  t.sort(function(a, b) {
+    return a.f - b.f;
+  });
+  t.push({ s: -1, f: 25001 });
+  var l = t[0], r = t[1], i0 = 0, i1 = 1, i22 = 2;
+  t[0] = { s: -1, f: l.f + r.f, l, r };
+  while (i1 != s - 1) {
+    l = t[t[i0].f < t[i22].f ? i0++ : i22++];
+    r = t[i0 != i1 && t[i0].f < t[i22].f ? i0++ : i22++];
+    t[i1++] = { s: -1, f: l.f + r.f, l, r };
+  }
+  var maxSym = t2[0].s;
+  for (var i2 = 1; i2 < s; ++i2) {
+    if (t2[i2].s > maxSym)
+      maxSym = t2[i2].s;
+  }
+  var tr = new u16(maxSym + 1);
+  var mbt = ln(t[i1 - 1], tr, 0);
+  if (mbt > mb) {
+    var i2 = 0, dt = 0;
+    var lft = mbt - mb, cst = 1 << lft;
+    t2.sort(function(a, b) {
+      return tr[b.s] - tr[a.s] || a.f - b.f;
+    });
+    for (; i2 < s; ++i2) {
+      var i2_1 = t2[i2].s;
+      if (tr[i2_1] > mb) {
+        dt += cst - (1 << mbt - tr[i2_1]);
+        tr[i2_1] = mb;
+      } else
+        break;
+    }
+    dt >>= lft;
+    while (dt > 0) {
+      var i2_2 = t2[i2].s;
+      if (tr[i2_2] < mb)
+        dt -= 1 << mb - tr[i2_2]++ - 1;
+      else
+        ++i2;
+    }
+    for (; i2 >= 0 && dt; --i2) {
+      var i2_3 = t2[i2].s;
+      if (tr[i2_3] == mb) {
+        --tr[i2_3];
+        ++dt;
+      }
+    }
+    mbt = mb;
+  }
+  return { t: new u8(tr), l: mbt };
+};
+var ln = function(n, l, d) {
+  return n.s == -1 ? Math.max(ln(n.l, l, d + 1), ln(n.r, l, d + 1)) : l[n.s] = d;
+};
+var lc = function(c) {
+  var s = c.length;
+  while (s && !c[--s])
+    ;
+  var cl = new u16(++s);
+  var cli = 0, cln = c[0], cls = 1;
+  var w = function(v) {
+    cl[cli++] = v;
+  };
+  for (var i2 = 1; i2 <= s; ++i2) {
+    if (c[i2] == cln && i2 != s)
+      ++cls;
+    else {
+      if (!cln && cls > 2) {
+        for (; cls > 138; cls -= 138)
+          w(32754);
+        if (cls > 2) {
+          w(cls > 10 ? cls - 11 << 5 | 28690 : cls - 3 << 5 | 12305);
+          cls = 0;
+        }
+      } else if (cls > 3) {
+        w(cln), --cls;
+        for (; cls > 6; cls -= 6)
+          w(8304);
+        if (cls > 2)
+          w(cls - 3 << 5 | 8208), cls = 0;
+      }
+      while (cls--)
+        w(cln);
+      cls = 1;
+      cln = c[i2];
+    }
+  }
+  return { c: cl.subarray(0, cli), n: s };
+};
+var clen = function(cf, cl) {
+  var l = 0;
+  for (var i2 = 0; i2 < cl.length; ++i2)
+    l += cf[i2] * cl[i2];
+  return l;
+};
+var wfblk = function(out, pos, dat) {
+  var s = dat.length;
+  var o = shft(pos + 2);
+  out[o] = s & 255;
+  out[o + 1] = s >> 8;
+  out[o + 2] = out[o] ^ 255;
+  out[o + 3] = out[o + 1] ^ 255;
+  for (var i2 = 0; i2 < s; ++i2)
+    out[o + i2 + 4] = dat[i2];
+  return (o + 4 + s) * 8;
+};
+var wblk = function(dat, out, final, syms, lf, df, eb, li, bs, bl, p) {
+  wbits(out, p++, final);
+  ++lf[256];
+  var _a2 = hTree(lf, 15), dlt = _a2.t, mlb = _a2.l;
+  var _b2 = hTree(df, 15), ddt = _b2.t, mdb = _b2.l;
+  var _c = lc(dlt), lclt = _c.c, nlc = _c.n;
+  var _d = lc(ddt), lcdt = _d.c, ndc = _d.n;
+  var lcfreq = new u16(19);
+  for (var i2 = 0; i2 < lclt.length; ++i2)
+    ++lcfreq[lclt[i2] & 31];
+  for (var i2 = 0; i2 < lcdt.length; ++i2)
+    ++lcfreq[lcdt[i2] & 31];
+  var _e = hTree(lcfreq, 7), lct = _e.t, mlcb = _e.l;
+  var nlcc = 19;
+  for (; nlcc > 4 && !lct[clim[nlcc - 1]]; --nlcc)
+    ;
+  var flen = bl + 5 << 3;
+  var ftlen = clen(lf, flt) + clen(df, fdt) + eb;
+  var dtlen = clen(lf, dlt) + clen(df, ddt) + eb + 14 + 3 * nlcc + clen(lcfreq, lct) + 2 * lcfreq[16] + 3 * lcfreq[17] + 7 * lcfreq[18];
+  if (bs >= 0 && flen <= ftlen && flen <= dtlen)
+    return wfblk(out, p, dat.subarray(bs, bs + bl));
+  var lm, ll, dm, dl;
+  wbits(out, p, 1 + (dtlen < ftlen)), p += 2;
+  if (dtlen < ftlen) {
+    lm = hMap(dlt, mlb, 0), ll = dlt, dm = hMap(ddt, mdb, 0), dl = ddt;
+    var llm = hMap(lct, mlcb, 0);
+    wbits(out, p, nlc - 257);
+    wbits(out, p + 5, ndc - 1);
+    wbits(out, p + 10, nlcc - 4);
+    p += 14;
+    for (var i2 = 0; i2 < nlcc; ++i2)
+      wbits(out, p + 3 * i2, lct[clim[i2]]);
+    p += 3 * nlcc;
+    var lcts = [lclt, lcdt];
+    for (var it = 0; it < 2; ++it) {
+      var clct = lcts[it];
+      for (var i2 = 0; i2 < clct.length; ++i2) {
+        var len = clct[i2] & 31;
+        wbits(out, p, llm[len]), p += lct[len];
+        if (len > 15)
+          wbits(out, p, clct[i2] >> 5 & 127), p += clct[i2] >> 12;
+      }
+    }
+  } else {
+    lm = flm, ll = flt, dm = fdm, dl = fdt;
+  }
+  for (var i2 = 0; i2 < li; ++i2) {
+    var sym = syms[i2];
+    if (sym > 255) {
+      var len = sym >> 18 & 31;
+      wbits16(out, p, lm[len + 257]), p += ll[len + 257];
+      if (len > 7)
+        wbits(out, p, sym >> 23 & 31), p += fleb[len];
+      var dst = sym & 31;
+      wbits16(out, p, dm[dst]), p += dl[dst];
+      if (dst > 3)
+        wbits16(out, p, sym >> 5 & 8191), p += fdeb[dst];
+    } else {
+      wbits16(out, p, lm[sym]), p += ll[sym];
+    }
+  }
+  wbits16(out, p, lm[256]);
+  return p + ll[256];
+};
+var deo = /* @__PURE__ */ new i32([65540, 131080, 131088, 131104, 262176, 1048704, 1048832, 2114560, 2117632]);
+var et = /* @__PURE__ */ new u8(0);
+var dflt = function(dat, lvl, plvl, pre, post, st) {
+  var s = st.z || dat.length;
+  var o = new u8(pre + s + 5 * (1 + Math.ceil(s / 7e3)) + post);
+  var w = o.subarray(pre, o.length - post);
+  var lst = st.l;
+  var pos = (st.r || 0) & 7;
+  if (lvl) {
+    if (pos)
+      w[0] = st.r >> 3;
+    var opt = deo[lvl - 1];
+    var n = opt >> 13, c = opt & 8191;
+    var msk_1 = (1 << plvl) - 1;
+    var prev = st.p || new u16(32768), head = st.h || new u16(msk_1 + 1);
+    var bs1_1 = Math.ceil(plvl / 3), bs2_1 = 2 * bs1_1;
+    var hsh = function(i3) {
+      return (dat[i3] ^ dat[i3 + 1] << bs1_1 ^ dat[i3 + 2] << bs2_1) & msk_1;
+    };
+    var syms = new i32(25e3);
+    var lf = new u16(288), df = new u16(32);
+    var lc_1 = 0, eb = 0, i2 = st.i || 0, li = 0, wi = st.w || 0, bs = 0;
+    for (; i2 + 2 < s; ++i2) {
+      var hv = hsh(i2);
+      var imod = i2 & 32767, pimod = head[hv];
+      prev[imod] = pimod;
+      head[hv] = imod;
+      if (wi <= i2) {
+        var rem = s - i2;
+        if ((lc_1 > 7e3 || li > 24576) && (rem > 423 || !lst)) {
+          pos = wblk(dat, w, 0, syms, lf, df, eb, li, bs, i2 - bs, pos);
+          li = lc_1 = eb = 0, bs = i2;
+          for (var j = 0; j < 286; ++j)
+            lf[j] = 0;
+          for (var j = 0; j < 30; ++j)
+            df[j] = 0;
+        }
+        var l = 2, d = 0, ch_1 = c, dif = imod - pimod & 32767;
+        if (rem > 2 && hv == hsh(i2 - dif)) {
+          var maxn = Math.min(n, rem) - 1;
+          var maxd = Math.min(32767, i2);
+          var ml = Math.min(258, rem);
+          while (dif <= maxd && --ch_1 && imod != pimod) {
+            if (dat[i2 + l] == dat[i2 + l - dif]) {
+              var nl = 0;
+              for (; nl < ml && dat[i2 + nl] == dat[i2 + nl - dif]; ++nl)
+                ;
+              if (nl > l) {
+                l = nl, d = dif;
+                if (nl > maxn)
+                  break;
+                var mmd = Math.min(dif, nl - 2);
+                var md = 0;
+                for (var j = 0; j < mmd; ++j) {
+                  var ti = i2 - dif + j & 32767;
+                  var pti = prev[ti];
+                  var cd = ti - pti & 32767;
+                  if (cd > md)
+                    md = cd, pimod = ti;
+                }
+              }
+            }
+            imod = pimod, pimod = prev[imod];
+            dif += imod - pimod & 32767;
+          }
+        }
+        if (d) {
+          syms[li++] = 268435456 | revfl[l] << 18 | revfd[d];
+          var lin = revfl[l] & 31, din = revfd[d] & 31;
+          eb += fleb[lin] + fdeb[din];
+          ++lf[257 + lin];
+          ++df[din];
+          wi = i2 + l;
+          ++lc_1;
+        } else {
+          syms[li++] = dat[i2];
+          ++lf[dat[i2]];
+        }
+      }
+    }
+    for (i2 = Math.max(i2, wi); i2 < s; ++i2) {
+      syms[li++] = dat[i2];
+      ++lf[dat[i2]];
+    }
+    pos = wblk(dat, w, lst, syms, lf, df, eb, li, bs, i2 - bs, pos);
+    if (!lst) {
+      st.r = pos & 7 | w[pos / 8 | 0] << 3;
+      pos -= 7;
+      st.h = head, st.p = prev, st.i = i2, st.w = wi;
+    }
+  } else {
+    for (var i2 = st.w || 0; i2 < s + lst; i2 += 65535) {
+      var e = i2 + 65535;
+      if (e >= s) {
+        w[pos / 8 | 0] = lst;
+        e = s;
+      }
+      pos = wfblk(w, pos + 1, dat.subarray(i2, e));
+    }
+    st.i = s;
+  }
+  return slc(o, 0, pre + shft(pos) + post);
+};
+var crct = /* @__PURE__ */ (function() {
+  var t = new Int32Array(256);
+  for (var i2 = 0; i2 < 256; ++i2) {
+    var c = i2, k = 9;
+    while (--k)
+      c = (c & 1 && -306674912) ^ c >>> 1;
+    t[i2] = c;
+  }
+  return t;
+})();
+var crc = function() {
+  var c = -1;
+  return {
+    p: function(d) {
+      var cr = c;
+      for (var i2 = 0; i2 < d.length; ++i2)
+        cr = crct[cr & 255 ^ d[i2]] ^ cr >>> 8;
+      c = cr;
+    },
+    d: function() {
+      return ~c;
+    }
+  };
+};
+var dopt = function(dat, opt, pre, post, st) {
+  if (!st) {
+    st = { l: 1 };
+    if (opt.dictionary) {
+      var dict = opt.dictionary.subarray(-32768);
+      var newDat = new u8(dict.length + dat.length);
+      newDat.set(dict);
+      newDat.set(dat, dict.length);
+      dat = newDat;
+      st.w = dict.length;
+    }
+  }
+  return dflt(dat, opt.level == null ? 6 : opt.level, opt.mem == null ? st.l ? Math.ceil(Math.max(8, Math.min(13, Math.log(dat.length))) * 1.5) : 20 : 12 + opt.mem, pre, post, st);
+};
+var mrg = function(a, b) {
+  var o = {};
+  for (var k in a)
+    o[k] = a[k];
+  for (var k in b)
+    o[k] = b[k];
+  return o;
+};
+var wbytes = function(d, b, v) {
+  for (; v; ++b)
+    d[b] = v, v >>>= 8;
+};
+function deflateSync(data, opts) {
+  return dopt(data, opts || {}, 0, 0);
+}
+var fltn = function(d, p, t, o) {
+  for (var k in d) {
+    var val2 = d[k], n = p + k, op = o;
+    if (Array.isArray(val2))
+      op = mrg(o, val2[1]), val2 = val2[0];
+    if (ArrayBuffer.isView(val2))
+      t[n] = [val2, op];
+    else {
+      t[n += "/"] = [new u8(0), op];
+      fltn(val2, n, t, o);
+    }
+  }
+};
+var te = typeof TextEncoder != "undefined" && /* @__PURE__ */ new TextEncoder();
+var td = typeof TextDecoder != "undefined" && /* @__PURE__ */ new TextDecoder();
+var tds = 0;
+try {
+  td.decode(et, { stream: true });
+  tds = 1;
+} catch (e) {
+}
+function strToU8(str, latin1) {
+  if (latin1) {
+    var ar_1 = new u8(str.length);
+    for (var i2 = 0; i2 < str.length; ++i2)
+      ar_1[i2] = str.charCodeAt(i2);
+    return ar_1;
+  }
+  if (te)
+    return te.encode(str);
+  var l = str.length;
+  var ar = new u8(str.length + (str.length >> 1));
+  var ai = 0;
+  var w = function(v) {
+    ar[ai++] = v;
+  };
+  for (var i2 = 0; i2 < l; ++i2) {
+    if (ai + 5 > ar.length) {
+      var n = new u8(ai + 8 + (l - i2 << 1));
+      n.set(ar);
+      ar = n;
+    }
+    var c = str.charCodeAt(i2);
+    if (c < 128 || latin1)
+      w(c);
+    else if (c < 2048)
+      w(192 | c >> 6), w(128 | c & 63);
+    else if (c > 55295 && c < 57344)
+      c = 65536 + (c & 1023 << 10) | str.charCodeAt(++i2) & 1023, w(240 | c >> 18), w(128 | c >> 12 & 63), w(128 | c >> 6 & 63), w(128 | c & 63);
+    else
+      w(224 | c >> 12), w(128 | c >> 6 & 63), w(128 | c & 63);
+  }
+  return slc(ar, 0, ai);
+}
+var exfl = function(ex) {
+  var le = 0;
+  if (ex) {
+    for (var k in ex) {
+      var l = ex[k].length;
+      if (l > 65535)
+        err(9);
+      le += l + 4;
+    }
+  }
+  return le;
+};
+var wzh = function(d, b, f, fn, u, c, ce, co) {
+  var fl2 = fn.length, ex = f.extra, col = co && co.length;
+  var exl = exfl(ex);
+  wbytes(d, b, ce != null ? 33639248 : 67324752), b += 4;
+  if (ce != null)
+    d[b++] = 20, d[b++] = f.os;
+  d[b] = 20, b += 2;
+  d[b++] = f.flag << 1 | (c < 0 && 8), d[b++] = u && 8;
+  d[b++] = f.compression & 255, d[b++] = f.compression >> 8;
+  var dt = new Date(f.mtime == null ? Date.now() : f.mtime), y = dt.getFullYear() - 1980;
+  if (y < 0 || y > 119)
+    err(10);
+  wbytes(d, b, y << 25 | dt.getMonth() + 1 << 21 | dt.getDate() << 16 | dt.getHours() << 11 | dt.getMinutes() << 5 | dt.getSeconds() >> 1), b += 4;
+  if (c != -1) {
+    wbytes(d, b, f.crc);
+    wbytes(d, b + 4, c < 0 ? -c - 2 : c);
+    wbytes(d, b + 8, f.size);
+  }
+  wbytes(d, b + 12, fl2);
+  wbytes(d, b + 14, exl), b += 16;
+  if (ce != null) {
+    wbytes(d, b, col);
+    wbytes(d, b + 6, f.attrs);
+    wbytes(d, b + 10, ce), b += 14;
+  }
+  d.set(fn, b);
+  b += fl2;
+  if (exl) {
+    for (var k in ex) {
+      var exf = ex[k], l = exf.length;
+      wbytes(d, b, +k);
+      wbytes(d, b + 2, l);
+      d.set(exf, b + 4), b += 4 + l;
+    }
+  }
+  if (col)
+    d.set(co, b), b += col;
+  return b;
+};
+var wzf = function(o, b, c, d, e) {
+  wbytes(o, b, 101010256);
+  wbytes(o, b + 8, c);
+  wbytes(o, b + 10, c);
+  wbytes(o, b + 12, d);
+  wbytes(o, b + 16, e);
+};
+function zipSync(data, opts) {
+  if (!opts)
+    opts = {};
+  var r = {};
+  var files = [];
+  fltn(data, "", r, opts);
+  var o = 0;
+  var tot = 0;
+  for (var fn in r) {
+    var _a2 = r[fn], file = _a2[0], p = _a2[1];
+    var compression = p.level == 0 ? 0 : 8;
+    var f = strToU8(fn), s = f.length;
+    var com = p.comment, m = com && strToU8(com), ms = m && m.length;
+    var exl = exfl(p.extra);
+    if (s > 65535)
+      err(11);
+    var d = compression ? deflateSync(file, p) : file, l = d.length;
+    var c = crc();
+    c.p(file);
+    files.push(mrg(p, {
+      size: file.length,
+      crc: c.d(),
+      c: d,
+      f,
+      m,
+      u: s != fn.length || m && com.length != ms,
+      o,
+      compression
+    }));
+    o += 30 + s + exl + l;
+    tot += 76 + 2 * (s + exl) + (ms || 0) + l;
+  }
+  var out = new u8(tot + 22), oe = o, cdl = tot - o;
+  for (var i2 = 0; i2 < files.length; ++i2) {
+    var f = files[i2];
+    wzh(out, f.o, f, f.f, f.u, f.c.length);
+    var badd = 30 + f.f.length + exfl(f.extra);
+    out.set(f.c, f.o + badd);
+    wzh(out, o, f, f.f, f.u, f.c.length, f.o, f.m), o += 16 + badd + (f.m ? f.m.length : 0);
+  }
+  wzf(out, o, files.length, cdl, oe);
+  return out;
+}
+
+// packages/data-harness/src/verification-archive.ts
+var main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+var rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+var sheetPath = "xl/worksheets/vdt-verification.xml";
+var workbookPath = "xl/workbook.xml";
+var relsPath = "xl/_rels/workbook.xml.rels";
+var contentPath = "[Content_Types].xml";
+var stylesPath = "xl/styles.xml";
+function requireLayout(ok) {
+  if (!ok) throw new Error("Unsupported or unsafe workbook layout");
+}
+function insertBeforeEnd(xml, tag, extra) {
+  const end = `</${tag}>`;
+  const index = xml.indexOf(end);
+  requireLayout(index >= 0 && index === xml.lastIndexOf(end));
+  return xml.slice(0, index) + extra + xml.slice(index);
+}
+function addStyles(xml) {
+  const extend = (tag, items) => {
+    const start = new RegExp(`<${tag}\\b[^>]*?\\bcount=(["'])(\\d+)\\1[^>]*>`).exec(xml);
+    requireLayout(start && Number(start[2]) < 65e3);
+    const first = Number(start[2]);
+    xml = insertBeforeEnd(xml, tag, items.join("")).replace(start[0], start[0].replace(/count=(["'])\d+\1/, `count="${first + items.length}"`));
+    return first;
+  };
+  const font = extend("fonts", ["FFFFFFFF", "FF153E47", "FF0B6253", "FF526A7C"].map((color, i2) => `<font>${i2 < 3 ? "<b/>" : ""}<sz val="${i2 === 0 ? 12 : 11}"/><color rgb="${color}"/><name val="Calibri"/></font>`));
+  const fill2 = extend("fills", ["FF184751", "FFE5F4F1", "FFF0F4F7", "FFFFF3DB"].map((color) => `<fill><patternFill patternType="solid"><fgColor rgb="${color}"/><bgColor indexed="64"/></patternFill></fill>`));
+  const xf = (fontOffset, fillOffset, numeric = false) => `<xf numFmtId="0" fontId="${font + fontOffset}" fillId="${fill2 + fillOffset}" borderId="0" xfId="0" applyFont="1" applyFill="1" applyNumberFormat="1" applyAlignment="1"><alignment vertical="center" horizontal="${numeric ? "right" : "left"}" wrapText="${numeric ? 0 : 1}"/></xf>`;
+  const base = extend("cellXfs", [xf(0, 0), xf(1, 1), xf(2, 1, true), xf(3, 2, true), xf(1, 3, true), xf(3, 2)]);
+  return { xml, base };
+}
+function verificationCopy(source, sheet) {
+  const parts = /* @__PURE__ */ Object.create(null);
+  const names = /* @__PURE__ */ new Set();
+  let expanded = 0;
+  preflightWorkbookArchive(source, (name, payload, crc2) => {
+    const key = name.toLowerCase();
+    requireLayout(!names.has(key) && !name.includes("\uFFFD") && !name.includes("__proto__") && !name.includes("\\") && !/^(?:_xmlsignatures\/|xl\/(?:vbaproject|macrosheets\/|externallinks\/|activex\/))/i.test(name) && (0, import_node_zlib2.crc32)(payload) === crc2);
+    names.add(key);
+    parts[name] = payload;
+    expanded += payload.byteLength;
+  });
+  requireLayout(names.size > 0 && names.size < PARSER_RESOURCE_LIMITS.archiveEntries);
+  function read(path2) {
+    const data = parts[path2];
+    requireLayout(data && data.byteLength <= 4 * 1024 * 1024);
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(data);
+    requireLayout(!/<!(?:DOCTYPE|ENTITY|\[CDATA\[|--)|\0/i.test(text));
+    return text;
+  }
+  function write(path2, value) {
+    const bytes = Buffer.from(value);
+    expanded += bytes.byteLength - (parts[path2]?.byteLength ?? 0);
+    requireLayout(expanded <= PARSER_RESOURCE_LIMITS.archiveBytes);
+    parts[path2] = bytes;
+  }
+  let book = read(workbookPath);
+  const types = read(contentPath);
+  const relationships = read(relsPath);
+  requireLayout(book.includes(main) && !/<workbookProtection\b/.test(book) && types.includes("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml") && !/vbaProject|macroEnabled\.main\+xml|digital-signature/i.test(types) && !/<Relationship\b[^>]*\bTargetMode=["']External["']/i.test(relationships));
+  const usedSheetIds = [...book.matchAll(/<sheet\b[^>]*\bsheetId=["'](\d+)["']/g)].map((m) => Number(m[1]));
+  requireLayout(usedSheetIds.length > 0 && usedSheetIds.length < 1e3);
+  const sheetId = Math.max(...usedSheetIds) + 1;
+  requireLayout(sheetId < 65535);
+  const sheetNames = readSync(source, { type: "array", bookSheets: true }).SheetNames.map((n) => n.toLowerCase());
+  requireLayout(sheetNames.length === usedSheetIds.length);
+  let number = 1;
+  let label, path, id;
+  do {
+    const suffix = number === 1 ? "" : String(number);
+    label = "\u0421\u0432\u0435\u0440\u043A\u0430 VDT" + (suffix ? " " + suffix : "");
+    path = sheetPath.replace(".xml", suffix + ".xml");
+    id = "rIdVDTProof" + suffix;
+    requireLayout(++number < 2048);
+  } while (sheetNames.includes(label.toLowerCase()) || names.has(path) || new RegExp(`\\bId=["']${id}["']`).test(relationships));
+  book = insertBeforeEnd(book, "sheets", `<sheet xmlns:r="${rel}" name="${label}" sheetId="${sheetId}" r:id="${id}"/>`);
+  book = book.replace(/<calcPr\b([^>]*?)(\/?)>/, (_, attrs, slash) => `<calcPr${attrs.replace(/\s+(?:calcMode|fullCalcOnLoad|forceFullCalc)=["'][^"']*["']/g, "")} calcMode="auto" fullCalcOnLoad="1" forceFullCalc="1"${slash}>`);
+  write(workbookPath, book);
+  write(relsPath, insertBeforeEnd(relationships, "Relationships", `<Relationship Id="${id}" Type="${rel}/worksheet" Target="${path.slice(3)}"/>`));
+  write(contentPath, insertBeforeEnd(types, "Types", `<Override PartName="/${path}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`));
+  let base;
+  if (parts[stylesPath] && relationships.includes(`${rel}/styles`) && /Target=["'](?:\/xl\/)?styles\.xml["']/.test(relationships)) {
+    const original = read(stylesPath);
+    if (["fonts", "fills", "cellXfs"].every((tag) => original.includes(`</${tag}>`))) {
+      const styles = addStyles(original);
+      base = styles.base;
+      write(stylesPath, styles.xml);
+    }
+  }
+  write(path, sheet.replace(/ s="vd([0-5])"/g, (_, offset) => base === void 0 ? "" : ` s="${base + Number(offset)}"`));
+  return zipSync(parts, { level: 3, mtime: new Date(1980, 0, 1) });
+}
+
+// packages/data-harness/src/parser-worker-entry.ts
 var parentPid = Number(process.argv[2]);
 if (!Number.isSafeInteger(parentPid) || parentPid < 1 || parentPid !== process.ppid) process.exit(2);
 var watchdog = new import_node_worker_threads.Worker(`
@@ -30007,12 +30829,12 @@ var watchdog = new import_node_worker_threads.Worker(`
 });
 process.stdin.on("error", () => process.exit(2));
 process.stdout.on("error", () => process.exit(2));
-async function main() {
+async function main2() {
   const chunks = [];
   let length = 0;
   for await (const chunk of process.stdin) {
     length += chunk.length;
-    if (length > PARSER_RESOURCE_LIMITS.fileBytes + 65540) process.exit(2);
+    if (length > PARSER_RESOURCE_LIMITS.fileBytes + PARSER_RESOURCE_LIMITS.resultBytes + 65540) process.exit(2);
     chunks.push(chunk);
   }
   const frame = Buffer.concat(chunks, length);
@@ -30021,9 +30843,25 @@ async function main() {
   const headerLength = frame.readUInt32LE(0);
   if (headerLength > 65536 || headerLength + 4 > frame.length) process.exit(2);
   const header = JSON.parse(frame.toString("utf8", 4, 4 + headerLength));
+  const worksheetLength = header.worksheetLength ?? 0;
+  const start = headerLength + 4;
+  const source = frame.subarray(start + worksheetLength);
+  if (!Number.isSafeInteger(worksheetLength) || worksheetLength < 0 || worksheetLength > PARSER_RESOURCE_LIMITS.resultBytes || source.byteLength > PARSER_RESOURCE_LIMITS.fileBytes) process.exit(2);
+  if (worksheetLength) {
+    try {
+      const result2 = verificationCopy(source, frame.toString("utf8", start, start + worksheetLength));
+      if (result2.length > PARSER_RESOURCE_LIMITS.fileBytes) process.exit(3);
+      process.stdout.end(result2, () => {
+        void watchdog.terminate();
+      });
+      return;
+    } catch {
+      process.exit(4);
+    }
+  }
   const input = {
     file: header.file,
-    bytes: frame.subarray(headerLength + 4),
+    bytes: source,
     ...header.purpose ? { entryContext: { purpose: header.purpose } } : {}
   };
   const result = await parseDatasetInWorker(input, header.limits);
@@ -30033,7 +30871,7 @@ async function main() {
     void watchdog.terminate();
   });
 }
-void main().catch(() => process.exit(2));
+void main2().catch(() => process.exit(2));
 /*! Bundled license information:
 
 xlsx/xlsx.mjs:
