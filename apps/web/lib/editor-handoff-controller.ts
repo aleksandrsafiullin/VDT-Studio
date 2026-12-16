@@ -10,9 +10,9 @@ export interface EditorHandoffView {
 }
 
 type HandoffEffect =
+  | { kind: "skill_saved"; skillId: string; version: number }
   | { kind: "smart"; nodeId: string; durability: "stored" | "draft" }
   | { kind: "file"; nodeId: string; changeSetId: string }
-  | { kind: "skill_saved"; skillId: string; version: number }
   | { kind: "portable_download"; format: "json" | "md" }
   | { kind: "workspace_opened"; projectId: string };
 

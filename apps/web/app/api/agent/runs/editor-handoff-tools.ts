@@ -20,27 +20,40 @@ const definitions = [
     description: "Open the scoped workspace to manage models, duplicate a VDT, choose an example, or import JSON." }
 ] as const;
 
+type EditorInput = z.infer<(typeof definitions)[number]["schema"]>;
+
+function resultFor(entry: { action: EditorHandoff["action"]; result?: z.ZodType<Record<string, unknown>> }) {
+  return entry.result ?? z.object({
+    action: z.literal(entry.action), status: z.literal("user_action_available"),
+    controlId: z.string(), nextAction: z.string()
+  });
+}
+
 export const EDITOR_HANDOFF_TOOL_NAMES = definitions.map(({ name }) => name);
 
 export function registerEditorHandoffTools(registry: ToolRegistry, openDatabase = () => openVdtStorageDatabase(process.cwd())) {
   for (const entry of definitions) {
     if (registry.has(entry.name)) continue;
-    registry.register<{ nodeId?: string | undefined; createNew?: boolean | undefined }, { action: EditorHandoff["action"]; status: "user_action_available"; controlId: string; nextAction: string }>({
+    registry.register<EditorInput, Record<string, unknown>>({
       name: entry.name,
       description: entry.description,
       inputSchema: entry.schema,
       inputJsonSchema: toProviderJsonSchema(entry.schema),
-      outputSchema: z.object({ action: z.enum(["skill_review", "suggested_kpis", "file_import", "vdt_export", "project_workspace"]), status: z.literal("user_action_available"), controlId: z.string(), nextAction: z.string() }),
+      outputSchema: resultFor(entry),
       requiresDraftProject: true,
       run(context, args) {
         const input = "nodeId" in args ? args.nodeId : undefined;
-        return presentEditorHandoff(context, entry.action, input, openDatabase, args.createNew);
+        return presentEditorHandoff(context, entry.action, input, openDatabase, args);
       }
     });
   }
 }
 
-function presentEditorHandoff(context: AgentToolContext, action: EditorHandoff["action"], nodeId: string | undefined, openDatabase: () => ReturnType<typeof openVdtStorageDatabase>, createNew = false) {
+async function presentEditorHandoff(
+  context: AgentToolContext, action: EditorHandoff["action"], nodeId: string | undefined,
+  openDatabase: () => ReturnType<typeof openVdtStorageDatabase>, args: EditorInput
+) {
+  const details: Record<string, unknown> = {};
   const run = context.getRun();
   const scope = run.request.workspace;
   if (!scope?.vdtId || !context.builder || !context.invocation) {
@@ -51,6 +64,23 @@ function presentEditorHandoff(context: AgentToolContext, action: EditorHandoff["
   if (nodeId && !node) throw new AgentToolError("NODE_NOT_FOUND", "Choose a KPI in the current VDT.");
   if (action === "suggested_kpis" && (!node || !smartKpiTargetIds(project).has(node.id))) {
     throw new AgentToolError("SUGGESTED_KPI_NOT_AVAILABLE", "Choose an undecomposed input to review Suggested KPIs.");
+  }
+  if (action === "skill_review") {
+    const instruction = run.chatMessages?.filter(message =>
+      message.runId === run.runId && message.role === "user" && message.kind === "instruction").at(-1);
+    if (run.request.outcome !== "answer" || run.request.artifactIntent || !instruction?.text?.trim()) {
+      throw new AgentToolError("SKILL_REVIEW_UNAVAILABLE", "Request a read-only Skill review in the saved tree's chat.");
+    }
+    // Only a host-owned message reference enters the durable offer. The model
+    // cannot supply notes, pick a different tree/Skill or write Markdown.
+    const selection = new LocalSkillRepository().getSelection(scope.projectId, scope.vdtId);
+    const pin = context.store.getState(context.runId).request.input.skillSelection;
+    if (pin && (selection?.skillId !== pin.id || selection.version !== pin.version || selection.contentHash !== pin.contentHash)) {
+      throw new AgentToolError("SKILL_REVIEW_STALE", "The selected Skill changed. Ask again with the current selection.");
+    }
+    details.instructionId = instruction.id;
+    details.selectionRevision = selection?.revision ?? null;
+    details.createNew = !selection || ("createNew" in args && args.createNew === true);
   }
   const db = openDatabase();
   let revisionId: string | null = null;
@@ -74,24 +104,8 @@ function presentEditorHandoff(context: AgentToolContext, action: EditorHandoff["
     || project.graph.edges.some(edge => edge.sourceNodeId === target.id))) {
     throw new AgentToolError("FILE_IMPORT_NOT_AVAILABLE", "Choose a KPI without a formula or incoming KPIs before reviewing file data.");
   }
-  let review;
-  if (action === "skill_review") {
-    const instruction = run.chatMessages?.filter(message =>
-      message.runId === run.runId && message.role === "user" && message.kind === "instruction").at(-1);
-    if (run.request.outcome !== "answer" || run.request.artifactIntent || !instruction?.text?.trim()) {
-      throw new AgentToolError("SKILL_REVIEW_UNAVAILABLE", "Request a read-only Skill review in the saved tree's chat.");
-    }
-    // Only a host-owned message reference enters the durable offer. The model
-    // cannot supply notes, pick a different tree/Skill or write Markdown.
-    const selection = new LocalSkillRepository().getSelection(scope.projectId, scope.vdtId);
-    const pin = context.store.getState(context.runId).request.input.skillSelection;
-    if (pin && (selection?.skillId !== pin.id || selection.version !== pin.version || selection.contentHash !== pin.contentHash)) {
-      throw new AgentToolError("SKILL_REVIEW_STALE", "The selected Skill changed. Ask again with the current selection.");
-    }
-    review = { instructionId: instruction.id, selectionRevision: selection?.revision ?? null, createNew: createNew || !selection };
-  }
   const payload = editorHandoffSchema.parse({
-    action, ...review, projectId: scope.projectId, vdtId: scope.vdtId, revisionId, ...(targetNodeId ? { nodeId: targetNodeId } : {})
+    action, ...details, projectId: scope.projectId, vdtId: scope.vdtId, revisionId, ...(targetNodeId ? { nodeId: targetNodeId } : {})
   });
   const { operationId: id, reservedAt: createdAt } = context.invocation;
   const artifacts = run.artifacts ?? [];
@@ -118,6 +132,7 @@ const russianNextActions: Record<EditorHandoff["action"], string> = {
 // results may themselves fulfil a request (comparison, probes, exports and
 // writes) stay on the normal final-answer path.
 const handoffPreparationTools = new Set([
+  "skill.list", "skill.search", "skill.read",
   "tools.describe", "project.get_current", "project.read_current", "project.get_selected_node",
   "project.get_node", "project.get_subtree", "scenario.list", "version.list", "data.list_sources"
 ]);
