@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { BookOpen } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { SkillReviewHandoff } from "@/lib/editor-handoff";
@@ -19,35 +19,52 @@ interface ReviewRequest {
   selectionRevision?: number | null;
 }
 
+interface ReviewSession extends ReviewRequest {
+  scope: string;
+  open: boolean;
+  edited?: boolean;
+}
+
+/** React preserves the actual draft in each keyed dialog. A different
+ * request may displace an untouched preview, never an edited review. */
+export function openSkillReview(sessions: readonly ReviewSession[], request: ReviewRequest, scope: string): ReviewSession[] {
+  const retained = sessions.filter(session => session.scope === scope && session.key !== request.key && session.edited)
+    .map(session => ({ ...session, open: false }));
+  return [...retained, { ...request, scope, open: true }];
+}
+
 const ChatReview = createContext<{
   context: VdtSkillContext | undefined;
   disabled: boolean;
+  drafts: ReviewSession[];
   show: (request: ReviewRequest) => void;
 } | null>(null);
 
-/** One dialog per active chat. History rendering alone never invokes a model,
- * and the dialog remains mounted when its originating button becomes a receipt. */
+/** Only the current review has a visible dialog. Opening history does not
+ * invoke a model, including when an earlier edited review is reopened. */
 export function SkillChatReviewProvider({ children, scope, context, onOpenLibrary }: {
   children: ReactNode; scope: string; context: VdtSkillContext | undefined; onOpenLibrary: () => void;
 }) {
   const generating = useVdtStudioStore(state => state.isGenerating);
-  const [review, setReview] = useState<(ReviewRequest & { scope: string; open: boolean })>();
+  const [reviews, setReviews] = useState<ReviewSession[]>([]);
   const disabled = !context || Boolean(context.needsReselection) || generating;
-  return <ChatReview.Provider value={{ context, disabled, show: request => setReview({ ...request, scope, open: true }) }}>
+  useEffect(() => { setReviews(current => current.filter(review => review.scope === scope)); }, [scope]);
+  const drafts = reviews.filter(review => review.scope === scope && review.edited && !review.open && !review.attempt);
+  return <ChatReview.Provider value={{ context, disabled, drafts, show: request => setReviews(current => openSkillReview(current, request, scope)) }}>
     {children}
-    {review && review.scope === scope ? <SkillWorkflowDialog key={review.key} open={review.open}
+    {reviews.filter(review => review.scope === scope).map(review => <SkillWorkflowDialog key={review.key} open={review.open}
       context={context} triggerRef={review.trigger} onOpenLibrary={onOpenLibrary}
       initialRequest={{ feedback: review.feedback, mode: skillReviewMode(context, review.createNew), prepare: Boolean(review.attempt) }}
-      onOpenChange={open => {
+      onOpenChange={(open, edited = false) => {
         if (!open) review.attempt?.cancel();
-        setReview({ ...review, open });
+        setReviews(current => current.map(item => item === review ? { ...item, open, edited } : item));
       }}
       isCurrentOffer={review.attempt ? () => Boolean(review.attempt?.matchesOrigin(editorHandoffView(useVdtStudioStore.getState())))
         && (review.selectionRevision === null || review.selectionRevision === context?.selection?.revision) : undefined}
       onSaved={skill => {
         const view = editorHandoffView(useVdtStudioStore.getState());
         review.attempt?.complete(view, view, { kind: "skill_saved", skillId: skill.id, version: skill.version });
-      }} /> : null}
+      }} />)}
   </ChatReview.Provider>;
 }
 
@@ -75,9 +92,18 @@ export function ComposerSkillReview({ feedback, trigger, onOpen, className }: {
   feedback: string; trigger: RefObject<HTMLButtonElement | null>; onOpen: () => void; className: string | undefined;
 }) {
   const ui = useContext(ChatReview);
-  return <button type="button" className={className} disabled={!ui || ui.disabled} aria-haspopup="dialog"
-    data-testid="composer-skill-review" onClick={() => {
-      onOpen();
-      ui?.show({ key: "composer:" + feedback, feedback, trigger });
-    }}><BookOpen size={16} aria-hidden="true" />{feedback.trim() ? "Review skill with these notes" : "Review skill from tree"}</button>;
+  const key = "composer:" + feedback;
+  const resume = ui?.drafts.some(draft => draft.key === key);
+  return <>
+    <button type="button" className={className} disabled={!ui || ui.disabled} aria-haspopup="dialog"
+      data-testid="composer-skill-review" onClick={() => {
+        onOpen();
+        ui?.show({ key, feedback, trigger });
+      }}><BookOpen size={16} aria-hidden="true" />{resume ? "Resume skill review" : feedback.trim() ? "Review skill with these notes" : "Review skill from tree"}</button>
+    {ui?.drafts.filter(draft => draft.key !== key).map(draft => <button key={draft.key} type="button" className={className}
+      disabled={ui.disabled} aria-haspopup="dialog" data-testid="resume-skill-review" onClick={() => {
+        onOpen();
+        ui.show({ key: draft.key, feedback: draft.feedback, trigger });
+      }}><BookOpen size={16} aria-hidden="true" /><span className="truncate">Resume skill review · {draft.feedback.trim() || "Current tree"}</span></button>)}
+  </>;
 }

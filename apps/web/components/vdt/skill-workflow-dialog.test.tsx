@@ -281,3 +281,20 @@ describe("chat Skill review and save receipt", () => {
     expect(publishedSkillPath({ ...saved, rootPath: "D:\\team\\skills" })).toBe("D:\\team\\skills\\revenue\\SKILL.md");
   });
 });
+
+describe("chat review draft retention", () => {
+  it("keeps a closed edit keyed to A while B opens and drops untouched previews on replacement", async () => {
+    const { openSkillReview } = await import("./skill-review-handoff");
+    const a = { key: "composer:A", feedback: "A", trigger: { current: null } };
+    const b = { key: "composer:B", feedback: "B", trigger: { current: null } };
+    const edited = { ...a, scope: "project/current", open: false, edited: true };
+    const sessions = openSkillReview([edited], b, edited.scope);
+    expect(sessions.map(({ key, open }) => [key, open])).toEqual([[a.key, false], [b.key, true]]);
+    const reopened = openSkillReview(sessions, a, edited.scope);
+    expect(reopened).toHaveLength(1);
+    expect(reopened[0]).toMatchObject({ key: a.key, open: true, feedback: a.feedback });
+    const both = openSkillReview(sessions.map(session => ({ ...session, edited: true, open: false })), a, edited.scope);
+    expect(both.map(({ key, open }) => [key, open])).toEqual([[b.key, false], [a.key, true]]);
+    expect(openSkillReview([edited], b, "project/other")).toEqual([{ ...b, scope: "project/other", open: true }]);
+  });
+});

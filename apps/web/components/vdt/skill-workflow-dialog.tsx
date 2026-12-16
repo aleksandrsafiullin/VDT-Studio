@@ -145,7 +145,7 @@ export function SkillSavedNotice({ saved, current }: { saved: SkillPublication &
 
 interface SkillWorkflowDialogProps {
   open: boolean;
-  onOpenChange: (open: boolean) => void;
+  onOpenChange: (open: boolean, edited?: boolean) => void;
   context?: VdtSkillContext | undefined;
   triggerRef?: RefObject<HTMLButtonElement | null>;
   onOpenLibrary: () => void;
@@ -164,7 +164,7 @@ export function SkillWorkflowDialog({ open, onOpenChange, context, triggerRef, o
   const [feedback, setFeedback] = useState(initialRequest?.feedback ?? "");
   const [saved, setSaved] = useState<Saved>();
   const [previousEdits, setPreviousEdits] = useState<string>();
-  const edited = useRef({ create: false, update: false });
+  const edited = useRef({ create: false, update: false, notes: false, previous: false });
   const launchRequest = useRef(initialRequest?.prepare);
   const [busy, setBusy] = useState<Busy>(null);
   const [error, setError] = useState<string>();
@@ -208,7 +208,7 @@ export function SkillWorkflowDialog({ open, onOpenChange, context, triggerRef, o
   }, []);
   const close = useCallback(() => {
     if (writing(busyRef.current)) return;
-    stopPreparation(); onOpenChange(false);
+    stopPreparation(); onOpenChange(false, Object.values(edited.current).some(Boolean));
     setSaved(undefined);
     requestAnimationFrame(() => triggerRef?.current?.focus());
   }, [onOpenChange, stopPreparation, triggerRef]);
@@ -290,7 +290,10 @@ export function SkillWorkflowDialog({ open, onOpenChange, context, triggerRef, o
       const result = await skillRequest<{ raw: string; warnings: string[] }>("/api/skills/from-vdt", input, signal);
       await checkSelection(stillSelected);
       if (stillSelected()) {
-        if (edited.current.create && creation) setPreviousEdits(newMarkdown.raw || creation.instructions);
+        if (edited.current.create && creation) {
+          edited.current.previous = true;
+          setPreviousEdits(newMarkdown.raw || creation.instructions);
+        }
         edited.current[mode] = false;
         setCreation({ key: capturedKey, raw: result.raw, name: scalar(result.raw, "title") || scalar(result.raw, "name"), description: scalar(result.raw, "description"), instructions: skillDraftInstructions(result.raw), warnings: result.warnings });
       }
@@ -300,7 +303,10 @@ export function SkillWorkflowDialog({ open, onOpenChange, context, triggerRef, o
         base: { id: fresh.skill.id, version: fresh.skill.version, contentHash: fresh.skill.contentHash }, selectionRevision: fresh.selection.revision }, signal);
       await checkSelection(stillSelected);
       if (stillSelected()) {
-        if (edited.current.update && update) setPreviousEdits(update.proposal.changes.filter(change => change.kind !== "topology").map(change => change.after).join("\n\n"));
+        if (edited.current.update && update) {
+          edited.current.previous = true;
+          setPreviousEdits(update.proposal.changes.filter(change => change.kind !== "topology").map(change => change.after).join("\n\n"));
+        }
         edited.current[mode] = false;
         setUpdate({ key: capturedKey, proposal: result.proposal, selected: initialSkillChanges(result.proposal) });
       }
@@ -338,6 +344,9 @@ export function SkillWorkflowDialog({ open, onOpenChange, context, triggerRef, o
       if (mode === "create") setCreation(undefined);
       else setUpdate(undefined);
       edited.current[mode] = false;
+      edited.current.notes = false;
+      edited.current.previous = false;
+      setPreviousEdits(undefined);
       setSaved({ ...result, key, applied: false });
       setKnownSourceKey(undefined);
       onSaved?.(result.skill);
@@ -354,6 +363,10 @@ export function SkillWorkflowDialog({ open, onOpenChange, context, triggerRef, o
     skillsChanged();
   });
 
+  const chooseChanges = (selected: string[]) => {
+    edited.current.update = true;
+    setUpdate(current => current && { ...current, selected });
+  };
   const editChange = (id: string, after: string) => setUpdate(current => current ? { ...current, proposal: { ...current.proposal,
     changes: current.proposal.changes.map(change => change.id === id && change.kind !== "topology" ? { ...change, after,
       kind: change.before ? after ? "replace" : "remove" : "add" } : change) } } : current);
@@ -374,7 +387,7 @@ export function SkillWorkflowDialog({ open, onOpenChange, context, triggerRef, o
         {generating ? <p className={styles.info}>Wait for the tree’s current agent run to finish before preparing or saving a skill.</p> : null}
         {stale ? <p className={styles.info} role="alert">The tree or selected skill changed after this draft was prepared. Your edits are retained; prepare it again before saving.</p> : null}
         {notice ? <p className={styles.notice} role="status"><Check size={15} />{notice}</p> : null}
-        <Field label={initialRequest ? "Notes from chat" : "Authoring notes"} hint="Describe reusable rules. Leave out site values, filenames and report rows."><TextArea aria-label="Skill authoring notes" rows={2} value={feedback} maxLength={4000} disabled={locked} onChange={event => setFeedback(event.target.value)} /></Field>
+        <Field label={initialRequest ? "Notes from chat" : "Authoring notes"} hint="Describe reusable rules. Leave out site values, filenames and report rows."><TextArea aria-label="Skill authoring notes" rows={2} value={feedback} maxLength={4000} disabled={locked} onChange={event => { edited.current.notes = event.target.value !== (initialRequest?.feedback ?? ""); setFeedback(event.target.value); }} /></Field>
         {feedback.length > 4000 ? <p className={styles.error} role="alert">Shorten the notes to 4,000 characters to prepare this review.</p> : null}
         {previousEdits ? <details className={styles.preview}><summary>Your edits from the previous review</summary><pre>{previousEdits}</pre></details> : null}
         <div className={styles.prepare}><Button type="button" size="sm" disabled={!canPrepare} onClick={() => { void prepare(); }} icon={<Sparkles size={14} />}>{mode === "create" ? creation ? "Prepare new draft again" : "Prepare new skill" : update ? "Compare again" : "Compare tree with skill"}</Button></div>
@@ -389,8 +402,8 @@ export function SkillWorkflowDialog({ open, onOpenChange, context, triggerRef, o
         {mode === "update" && update ? <section className={styles.review} aria-label="Skill update review">
           <div className={styles.reviewHeading}><h3>Review proposed changes</h3><span>{accepted.count} selected</span></div>
           <SkillVersionReview proposal={update.proposal} nodes={project.graph.nodes} suggested={suggested} />
-          {update.proposal.changes.length ? <div className={styles.selectionActions}><Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => setUpdate({ ...update, selected: update.proposal.changes.map(change => change.id) })}>Select all</Button><Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => setUpdate({ ...update, selected: [] })}>Clear selection</Button></div> : null}
-          {update.proposal.changes.map(change => <SkillChangeReview key={change.id} change={change} selected={update.selected.includes(change.id)} disabled={locked} nodes={project.graph.nodes} onSelected={selected => setUpdate(current => current ? { ...current, selected: selected ? [...current.selected.filter(id => id !== change.id), change.id] : current.selected.filter(id => id !== change.id) } : current)} onEdit={after => { edited.current[mode] = true; editChange(change.id, after); }} onViewNode={nodeId => { useVdtStudioStore.getState().selectNode(nodeId); setNotice(`Selected “${project.graph.nodes.find(node => node.id === nodeId)?.name ?? nodeId}” in the tree. Your review remains open.`); }} />)}
+          {update.proposal.changes.length ? <div className={styles.selectionActions}><Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => chooseChanges(update.proposal.changes.map(change => change.id))}>Select all</Button><Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => chooseChanges([])}>Clear selection</Button></div> : null}
+          {update.proposal.changes.map(change => <SkillChangeReview key={change.id} change={change} selected={update.selected.includes(change.id)} disabled={locked} nodes={project.graph.nodes} onSelected={selected => chooseChanges(selected ? [...update.selected, change.id] : update.selected.filter(id => id !== change.id))} onEdit={after => { edited.current[mode] = true; editChange(change.id, after); }} onViewNode={nodeId => { useVdtStudioStore.getState().selectNode(nodeId); setNotice(`Selected “${project.graph.nodes.find(node => node.id === nodeId)?.name ?? nodeId}” in the tree. Your review remains open.`); }} />)}
           {accepted.error ? <p className={styles.error} role="alert">{accepted.error}</p> : <details className={styles.preview}><summary>Preview skill with selected changes</summary><pre>{accepted.raw}</pre></details>}
         </section> : null}
         </>}
