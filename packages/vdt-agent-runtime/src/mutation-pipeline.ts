@@ -216,22 +216,30 @@ function priorKpiIds(proposals: MutationProposal[] = []): string[] {
 
 function checkRoot(context: AgentToolContext, source: MutationProposalSource | undefined, preview: MutationPreviewCheck) {
   const { baseProject, previewProject, changeSet, selectedChangeIds } = preview;
-  const file = context.store.getState(context.runId).request.input.fileRequest;
-  if (file?.intent === "build" && source !== "user") {
+  if (source !== "user") {
     if (source === "import" && changeSet.additions.some(item => item.dataMapping?.incomingKpi)
       && selectedChangeIds.length !== collectChangeIds(changeSet).length) {
       throw new AgentToolError("MUTATION_SCOPE_VIOLATION", "Apply the complete source partition or request a new preview.");
     }
+    // A later turn can have no attachment, or a completely different one.
+    // Actual saved mappings still own the partition in both cases.
     const protectedIds = new Set<string>();
     for (const node of baseProject.graph.nodes) {
       const link = node.dataMapping?.incomingKpi;
-      if (link?.datasetId === file.datasetId) {
+      if (link) {
         protectedIds.add(node.id);
         protectedIds.add(link.targetNodeId);
       }
     }
-    if (preview.changes.some(change => change.kind === "node" && protectedIds.has(change.id)
-      && (change.action === "remove" || change.fields.some(field => ["formula", "baselineValue", "unit", "name", "dataMapping"].includes(field))))) {
+    const protectedFields = ["formula", "baselineValue", "value", "unit", "name", "dataMapping", "valueSource", "goalSeek"];
+    const changedPartition = preview.changes.some(change => change.kind === "node" && protectedIds.has(change.id)
+      && (change.action === "remove" || change.fields.some(field => protectedFields.includes(field))));
+    const changedEdges = new Set(preview.changes.filter(change => change.kind === "edge"
+      && (change.action !== "update" || change.fields.some(field => ["sourceNodeId", "targetNodeId", "relation"].includes(field))))
+      .map(change => change.id));
+    if (changedPartition || (changedEdges.size > 0 && [baseProject, previewProject].some(project =>
+      project.graph.edges.some(edge => changedEdges.has(edge.id) && protectedIds.has(edge.sourceNodeId)
+        && edge.relation !== "contextual_influence")))) {
       throw new AgentToolError("FILE_BRANCH_REVIEW_REQUIRED", "Compare the retained source in the editor before changing its calculated branch.");
     }
   }

@@ -9,14 +9,14 @@ function owner(context:AgentToolContext) {
 }
 export const retainedDatasetProvider:AgentDatasetProvider={
   async list(context) {
-    const requested = context.getRun().request.input.fileRequest;
+    const requested = context.getRun().request.input?.fileRequest;
     return (await listDatasetFiles(owner(context)))
       .filter(file => !requested || file.datasetId === requested.datasetId)
       .map(file => ({ datasetId: file.datasetId, fileName: file.metadata.fileName, contentHash: file.metadata.contentHash }));
   },
   async read(context,datasetId) {
     const scope = owner(context);
-    const requested = context.getRun().request.input.fileRequest;
+    const requested = context.getRun().request.input?.fileRequest;
     if ((requested && requested.datasetId !== datasetId)
       || !(await listDatasetFiles(scope)).some(source => source.datasetId === datasetId)) {
       throw new AgentToolError("DATA_SOURCE_NOT_FOUND", "Choose a currently attached file in this request.");
