@@ -29,7 +29,7 @@ export function publishCurrentBranchReview<T>(snapshot: BranchSnapshot, owner: D
   if (!owner || !question) staleBranch();
   return withDiscoveryPublication(snapshot.runId, owner, async () => {
     const latest: BranchSnapshot | undefined = await readDiscoveryRun(snapshot.runId, owner);
-    if (latest?.fileBranch?.id !== question.id || latest.datasetId !== snapshot.datasetId
+    if (latest?.fileBranch?.id !== question.id || latest.datasetId !== snapshot.datasetId || latest.status === "cancelled"
       || kpiCanonicalJson(currentBranchBase(owner)) !== kpiCanonicalJson(question.base)) staleBranch();
     checkAnalysisCancellation(signal);
     return publish();
@@ -42,7 +42,7 @@ export function beginBranchReview(project: VdtProject, owner: DataOwner | undefi
   if (!target || context?.purpose !== "incoming_kpis" || !isExistingFileBranch(project, target)) return;
   if (!owner) staleBranch();
   const base = currentBranchBase(owner);
-  if (previous && (!previous.fileBranch || !submitted || branchBasis(submitted) !== branchBasis(project)
+  if (previous && (previous.status === "cancelled" || !previous.fileBranch || !submitted || branchBasis(submitted) !== branchBasis(project)
     || kpiCanonicalJson(previous.fileBranch.base) !== kpiCanonicalJson(base))) staleBranch();
   return {
     detached: detachedBranch(project, target),

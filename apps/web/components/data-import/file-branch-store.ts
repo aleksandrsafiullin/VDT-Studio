@@ -18,7 +18,7 @@ interface Question {
   matches: Record<string, string>;
   filling: boolean;
   savedAction?: BranchDecision;
-  phase: "asking" | "saving" | "saved" | "stale" | "cancelled";
+  phase: "asking" | "saving" | "saved" | "stale" | "cancelling" | "cancel_failed" | "cancelled";
   message?: string | undefined;
   ru: boolean;
   runId: string;
@@ -86,7 +86,7 @@ export function updateQuestion(question: Question, fields: Partial<Question>) {
 export function submitFileBranchReply(text: string) {
   const question = useBranchQuestion.getState().question;
   if (!question || question.chat !== chatKey(editor.getState()) || !text.trim()) return false;
-  if (question.phase === "saving") return true;
+  if (question.phase === "saving" || question.phase === "cancelling") return true;
   if (question.phase !== "asking") return false;
   const action = readBranchAnswer(text, question.filling || question.message ? "explicit-choice" : "replace-question");
   if (!action && question.filling) {
@@ -97,17 +97,32 @@ export function submitFileBranchReply(text: string) {
     updateQuestion(question, { message: question.ru
       ? "Уточните действие для этой ветки. Заменить, сохранить с нулём, заполнить значения или отменить?"
       : "Please choose replace, keep at zero, fill existing values or cancel." });
-  } else if (action === "cancel") cancelFileBranch(question);
+  } else if (action === "cancel") void cancelFileBranch(question);
   else if (action === "fill" && !question.filling) {
     updateQuestion(question, { filling: true, message: question.ru ? "Проверьте сопоставление строк." : "Review the matches first." });
   } else void commitFileBranch(question, action);
   return true;
 }
 
-export function cancelFileBranch(question: Question) {
-  if (question.phase !== "asking" || useBranchQuestion.getState().question !== question) return;
+export async function cancelFileBranch(question: Question) {
+  if ((question.phase !== "asking" && question.phase !== "cancel_failed") || useBranchQuestion.getState().question !== question) return;
+  const { context, review, snapshot, ru } = question;
+  const pending = { ...question, phase: "cancelling" as const, message: ru ? "Отмена…" : "Cancelling…" };
+  useBranchQuestion.setState({ question: pending });
   question.handoff?.cancel();
-  updateQuestion(question, { phase: "cancelled", message: question.ru ? "Отменено. Дерево не изменено." : "Cancelled. The tree is unchanged." });
+  try {
+    const response = await fetch(`/api/data/discovery/runs/${encodeURIComponent(snapshot.runId)}/cancel`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ projectId: context.projectId, vdtId: context.vdtId, reviewId: review.id })
+    });
+    const result = await response.json();
+    if (!response.ok || !result.ok || result.reviewId !== review.id || result.status !== "cancelled") throw new Error();
+    updateQuestion(pending, { phase: "cancelled", message: ru ? "Отменено. Дерево не изменено." : "Cancelled. The tree is unchanged." });
+  } catch {
+    updateQuestion(pending, { phase: "cancel_failed", message: ru
+      ? "Не удалось подтвердить отмену. Повторите отмену или проверьте историю файла."
+      : "Cancellation could not be confirmed. Retry or check the file history." });
+  }
 }
 
 interface BranchResponse {

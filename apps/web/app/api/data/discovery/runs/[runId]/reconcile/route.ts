@@ -35,7 +35,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ run
     const { action, matches = {}, reviewId } = decision.data;
     const snapshot: BranchSnapshot | undefined = await readDiscoveryRun(runId, owner);
     const review = snapshot?.fileBranch;
-    if (!snapshot || !review || review.id !== reviewId || !body.base || kpiCanonicalJson(body.base) !== kpiCanonicalJson(review.base)) staleBranch();
+    if (!snapshot || snapshot.status === "cancelled" || !review || review.id !== reviewId || !body.base || kpiCanonicalJson(body.base) !== kpiCanonicalJson(review.base)) staleBranch();
     if (!snapshot.incomingKpi?.options.confirmed || snapshot.status !== "waiting_review"
       || snapshot.validationResults.some(item => item.status === "error")) {
       throw new DataApiError("Confirm the complete file mapping before choosing a branch action.", 422, "FILE_BRANCH_MAPPING_REQUIRED");
@@ -69,7 +69,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ run
               expectedCommitGeneration: base.expectedHead.commitGeneration,
               expectedRuntimeGeneration: base.expectedRuntime.runtimeGeneration,
               expectedGenerationVersion: base.expectedRuntime.generationVersion,
-              intent: { source: "user", summary: `File import · ${action} · ${review.targetName}`, validation: null, calculation: null }
+              intent: { source: "user", summary: `File import · ${action} · ${review.targetName}`, validation: null,
+                calculation: { schemaVersion: "file_branch_result.v1", reviewId, action, datasetId: snapshot.datasetId,
+                  contentHash: snapshot.file.contentHash, targetNodeId: review.targetNodeId } }
             }, project
           });
           const summary = buildStoredProjectSummary(db, db.getProject(owner.projectId)!);

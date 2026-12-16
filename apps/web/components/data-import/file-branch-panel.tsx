@@ -97,7 +97,7 @@ export function FileBranchQuestion({ question }: { question: NonNullable<ReturnT
           <Button type="submit" size="sm" disabled={!answer.trim() || saving}>{ru ? "Ответить" : "Reply"}</Button>
         </form>
       </> : null}
-      <Button size="sm" variant="ghost" disabled={saving} onClick={() => cancelFileBranch(question)} data-testid="file-branch-cancel">
+      <Button size="sm" variant="ghost" disabled={saving} onClick={() => void cancelFileBranch(question)} data-testid="file-branch-cancel">
         {saving ? (ru ? "Сохранение…" : "Saving…") : (ru ? "Отмена" : "Cancel")}
       </Button>
     </> : null}
@@ -109,6 +109,9 @@ export function FileBranchQuestion({ question }: { question: NonNullable<ReturnT
       </li>)}</ul>
     </details> : null}
     {phase === "saved" && canUndo ? <Button size="sm" data-testid="file-branch-undo" onClick={() => void undo(question.runId)}>{ru ? "Отменить изменение" : "Undo import"}</Button> : null}
+    {phase === "cancel_failed" ? <Button size="sm" data-testid="file-branch-retry-cancel" onClick={() => void cancelFileBranch(question)}>
+      {ru ? "Повторить отмену" : "Retry cancellation"}
+    </Button> : null}
     {phase !== "asking" && !saving ? <Button size="sm" variant="ghost" onClick={() => clearBranchQuestion()}>{ru ? "Закрыть" : "Dismiss"}</Button> : null}
   </div>;
 }

@@ -17,10 +17,11 @@ import { POST as analyze } from "./route";
 import { POST as stage } from "./[runId]/apply/route";
 import { POST as edit } from "./[runId]/user-input/route";
 import { POST as reconcile } from "./[runId]/reconcile/route";
+import { POST as cancel } from "./[runId]/cancel/route";
 
 vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeItem: () => {} });
 const { useVdtStudioStore: editor, canUndoAgentCommand } = await import("@/components/vdt/vdt-store");
-const { askFileBranch, clearBranchQuestion, useBranchQuestion, submitFileBranchReply } = await import("@/components/data-import/file-branch-store");
+const { askFileBranch, cancelFileBranch, clearBranchQuestion, useBranchQuestion, submitFileBranchReply } = await import("@/components/data-import/file-branch-store");
 const { FileBranchQuestion } = await import("@/components/data-import/file-branch-panel");
 
 const scope = { projectId: "project_reconcile", vdtId: "vdt_reconcile" };
@@ -86,6 +87,15 @@ function remap(snapshot: BranchSnapshot) {
     params(snapshot.runId));
 }
 
+function routeCancellation(snapshot: BranchSnapshot) {
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (!url.endsWith("/cancel")) throw new Error("Unexpected API call " + url);
+    return cancel(new Request(new URL(url, "http://localhost:3000"), init), params(snapshot.runId));
+  });
+  vi.stubGlobal("fetch", fetcher);
+  return fetcher;
+}
+
 async function savedTree() {
   const response = await reopen(new Request("http://localhost:3000/api/vdt"), vdtParams);
   return (await response.json()).activeProject as VdtProject;
@@ -128,6 +138,9 @@ describe("existing file branch", () => {
     const response = await apply(snapshot, action);
     const result = await response.json();
     expect(response.status, JSON.stringify(result.error)).toBe(201);
+    expect(result.revision.calculation).toEqual({ schemaVersion: "file_branch_result.v1", reviewId: snapshot.fileBranch!.id,
+      action, datasetId, contentHash: snapshot.file.contentHash, targetNodeId: target });
+    expect((await cancel(request({ reviewId: snapshot.fileBranch!.id }), params(snapshot.runId))).status).toBe(409);
     expect((await apply(snapshot, action)).status).toBe(409);
     expect((await apply(snapshot, action === "zero" ? "replace" : "zero")).status).toBe(409);
     const saved = await savedTree();
@@ -279,6 +292,30 @@ describe("existing file branch", () => {
     }
   });
 
+  it("revokes an in-flight answer even when cancellation keeps the same review ID for history", async () => {
+    const snapshot = await run();
+    const reading = barrier(), resume = barrier();
+    const readOriginal = dataStore.readDatasetFile;
+    const delayed = vi.spyOn(dataStore, "readDatasetFile").mockImplementationOnce(async (...args) => {
+      const result = await readOriginal(...args);
+      reading.release();
+      await resume.reached;
+      return result;
+    });
+    const replace = apply(snapshot, "replace");
+    try {
+      await Promise.race([reading.reached, replace.then(() => { throw new Error("Expected a retained source check"); })]);
+      expect((await cancel(request({ reviewId: snapshot.fileBranch!.id }), params(snapshot.runId))).status).toBe(200);
+      resume.release();
+      expect((await replace).status).toBe(409);
+      expect(calculateGraph(await savedTree()).values[target]).toBe(80);
+    } finally {
+      resume.release();
+      delayed.mockRestore();
+      await replace;
+    }
+  });
+
   it("does not overwrite the original comparison on an analysis ID collision or leave it locked on failure", async () => {
     const snapshot = await run();
     const owner = { ...scope, dataDir };
@@ -382,8 +419,7 @@ describe("reviewed chat decision", () => {
   });
   it("never infers replacement from a generic confirmation, negation or ambiguous reply after a fill request", async () => {
     const snapshot = await run();
-    const fetcher = vi.fn();
-    vi.stubGlobal("fetch", fetcher);
+    const fetcher = routeCancellation(snapshot);
     for (const reply of ["всё верно", "да-правильно", "Да — правильно", "да", "yes, correct", "не заменяй", "замени или оставь?"]) {
       ask(snapshot);
       expect(submitFileBranchReply("Заполни существующие")).toBe(true);
@@ -391,14 +427,16 @@ describe("reviewed chat decision", () => {
       expect(useBranchQuestion.getState().question).toMatchObject({ phase: "asking", filling: true });
       expect(fetcher).not.toHaveBeenCalled();
     }
-    expect(submitFileBranchReply("нет")).toBe(true);
-    expect(useBranchQuestion.getState().question?.phase).toBe("cancelled");
-    expect(submitFileBranchReply("да")).toBe(false);
     ask(snapshot);
     submitFileBranchReply("замени или заполни?");
     submitFileBranchReply("всё верно");
     expect(useBranchQuestion.getState().question?.phase).toBe("asking");
     expect(fetcher).not.toHaveBeenCalled();
+    expect(submitFileBranchReply("Заполни существующие")).toBe(true);
+    expect(submitFileBranchReply("нет")).toBe(true);
+    await vi.waitFor(() => expect(useBranchQuestion.getState().question?.phase).toBe("cancelled"));
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(submitFileBranchReply("да")).toBe(false);
     expect(editor.getState().project).toEqual(project);
     expect(calculateGraph(await savedTree()).values[target]).toBe(80);
   });
@@ -424,14 +462,27 @@ describe("reviewed chat decision", () => {
   it("keeps the graph unchanged on an unclear answer, cancellation or a new draft", async () => {
     const snapshot = await run();
     const controller = ask(snapshot);
-    const fetcher = vi.fn();
-    vi.stubGlobal("fetch", fetcher);
+    const fetcher = routeCancellation(snapshot);
     expect(submitFileBranchReply("может быть, но надо подумать")).toBe(true);
     expect(useBranchQuestion.getState().question?.phase).toBe("asking");
     expect(submitFileBranchReply("Отмена")).toBe(true);
-    expect(useBranchQuestion.getState().question?.phase).toBe("cancelled");
+    await vi.waitFor(() => expect(useBranchQuestion.getState().question?.phase).toBe("cancelled"));
     expect(controller.state("chat", "compare")).toBe("cancelled");
     expect(submitFileBranchReply("да")).toBe(false);
+    globalThis.__vdtDataApiStore = undefined;
+    expect((await dataStore.readDiscoveryRun(snapshot.runId, { ...scope, dataDir }))?.status).toBe("cancelled");
+    expect((await apply(snapshot, "replace")).status).toBe(409);
+    expect((await remap(snapshot)).status).toBe(409);
+    expect((await cancel(request({ reviewId: snapshot.fileBranch!.id }), params(snapshot.runId))).status).toBe(200);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(calculateGraph(await savedTree()).values[target]).toBe(80);
+  });
+  it("distinguishes closing or navigating away from explicit cancellation", async () => {
+    const snapshot = await run();
+    const fetcher = routeCancellation(snapshot);
+    ask(snapshot);
+    clearBranchQuestion();
+    expect((await dataStore.readDiscoveryRun(snapshot.runId, { ...scope, dataDir }))?.status).toBe("waiting_review");
     ask(snapshot);
     editor.setState(state => ({ projectRevision: state.projectRevision + 1 }));
     expect(useBranchQuestion.getState().question?.phase).toBe("stale");
@@ -446,6 +497,19 @@ describe("reviewed chat decision", () => {
     expect(fetcher).not.toHaveBeenCalled();
     expect(editor.getState().project).toEqual(project);
     expect(calculateGraph(await savedTree()).values[target]).toBe(80);
+  });
+  it("allows cancellation retry after a failed receipt and cannot cancel another review", async () => {
+    const snapshot = await run();
+    expect((await cancel(request({ reviewId: "wrong" }), params(snapshot.runId))).status).toBe(409);
+    ask(snapshot);
+    const fetcher = routeCancellation(snapshot);
+    fetcher.mockRejectedValueOnce(new Error("No receipt"));
+    await cancelFileBranch(useBranchQuestion.getState().question!);
+    expect(useBranchQuestion.getState().question?.phase).toBe("cancel_failed");
+    expect(submitFileBranchReply("да")).toBe(false);
+    await cancelFileBranch(useBranchQuestion.getState().question!);
+    expect(useBranchQuestion.getState().question?.phase).toBe("cancelled");
+    expect((await apply(snapshot, "zero")).status).toBe(409);
   });
   it("interprets whole replies and leaves ambiguous or conditional wording unresolved", () => {
     expect(readBranchAnswer("Нет, существующие оставь, просто поставь их ноль, а потом, если нужно, мы их удалим.")).toBe("zero");
