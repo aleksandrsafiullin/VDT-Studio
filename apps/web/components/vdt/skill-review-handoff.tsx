@@ -16,6 +16,7 @@ interface ReviewRequest {
   trigger: RefObject<HTMLButtonElement | null>;
   createNew?: boolean;
   attempt?: EditorHandoffAttempt;
+  selectionRevision?: number | null;
 }
 
 const ChatReview = createContext<{
@@ -41,7 +42,8 @@ export function SkillChatReviewProvider({ children, scope, context, onOpenLibrar
         if (!open) review.attempt?.cancel();
         setReview({ ...review, open });
       }}
-      isCurrentOffer={review.attempt ? () => review.attempt!.matchesOrigin(editorHandoffView(useVdtStudioStore.getState())) : undefined}
+      isCurrentOffer={review.attempt ? () => Boolean(review.attempt?.matchesOrigin(editorHandoffView(useVdtStudioStore.getState())))
+        && (review.selectionRevision === null || review.selectionRevision === context?.selection?.revision) : undefined}
       onSaved={skill => {
         const view = editorHandoffView(useVdtStudioStore.getState());
         review.attempt?.complete(view, view, { kind: "skill_saved", skillId: skill.id, version: skill.version });
@@ -64,7 +66,8 @@ export function SkillReviewHandoffButton({ id, handoff, instruction, start }: {
     ref={trigger} aria-haspopup="dialog" disabled={!ui || ui.disabled} data-testid="skill-review-handoff"
     onClick={() => {
       const attempt = start();
-      if (ui && attempt) ui.show({ key: id, feedback: instruction, trigger, createNew: handoff.createNew, attempt });
+      if (ui && attempt) ui.show({ key: id, feedback: instruction, trigger, createNew: handoff.createNew,
+        selectionRevision: handoff.selectionRevision, attempt });
     }}>{mode === "create" ? "Draft new skill from tree" : "Compare tree with skill"}</Button>;
 }
 

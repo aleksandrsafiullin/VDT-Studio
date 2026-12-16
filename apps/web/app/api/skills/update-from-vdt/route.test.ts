@@ -6,6 +6,8 @@ import { LocalSkillRepository } from "@vdt-studio/storage";
 import { loadAvailableSkillLibrary, publishManagedSkill, UNIVERSAL_SKILL_ID } from "@vdt-studio/vdt-agent";
 import { VdtBuilderSession } from "@vdt-studio/vdt-core";
 import { openVdtStorageDatabase } from "../../vdt/storage-database";
+import { applyPublishedSkill, publishedSkillPath, type SkillPublication } from "@/lib/skill-author-client";
+import { applySkillChanges, initialSkillChanges, type SkillUpdateProposal } from "@/lib/skill-workflow";
 import { selectedProvider } from "@/lib/smart-kpi-service";
 import { createTaskAiProvider } from "../../agent/runs/managed-ai-provider";
 import { POST, maxDuration as updateMaxDuration } from "./route";
@@ -469,5 +471,78 @@ describe("Skill Author provider-specific waiting budgets", () => {
   it("uses the longer budget only for local_runner", () => {
     expect(skillAuthorTimeoutMs("local_runner")).toBe(300_000);
     for (const providerId of ["openai_compatible", "anthropic", "gemini", "azure_openai", "unknown"]) expect(skillAuthorTimeoutMs(providerId)).toBe(90_000);
+  });
+});
+
+describe("reviewed chat update across live library and selection routes", () => {
+  it("publishes only the reviewed edit and separately repins just one of two stored trees", async () => {
+    const { repository, skill, selection, input } = await fixture();
+    const db = openVdtStorageDatabase(process.cwd());
+    try {
+      db.createVdt({ id: "other", projectId: "p", name: "Second tree", rootKpi: "Revenue" });
+      for (const vdtId of ["v", "other"]) db.saveVdtRevision({ projectId: "p", vdtId, id: "saved_" + vdtId,
+        revisionNo: 1, source: "user", project: input.project });
+    } finally { db.close(); }
+    const other = repository.select("p", "other", { skillId: skill.id, version: skill.version, contentHash: skill.contentHash,
+      source: "user", reason: "Use the company method.", rootKpi: "Revenue" }, 0);
+    const filename = repository.files.filePath(skill.filePath!);
+    fs.appendFileSync(filename, "\nKeep this external improvement.\n");
+    const feedback = "Сравни скилл с деревом. Уточни проверку периода.";
+    const draft = result();
+    draft.args.changes.push({ id: "sales", title: "Other suggestion", reason: "Also consider price.", nodeIds: ["price"],
+      before: "", after: "Include price changes.", kind: "add" });
+    mocks.complete.mockResolvedValueOnce(draft);
+    const { proposal }: { proposal: SkillUpdateProposal } = await (await POST(request({ ...input, feedback }))).json();
+    expect(mocks.complete.mock.calls[0]?.[0]?.input.feedback).toBe(feedback);
+    expect(proposal.target).toMatchObject({ version: 2, baseVersion: 1, selectionRevision: selection.revision });
+    expect(proposal.baseRaw).toBe(skill.raw);
+    expect(initialSkillChanges(proposal)).toEqual(["period", "sales"]);
+    expect(repository.get(skill.id)?.version).toBe(2);
+    const next = applySkillChanges(proposal.raw, [{ ...proposal.changes[0]!, after: "Проверьте единый отчётный период для количества и цены." }]);
+    const { POST: publish } = await import("../update/route");
+    const response = await publish(request({ projectId: "p", vdtId: "v", target: proposal.target, raw: next }));
+    expect(response.status).toBe(200);
+    const saved: SkillPublication = await response.json();
+    expect(saved.skill.version).toBe(3);
+    expect(publishedSkillPath(saved)).toBe(filename);
+    const written = fs.readFileSync(filename, "utf8");
+    expect(written).toContain("Keep this external improvement.");
+    expect(written).toContain("Проверьте единый отчётный период");
+    expect(written).not.toMatch(/Include price changes|vdt-topology|123456|789/);
+    expect(repository.getSelection("p", "v")).toEqual(selection);
+    expect(repository.getSelection("p", "other")).toEqual(other);
+
+    const { GET: read, POST: choose } = await import("../selection/route");
+    const { GET: readVersion } = await import("../route");
+    const { getVdtSkillContext } = await import("@/lib/skills-client");
+    const calls: string[] = [];
+    vi.stubGlobal("window", new EventTarget());
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      const target = new URL(url, "http://localhost:3000");
+      const request = new Request(target, init);
+      request.headers.set("origin", target.origin);
+      calls.push(request.method + " " + target.pathname);
+      if (target.pathname === "/api/skills/selection") return request.method === "GET" ? read(request) : choose(request);
+      if (target.pathname === "/api/skills" && request.method === "GET") return readVersion(request);
+      throw new Error("Unexpected Skill endpoint.");
+    });
+    try {
+      const options = { projectId: "p", vdtId: "v", rootKpi: "Revenue", skill: saved.skill, signal: new AbortController().signal,
+        context: await getVdtSkillContext("p", "v", "Revenue"), stillCurrent: () => true };
+      await expect(applyPublishedSkill({ ...options, stillCurrent: () => false })).rejects.toThrow(/tree changed/);
+      await expect(applyPublishedSkill({ ...options, skill: { ...saved.skill, contentHash: "changed" } })).rejects.toThrow(/version changed/);
+      expect(repository.getSelection("p", "v")).toEqual(selection);
+      await applyPublishedSkill(options);
+      await expect(applyPublishedSkill(options)).rejects.toThrow(/selected skill changed/);
+      expect(calls.filter(call => call.startsWith("POST"))).toEqual(["POST /api/skills/selection"]);
+      const reopened = new LocalSkillRepository();
+      expect(reopened.getSelection("p", "v")).toMatchObject({ skillId: saved.skill.id, version: 3, source: "user" });
+      expect(reopened.getSelection("p", "other")).toEqual(other);
+      expect(reopened.get(skill.id, 1)?.raw).toBe(skill.raw);
+      const stored = openVdtStorageDatabase(process.cwd());
+      try {
+        for (const vdtId of ["v", "other"]) expect(stored.getVdtRevisionHead(vdtId)?.activeRevisionId).toBe("saved_" + vdtId);
+      } finally { stored.close(); }
+    } finally { vi.unstubAllGlobals(); }
   });
 });

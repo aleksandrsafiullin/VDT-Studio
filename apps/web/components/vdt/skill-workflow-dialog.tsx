@@ -84,10 +84,10 @@ export function newSkillWorkingMarkdown(raw: string, name: string, description: 
   return result;
 }
 
-export function SkillWorkflowChoices({ mode, canUpdate, onModeChange }: { mode: Mode; canUpdate: boolean; onModeChange: (mode: Mode) => void }) {
+export function SkillWorkflowChoices({ mode, canUpdate, suggested, onModeChange }: { mode: Mode; canUpdate: boolean; suggested?: boolean; onModeChange: (mode: Mode) => void }) {
   return <div className={styles.choices} role="group" aria-label="Skill operation">
     <Button type="button" size="sm" variant={mode === "create" ? "primary" : "secondary"} aria-pressed={mode === "create"} onClick={() => onModeChange("create")} icon={<Sparkles size={14} />}>Save as new skill</Button>
-    <Button type="button" size="sm" variant={mode === "update" ? "primary" : "secondary"} aria-pressed={mode === "update"} disabled={!canUpdate} onClick={() => onModeChange("update")} icon={<RefreshCw size={14} />}>Update used skill</Button>
+    <Button type="button" size="sm" variant={mode === "update" ? "primary" : "secondary"} aria-pressed={mode === "update"} disabled={!canUpdate} onClick={() => onModeChange("update")} icon={<RefreshCw size={14} />}>{suggested ? "Review suggested skill" : "Update used skill"}</Button>
   </div>;
 }
 
@@ -107,8 +107,8 @@ export function SkillChangeReview({ change, selected, disabled, nodes, onSelecte
   </article>;
 }
 
-export function SkillVersionReview({ proposal, nodes }: {
-  proposal: SkillUpdateProposal; nodes: { id: string; name: string; formula?: string | undefined }[];
+export function SkillVersionReview({ proposal, nodes, suggested }: {
+  proposal: SkillUpdateProposal; nodes: { id: string; name: string; formula?: string | undefined }[]; suggested?: boolean;
 }) {
   const { baseRaw, raw, target, evidenceNodeIds } = proposal;
   const noGuidance = !initialSkillChanges(proposal).length;
@@ -122,7 +122,7 @@ export function SkillVersionReview({ proposal, nodes }: {
         return <span key={id}>{node?.name ?? id}{node?.formula ? " = " + node.formula : ""}</span>;
       })}
     </div> : null}
-    <p className={styles.help}>Compared selected v{target.baseVersion} with the current skill v{target.version}. Only the selected changes will be saved.</p>
+    <p className={styles.help}>Compared {suggested ? "suggested" : "selected"} v{target.baseVersion} with the current skill v{target.version}. Only the selected changes will be saved.</p>
     {baseRaw && baseRaw !== raw ? <details className={styles.preview} open={target.version !== target.baseVersion}>
       <summary>Compare the tree’s version with the library</summary>
       <div className={styles.comparison}>
@@ -181,6 +181,7 @@ export function SkillWorkflowDialog({ open, onOpenChange, context, triggerRef, o
   const key = `${scope}:${source.key}:${skillContextIdentity(context)}`;
   const currentKeyRef = useRef(key); currentKeyRef.current = key;
   const selectedSkill = context?.skill;
+  const suggested = selectedSkill?.source === "auto";
   const universal = selectedSkill?.id === UNIVERSAL_SKILL_ID;
   const canUpdate = canReviewSelectedSkill(context);
   const activeDraftKey = mode === "create" ? creation?.key : update?.key;
@@ -366,8 +367,8 @@ export function SkillWorkflowDialog({ open, onOpenChange, context, triggerRef, o
       <div className={styles.content}>
         {error ? <p className={styles.error} role="alert">{error}</p> : null}
         {saved ? <SkillSavedNotice saved={saved} current={saved.key === key} /> : <>
-        <SkillWorkflowChoices mode={mode} canUpdate={canUpdate && !locked} onModeChange={next => { if (!locked) { setMode(next); setError(undefined); setNotice(undefined); } }} />
-        <div className={styles.context}><strong>{project.graph.nodes.find(node => node.id === project.rootNodeId)?.name ?? project.name}</strong><span>{selectedSkill ? `${selectedSkill.title} · selected v${selectedSkill.version}` : "No skill selected"}</span></div>
+        <SkillWorkflowChoices mode={mode} canUpdate={canUpdate && !locked} suggested={suggested} onModeChange={next => { if (!locked) { setMode(next); setError(undefined); setNotice(undefined); } }} />
+        <div className={styles.context}><strong>{project.graph.nodes.find(node => node.id === project.rootNodeId)?.name ?? project.name}</strong><span>{selectedSkill ? `${selectedSkill.title} · ${suggested ? "suggested" : "selected"} v${selectedSkill.version}` : "No skill selected"}</span></div>
         {universal ? <p className={styles.info}>This tree uses the universal skill. Save a new thematic skill to reuse what you developed for this topic.</p> : !canUpdate ? <p className={styles.help}>A thematic skill selected in Context is needed to prepare an update.</p> : null}
         {source.error ? <p className={styles.info}>{source.error}</p> : null}
         {generating ? <p className={styles.info}>Wait for the tree’s current agent run to finish before preparing or saving a skill.</p> : null}
@@ -387,7 +388,7 @@ export function SkillWorkflowDialog({ open, onOpenChange, context, triggerRef, o
         </section> : null}
         {mode === "update" && update ? <section className={styles.review} aria-label="Skill update review">
           <div className={styles.reviewHeading}><h3>Review proposed changes</h3><span>{accepted.count} selected</span></div>
-          <SkillVersionReview proposal={update.proposal} nodes={project.graph.nodes} />
+          <SkillVersionReview proposal={update.proposal} nodes={project.graph.nodes} suggested={suggested} />
           {update.proposal.changes.length ? <div className={styles.selectionActions}><Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => setUpdate({ ...update, selected: update.proposal.changes.map(change => change.id) })}>Select all</Button><Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => setUpdate({ ...update, selected: [] })}>Clear selection</Button></div> : null}
           {update.proposal.changes.map(change => <SkillChangeReview key={change.id} change={change} selected={update.selected.includes(change.id)} disabled={locked} nodes={project.graph.nodes} onSelected={selected => setUpdate(current => current ? { ...current, selected: selected ? [...current.selected.filter(id => id !== change.id), change.id] : current.selected.filter(id => id !== change.id) } : current)} onEdit={after => { edited.current[mode] = true; editChange(change.id, after); }} onViewNode={nodeId => { useVdtStudioStore.getState().selectNode(nodeId); setNotice(`Selected “${project.graph.nodes.find(node => node.id === nodeId)?.name ?? nodeId}” in the tree. Your review remains open.`); }} />)}
           {accepted.error ? <p className={styles.error} role="alert">{accepted.error}</p> : <details className={styles.preview}><summary>Preview skill with selected changes</summary><pre>{accepted.raw}</pre></details>}

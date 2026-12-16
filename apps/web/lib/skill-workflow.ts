@@ -63,17 +63,17 @@ export function skillAuthorSource(project: VdtProject) {
   if (!root?.formula) throw new Error("The VDT needs a root formula before it can become a reusable skill.");
   const source = {
     rootNodeId: project.rootNodeId,
-    rootKpi: narrative(root.name, 160, "Root KPI"),
+    rootKpi: sourceArtifact(root.name) ? "[source path omitted]" : narrative(root.name, 160, "Root KPI"),
     industry: narrative(project.industry, 160, "Industry"),
     unit: boundedText(root.unit, 80, "Unit"),
     nodes: project.graph.nodes.map(node => {
       if ((node.assumptions?.length ?? 0) > 12) throw new Error("A node has too many assumptions for Skill Author.");
-      const mapped = Boolean(node.dataMapping || node.valueSource?.sourceTier === "file");
+      const mapped = Boolean(node.dataMapping || node.type === "data_mapped" || node.valueSource?.sourceTier === "file");
       if (sourceArtifact(node.id) || sourceArtifact(node.unit ?? "") || (node.formula && sourceArtifact(node.formula, true))) {
         throw new Error("Remove file references from KPI identifiers, units and formulas before preparing a skill.");
       }
       return {
-        id: boundedText(node.id, 160, "Node ID"), name: narrative(node.name, 160, "Node name"),
+        id: boundedText(node.id, 160, "Node ID"), name: sourceArtifact(node.name) ? "[source path omitted]" : narrative(node.name, 160, "Node name"),
         unit: boundedText(node.unit, 80, "Unit"), formula: boundedText(node.formula, 4000, "Formula"), type: node.type,
         ...(!mapped && node.description ? { description: narrative(node.description, 2400, "Description") } : {}),
         ...(!mapped && node.assumptions?.length ? { assumptions: node.assumptions.map(value => narrative(value, 800, "Assumption")) } : {})

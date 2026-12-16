@@ -1,4 +1,4 @@
-import { captureCurrentSkillAuthorRequest } from "@/lib/skill-author-client";
+import { captureCurrentSkillAuthorRequest, publishedSkillPath, skillReviewMode } from "@/lib/skill-author-client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { parseFrontmatter } from "@vdt-studio/vdt-agent";
@@ -8,7 +8,7 @@ import { DEFAULT_EXECUTION_SETTINGS, type ExecutionSettings } from "@/lib/execut
 import { skillContextRootKpi, type VdtSkillContext } from "@/lib/skills-client";
 import { skillAuthorTimeoutMs } from "@/lib/skill-author-deadline";
 import type { SkillUpdateChange } from "@/lib/skill-workflow";
-import { captureSkillAuthorRequest, formatSkillAuthorElapsed, newSkillWorkingMarkdown, observeSkillAuthorElapsed, revalidateSkillWorkflowContext, skillAuthorBudgetLabel, skillContextIdentity, skillDraftInstructions, SkillAuthorWaiting, SkillChangeReview, SkillWorkflowChoices } from "./skill-workflow-dialog";
+import { captureSkillAuthorRequest, formatSkillAuthorElapsed, newSkillWorkingMarkdown, observeSkillAuthorElapsed, revalidateSkillWorkflowContext, skillAuthorBudgetLabel, skillContextIdentity, skillDraftInstructions, SkillAuthorWaiting, SkillChangeReview, SkillSavedNotice, SkillVersionReview, SkillWorkflowChoices } from "./skill-workflow-dialog";
 
 vi.mock("./vdt-store", () => ({ useVdtStudioStore: vi.fn() }));
 const { fetchContext, notifyContextChanged } = vi.hoisted(() => ({ fetchContext: vi.fn(), notifyContextChanged: vi.fn() }));
@@ -248,5 +248,36 @@ describe("Skill Author waiting feedback", () => {
       vi.advanceTimersByTime(300_000);
       expect(onElapsed).toHaveBeenCalledTimes(calls);
     } finally { cleanup(); vi.useRealTimers(); }
+  });
+});
+
+describe("chat Skill review and save receipt", () => {
+  it("shows pinned and latest content, no-change rationale, and evidence from the actual tree", () => {
+    const html = renderToStaticMarkup(<SkillVersionReview proposal={{
+      summary: "ППР уже учитываются внутри плановых простоев.", raw: "Новая методика", baseRaw: "Прежняя методика",
+      warnings: [], evidenceNodeIds: ["planned"], changes: [],
+      target: { id: "mine", baseVersion: 2, version: 3, contentHash: "current", fileHash: "file", baseContentHash: "old", selectionRevision: 4 }
+    }} nodes={[{ id: "planned", name: "Плановые", formula: "maintenance + inspection" }]} />);
+    expect(html).toContain("ППР уже учитываются");
+    expect(html).toContain("No change to the written guidance");
+    expect(html).toContain("Плановые = maintenance + inspection");
+    expect(html).toContain("Tree · v2");
+    expect(html).toContain("Library · v3");
+    expect(html).toContain("Новая методика");
+    expect(html).toContain("Прежняя методика");
+  });
+
+  it("uses a distinct draft for generic guidance and never promises to switch a tree on publication", () => {
+    const context = selected();
+    expect(skillReviewMode(context)).toBe("update");
+    expect(skillReviewMode(context, true)).toBe("create");
+    expect(skillReviewMode({ ...context, skill: { ...context.skill!, id: "generic.logical_kpi_decomposition" } })).toBe("create");
+    expect(skillReviewMode({ ...context, needsReselection: true })).toBe("create");
+    const saved = { skill: { ...context.skill!, raw: authored, filePath: "revenue/SKILL.md" }, rootPath: "/project/skills", applied: false };
+    const html = renderToStaticMarkup(<SkillSavedNotice saved={saved} current />);
+    expect(html).toContain("/project/skills/revenue/SKILL.md");
+    expect(html).toContain("keeps its selected version");
+    expect(html).toContain("Other trees keep their own versions");
+    expect(publishedSkillPath({ ...saved, rootPath: "D:\\team\\skills" })).toBe("D:\\team\\skills\\revenue\\SKILL.md");
   });
 });

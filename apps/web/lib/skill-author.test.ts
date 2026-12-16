@@ -4,7 +4,7 @@ import { readExecutableSkillTopology } from "@vdt-studio/vdt-agent";
 import { getStrictResponseJsonSchema } from "@vdt-studio/model-bridge";
 import type { AiProvider } from "@vdt-studio/ai-harness";
 import { authorSkillFromVdt, authorSkillUpdateFromVdt, skillAuthorSource, SkillAuthorInputError } from "./skill-author";
-import { applySkillChanges, type SkillUpdateTarget } from "./skill-workflow";
+import { applySkillChanges, initialSkillChanges, type SkillUpdateTarget } from "./skill-workflow";
 
 function fixture() {
   const builder = new VdtBuilderSession();
@@ -166,5 +166,54 @@ describe("VDT Skill Author update proposals", () => {
     const controller = new AbortController(), selected = updateProvider(update);
     vi.mocked(selected.completeStructured).mockImplementationOnce(async () => { controller.abort(); return { type: "call_tool", toolName: "skill.author_update", args: update, statusMessage: "Ready" } as never; });
     await expect(authorSkillUpdateFromVdt(selected, fixture(), { baseRaw: working, raw: working, target }, controller.signal)).rejects.toThrow(/aborted/);
+  });
+});
+
+describe("chat notes and report privacy in reusable guidance", () => {
+  it("keeps the user's request, redacts file details and avoids template leaks from imported KPI names", async () => {
+    const project = fixture(), node = project.graph.nodes.find(candidate => candidate.id === "units")!;
+    node.name = "ППР • «Смены участка.xlsx» • 413.5ч";
+    node.valueSource = { sourceTier: "file", note: "Source workbook: private.xls" };
+    node.description = "Client Fabric, shift A, row 450. The raw event contains private names.";
+    node.assumptions = ["Plant owner and order number from table 4."];
+    const instruction = "Учти ППР внутри плановых простоев.";
+    const feedback = instruction + "\nИз журнала «Выгрузка за смену.xlsx» взяли 413.5ч.\nБригада;Клиент;123456\nМесто\tОператор\t322";
+    const selected = updateProvider({ summary: "Проверка правила.", changes: [], evidenceNodeIds: ["units"] });
+    const proposal = await authorSkillUpdateFromVdt(selected, project, { baseRaw: working, raw: working, target }, new AbortController().signal, feedback);
+    const request = vi.mocked(selected.completeStructured).mock.calls[0]![0];
+    expect(request.userPrompt).toContain(instruction);
+    expect(request.userPrompt).toContain("ППР");
+    expect(request.userPrompt).not.toMatch(/xlsx|private|Client Fabric|Plant owner|Бригада|Оператор|Смены участка|Выгрузка за смену|413\.5|123456/i);
+    expect(proposal.changes).toEqual([]);
+    expect(proposal.evidenceNodeIds).toEqual(["units"]);
+    expect(proposal.warnings).toContainEqual(expect.stringMatching(/template omitted/));
+    const create = provider({ type: "call_tool", toolName: "skill.author_draft", args: draft, statusMessage: "New method." });
+    const created = await authorSkillFromVdt(create, project, new AbortController().signal, feedback);
+    expect(created.raw).not.toMatch(/xlsx|ППР|private|123456|413\.5|vdt-topology/i);
+    expect(vi.mocked(create.completeStructured).mock.calls[0]![0].userPrompt).not.toMatch(/xlsx|Бригада|123456/i);
+  });
+
+  it.each(["private.xlsx", "C:\\Reports\\file.csv", "Truck;17;454", "[site value omitted]", "123456 units", "413,5ч"])
+    ("rejects a generated observation or file reference in reviewed content (%s)", async contaminated => {
+      const project = fixture(), feedback = "Measured 413.5 h";
+      const selected = updateProvider({ ...update, changes: [{ ...update.changes[0]!, after: "Use " + contaminated }] });
+      await expect(authorSkillUpdateFromVdt(selected, project, { baseRaw: working, raw: working, target }, new AbortController().signal, feedback))
+        .rejects.toThrow(/source names|measurement/);
+      await expect(authorSkillFromVdt(provider({ type: "call_tool", toolName: "skill.author_draft",
+        args: { ...draft, instructions: draft.instructions + "\n" + contaminated }, statusMessage: "Ready." }),
+      project, new AbortController().signal, feedback)).rejects.toThrow(/source names|measurement/);
+    });
+
+  it("offers no preselected save for an already-covered method and rejects invented evidence", async () => {
+    const project = fixture(), input = { baseRaw: working.replace("Preserve the latest exception.", ""), raw: working, target };
+    const covered = { summary: "The latest exception already addresses this population.", evidenceNodeIds: ["units", "price"], changes: [] };
+    const proposal = await authorSkillUpdateFromVdt(updateProvider(covered), project, input, new AbortController().signal);
+    expect(proposal.baseRaw).toBe(input.baseRaw);
+    expect(proposal.summary).toBe(covered.summary);
+    expect(proposal.evidenceNodeIds).toEqual(["units", "price"]);
+    expect(proposal.changes[0]?.kind).toBe("topology");
+    expect(initialSkillChanges(proposal)).toEqual([]);
+    await expect(authorSkillUpdateFromVdt(updateProvider({ ...covered, evidenceNodeIds: ["foreign"] }), project, input, new AbortController().signal))
+      .rejects.toThrow(/unsupported source node/);
   });
 });

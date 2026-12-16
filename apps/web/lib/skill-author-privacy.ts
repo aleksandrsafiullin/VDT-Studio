@@ -2,9 +2,9 @@ import type { VdtProject } from "@vdt-studio/vdt-core";
 
 // Filenames may be a relative basename in prose, a quoted path with spaces,
 // or a path written by a mapping tool. Never feed report rows to Skill Author.
-const sourceReference = /(?:file:\/\/|\/(?:Users|Volumes|private|tmp|home|var)\/|[A-Za-z]:[\\/])[^\r\n<>"“”«»;]*?\.(?:xlsx?|xlsm|csv|tsv|parquet|json|pdf|ods|txt)\b|(?:file:\/\/|\/(?:Users|Volumes|private|tmp|home|var)\/|[A-Za-z]:[\\/])[^\s<>]+|(?:["“«'][^"“”«»'\r\n]{1,240}|[^\s<>"“”«»';,]+)\.(?:xlsx?|xlsm|csv|tsv|parquet|json|pdf|ods|txt)\b["”»']?/giu;
+const sourceReference = /(?:file:\/\/|\/(?:Users|Volumes|private|tmp|home|var)\/|[A-Za-z]:[\\/])[^\r\n<>"“”«»;]*?\.(?:xlsx?|xlsm|csv|tsv|parquet|json|pdf|ods|txt)\b|(?:file:\/\/|\/(?:Users|Volumes|private|tmp|home|var)\/|[A-Za-z]:[\\/])[^\s<>]+|(?:["“«'][^"“”«»'\r\n]{1,240}|(?<![^\s<>"“”«»';,])[^\s<>"“”«»';,]+)\.(?:xlsx?|xlsm|csv|tsv|parquet|json|pdf|ods|txt)\b["”»']?/giu;
 const omitted = /\[(?:source path|site value|source row) omitted\]/i;
-const numberToken = /(?<![\p{L}\p{N}_])[-+]?\d+(?:[.,]\d+)*%?(?![\p{L}\p{N}_])|(?<![\p{L}\p{N}_])[-+]?\d+(?:[.,]\d+)*(?=ч(?:ас(?:а|ов)?)?(?![\p{L}])|hours?\b|h\b|руб|₽|\$)/giu;
+const numberToken = /(?<![\p{L}\p{N}_])[-+]?\d+(?:[.,]\d+)*%?(?=ч(?:ас(?:а|ов)?)?(?![\p{L}])|hours?\b|h\b|руб|₽|\$|(?![\p{L}\p{N}_]|[.,]\d))/giu;
 
 function reportRow(line: string) {
   return line.includes("\t") || (/[0-9]/.test(line) && (line.match(/[;|,]/g)?.length ?? 0) >= 2
