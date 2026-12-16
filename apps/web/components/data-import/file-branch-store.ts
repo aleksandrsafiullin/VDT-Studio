@@ -88,8 +88,12 @@ export function submitFileBranchReply(text: string) {
   if (!question || question.chat !== chatKey(editor.getState()) || !text.trim()) return false;
   if (question.phase === "saving") return true;
   if (question.phase !== "asking") return false;
-  const action = readBranchAnswer(text);
-  if (!action || (question.filling && action === "replace" && /^(?:да|yes)(?:[\s,.!]|$)/iu.test(text.trim()))) {
+  const action = readBranchAnswer(text, question.filling || question.message ? "explicit-choice" : "replace-question");
+  if (!action && question.filling) {
+    updateQuestion(question, { message: question.ru
+      ? "Чтобы сохранить сопоставление, напишите «обнови только значения». Для замены веток напишите «замени старые ветки»."
+      : "Reply “update values only” to save these matches, or “replace old branches” to replace the breakdown." });
+  } else if (!action) {
     updateQuestion(question, { message: question.ru
       ? "Уточните действие для этой ветки. Заменить, сохранить с нулём, заполнить значения или отменить?"
       : "Please choose replace, keep at zero, fill existing values or cancel." });

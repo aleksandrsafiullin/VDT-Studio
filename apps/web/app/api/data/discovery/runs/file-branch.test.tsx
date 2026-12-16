@@ -283,6 +283,47 @@ describe("reviewed chat decision", () => {
     expect(editor.getState().project).toEqual(project);
     expect(calculateGraph(await savedTree()).values[target]).toBe(80);
   });
+  it("never infers replacement from a generic confirmation, negation or ambiguous reply after a fill request", async () => {
+    const snapshot = await run();
+    const fetcher = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    for (const reply of ["всё верно", "да-правильно", "Да — правильно", "да", "yes, correct", "не заменяй", "замени или оставь?"]) {
+      ask(snapshot);
+      expect(submitFileBranchReply("Заполни существующие")).toBe(true);
+      expect(submitFileBranchReply(reply)).toBe(true);
+      expect(useBranchQuestion.getState().question).toMatchObject({ phase: "asking", filling: true });
+      expect(fetcher).not.toHaveBeenCalled();
+    }
+    expect(submitFileBranchReply("нет")).toBe(true);
+    expect(useBranchQuestion.getState().question?.phase).toBe("cancelled");
+    expect(submitFileBranchReply("да")).toBe(false);
+    ask(snapshot);
+    submitFileBranchReply("замени или заполни?");
+    submitFileBranchReply("всё верно");
+    expect(useBranchQuestion.getState().question?.phase).toBe("asking");
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(editor.getState().project).toEqual(project);
+    expect(calculateGraph(await savedTree()).values[target]).toBe(80);
+  });
+  it.each([
+    ["Нет, старые оставь, поставь ноль и добавь новые", "zero"],
+    ["Замени старые ветки", "replace"]
+  ])("accepts an explicit change of action after a fill request · %s", async (reply, action) => {
+    const snapshot = await run();
+    ask(snapshot);
+    const fetcher = vi.fn((url: string, init?: RequestInit) => reconcile(
+      new Request(new URL(url, "http://localhost:3000"), init), params(snapshot.runId)
+    ));
+    vi.stubGlobal("fetch", fetcher);
+    expect(submitFileBranchReply("Заполни существующие")).toBe(true);
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(submitFileBranchReply(reply)).toBe(true);
+    await vi.waitFor(() => expect(useBranchQuestion.getState().question?.savedAction).toBe(action), { timeout: 8000 });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const values = calculateGraph(await savedTree()).values;
+    expect(values[target]).toBe(2);
+    expect(values.hydraulic).toBe(action === "zero" ? 0 : undefined);
+  });
   it("keeps the graph unchanged on an unclear answer, cancellation or a new draft", async () => {
     const snapshot = await run();
     const controller = ask(snapshot);
