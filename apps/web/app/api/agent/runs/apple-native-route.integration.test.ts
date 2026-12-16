@@ -560,8 +560,8 @@ const port: AppleNativePort = {
         ] : [])
       ]);
       const gapReview = review.proposedQuestion?.question === gapFollowUp.question;
-      expect(review.readMethods).toEqual(gapReview || initialGapReview ? [] : expect.arrayContaining([
-        expect.objectContaining({ skillId: expect.any(String), excerpt: expect.any(String) })
+      expect(review.readMethods).toEqual(initialGapReview ? [] : expect.arrayContaining([
+        expect.objectContaining({ skillId: gapReview ? "generic.logical_kpi_decomposition" : expect.any(String), excerpt: expect.any(String) })
       ]));
       if (initialGapReview) {
         expect(review.originalBrief.prompt).toMatch(/Controlled no-match (changed|mixed) scope/);
@@ -643,7 +643,8 @@ const port: AppleNativePort = {
           raw = { sessionState: "No reviewed method fits.", tool: "skill.report_gap",
             skillGap: { reason: "The reviewed methods do not cover the supplied boundary." } };
         }
-      } else if (gapFixture && turn.observation.skillResolution?.outcome === "no_applicable_skill") {
+      } else if (gapFixture && turn.observation.skillResolution?.outcome === "selected"
+          && turn.observation.skillResolution.selectedSkillId === "generic.logical_kpi_decomposition") {
         expect(available).toContain("user.ask");
         const { question, reason } = gapFollowUp;
         raw = { sessionState: "Pause before construction.", tool: "user.ask", ...(guided
@@ -1389,11 +1390,13 @@ describe("native provider via normal agent and bounded Smart routes", { timeout:
     await vi.waitFor(() => {
       const state = runtime.agentRuntime.store.getState(runId!);
       expect(state.status).toBe("needs_user_input");
-      expect(state.request.skillResolution?.outcome).toBe("no_applicable_skill");
+      expect(state.request.skillResolution?.outcome).toBe("selected");
+      expect(state.selectedSkills[0]?.id).toBe("generic.logical_kpi_decomposition");
       const searches = state.events.filter(event => event.type === "skill_search" && event.metadata?.toolName === "skill.search");
       const reads = state.events.filter(event => event.type === "skill_read");
       expect(searches).toHaveLength(kind === "changed" ? 2 : 1);
-      expect(reads).toHaveLength(kind === "reviewed" ? 1 : 0);
+      expect(reads).toHaveLength(kind === "reviewed" ? 2 : 1);
+      expect(reads.at(-1)?.metadata?.id).toBe("generic.logical_kpi_decomposition");
       expect(searches.at(-1)?.metadata?.candidateIds).toEqual(kind === "reviewed" ? ["mining.drill_and_blast"] : []);
       if (kind === "reviewed") expect(reads[0]?.metadata?.id).toBe("mining.drill_and_blast");
     });
@@ -1480,7 +1483,8 @@ describe("native provider via normal agent and bounded Smart routes", { timeout:
       await vi.waitFor(() => {
         const state = runtime.agentRuntime.store.getState(runId!);
         expect(state.status).toBe("needs_user_input");
-        expect(state.request.skillResolution?.outcome).toBe("no_applicable_skill");
+        expect(state.request.skillResolution?.outcome).toBe("selected");
+        expect(state.selectedSkills[0]?.id).toBe("generic.logical_kpi_decomposition");
         const receipts = state.events.filter(event => event.type === "tool_call_completed")
           .filter(event => ["skill.search", "skill.report_gap"].includes(String(event.metadata?.toolName)))
           .map(event => [event.metadata?.toolName, event.metadata?.ok, event.metadata?.code]);
@@ -1546,7 +1550,8 @@ describe("native provider via normal agent and bounded Smart routes", { timeout:
       await vi.waitFor(() => {
         const state = runtime.agentRuntime.store.getState(runId!);
         expect(state.status).toBe("needs_user_input");
-        expect(state.request.skillResolution?.outcome).toBe("no_applicable_skill");
+        expect(state.request.skillResolution?.outcome).toBe("selected");
+        expect(state.selectedSkills[0]?.id).toBe("generic.logical_kpi_decomposition");
         expect(state.events.filter(event => event.type === "tool_call_completed")
           .flatMap(event => event.metadata?.toolName ? [event.metadata.toolName] : []))
           .toEqual(["skill.list", "skill.search", "user.ask", "skill.search", "skill.report_gap", "user.ask"]);
@@ -1559,7 +1564,7 @@ describe("native provider via normal agent and bounded Smart routes", { timeout:
         }) }),
         inputs: [{ type: "user_instruction", text: steering }]
       }));
-      const afterGap = turns.find(turn => JSON.parse(turn.prompt).observation?.skillResolution?.outcome === "no_applicable_skill");
+      const afterGap = turns.find(turn => JSON.parse(turn.prompt).observation?.skillResolution?.selectedSkillId === "generic.logical_kpi_decomposition");
       expect(afterGap?.schema.fields.map(field => field.name)).toEqual(compact
         ? ["sessionState", "action"] : ["sessionState", "tool", "argumentsJson"]);
     } finally {

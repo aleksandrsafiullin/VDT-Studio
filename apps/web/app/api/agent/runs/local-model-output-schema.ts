@@ -222,7 +222,7 @@ export class LocalModelOutputSchema {
     const completeCatalog = structuralDiscovery?.resolution.catalogBrowsed === true
       && structuralDiscovery.resolution.nextCatalogOffset === undefined;
     const searched = structuralDiscovery?.resolution.searchCandidateIds !== undefined;
-    const structuralGapAvailable = completeCatalog && searched && observation?.skillMethodConfirmationRequired !== true
+    const structuralGapAvailable = completeCatalog && searched && !observation?.pendingSkillMethod
       && structuralDiscovery.resolution.gapAvailable
       && (structuralDiscovery.resolution.unreadScopedCandidateIds
         ?? structuralDiscovery.resolution.searchCandidateIds?.filter(id =>

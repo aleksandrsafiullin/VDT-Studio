@@ -19,6 +19,7 @@ import { proposeAndMaybeApplyMutation } from "../mutation-pipeline";
 import { AgentToolError, type AgentTool, type AgentToolContext } from "../tool-registry";
 import { summarizeValidation } from "../summaries";
 import { cloneBuilder, combineChangeSets, requireChangeSet } from "./builder-mutation-utils";
+import { recallCrossScriptCards } from "./skill-discovery";
 import { skillSeedTopologyTool } from "./skill-topology-tool";
 import { activateRunSkill, announceRunSkill, assertRunSkillSelectionCurrent, assertSkillScopeAnswered, loadRunSkillLibrary, requireSelectedRunSkill, skillCatalogProgress } from "./run-skill-library";
 
@@ -71,7 +72,8 @@ const skillListTool: AgentTool = {
         message: `Available skill cards reviewed: ${skills.length}.`,
         metadata: { toolName: "skill.list", candidateIds: skills.map((skill) => skill.id), nextOffset }
       });
-      return { selectedSkill: current, skills, nextOffset };
+      return { selectedSkill: current, skills, nextOffset,
+        ...(library.files.issues.length ? { unavailableFileCount: library.files.issues.length } : {}) };
     }
     return {
       selectedSkill: current,
@@ -117,12 +119,14 @@ const skillSearchTool: AgentTool = {
     if (semantic && !exact.length) {
       const userMessages = state.chatMessages.filter(message => message.role === "user").reverse();
       const instructionIndex = userMessages.findIndex(message => message.kind === "instruction" && message.text?.trim());
-      const instruction = userMessages[instructionIndex]?.text ?? state.request.input.prompt;
+      const instruction = userMessages[instructionIndex]?.text ?? state.request.input.prompt ?? state.request.input.rootKpi;
       const answers = userMessages.slice(0, instructionIndex < 0 ? undefined : instructionIndex)
         .filter(message => message.kind === "answer").slice(0, 4)
         .flatMap(message => (message.answers ?? []).flatMap(answer => [answer.freeText,
           ...Object.values(answer.fields ?? {}).filter(value => typeof value === "string")]));
-      recalled = recallScopedSkillCandidates([...answers, instruction].filter(Boolean).join("\n"), library);
+      const scope = [...answers, instruction].filter(Boolean).join("\n");
+      recalled = recallScopedSkillCandidates(scope, library);
+      if (!recalled.length) recalled = recallCrossScriptCards(scope, library);
     }
     const candidates = semantic ? (exact.length ? exact.map(({ skill }) => skill) : recalled).slice(0, limit).map(semanticSkillCard)
       : exact.slice(0, limit).map((candidate) => ({
@@ -169,59 +173,64 @@ const skillReadTool: AgentTool = {
       throw new AgentToolError("SKILL_DISCOVERY_REQUIRED", "Browse the skill catalog before reading an unpinned candidate.");
     }
     const maxChars = input.maxChars ?? (state.request.skillResolution ? SCOPED_SKILL_EXCERPT_MAX_CHARS : undefined);
-    const [excerpt] = readSkillExcerpts([skill], maxChars);
-    if (!excerpt) throw new AgentToolError("SKILL_READ_FAILED", `Skill "${input.skillId}" could not be read.`);
-    const recipe = compileSkillRecipe(skill);
-    const topology = readExecutableSkillTopology(skill);
-    const contentHash = skillContentHash(skill.raw);
-    const version = skill.frontmatter.version ?? 1;
-    const readReceiptId = randomUUID();
-    const selectedSkillIds = state.selectedSkills.map(({ id }) => id);
-    context.emit({
-      type: "skill_read",
-      phase: "reading_skills",
-      title: "Skill read",
-      message: `Read ${skill.id}: ${skill.title}.`,
-      metadata: {
-        toolName: "skill.read", id: skill.id, path: skill.path, outputs: skill.frontmatter.outputs, contentHash, version, readReceiptId,
-        selectedSkillIdsBefore: selectedSkillIds, selectedSkillIdsAfter: selectedSkillIds, selectionChanged: false
-      }
-    });
+    const read = readSkillForRun(context, skill, maxChars);
     const exactPin = state.request.skillResolution && !state.request.skillResolution.outcome && pinned?.source === "user"
-      && pinned.id === skill.id && pinned.version === version && pinned.contentHash === contentHash;
-    if (exactPin) {
-      assertSkillScopeAnswered(state);
-      assertRunSkillSelectionCurrent(context);
-      if (!state.request.skillResolution?.confirmationRequired) {
-        completePinnedSkill(context, readReceiptId, "skill.read");
-      }
-    }
-    return {
-      id: excerpt.id,
-      path: excerpt.path,
-      title: excerpt.title,
-      domain: excerpt.domain,
-      version,
-      contentHash,
-      readReceiptId,
-      ...(exactPin ? { pinAwaitingConfirmation: state.request.skillResolution?.confirmationRequired === true } : {}),
-      excerpt: excerpt.excerpt,
-      requiredInputs: skill.frontmatter.requires,
-      outputs: excerpt.outputs ?? [],
-      questions: excerpt.questions ?? [],
-      referenceFiles: skill.frontmatter.referenceFiles ?? {},
-      evalFiles: skill.frontmatter.evalFiles ?? {},
-      runtimePolicy: skill.frontmatter.runtimePolicy ?? {},
-      recipeQuality: recipe.recipeQuality,
-      recipeSource: recipe.recipeSource,
-      ...(topology ? { recommendedTools: ["skill.seed_topology"], executableTopology: {
-        schemaVersion: topology.schemaVersion, nodeCount: topology.nodes.length, rootUnit: topology.rootUnit, timePeriod: topology.timePeriod,
-        defaultInputs: topology.nodes.flatMap((node) => node.illustrativeDefault ? [{ nodeId: node.id, unit: node.unit, ...node.illustrativeDefault }] : [])
-      } } : {}),
-      formulaTemplates: recipe.formulaTemplates.map((formula) => `${formula.targetNodeId} = ${formula.formula}`)
-    };
+      && pinned.id === skill.id && pinned.version === read.version && pinned.contentHash === read.contentHash;
+    if (!exactPin) return read;
+    assertSkillScopeAnswered(state);
+    assertRunSkillSelectionCurrent(context);
+    if (state.request.skillResolution?.confirmationRequired) return { ...read, pinAwaitingConfirmation: true };
+    const selectedSkill = completePinnedSkill(context, read.readReceiptId, "skill.read");
+    return { ...read, pinAwaitingConfirmation: false, selectedSkill, selectedGuidance: skill.raw };
   }
 };
+
+// Candidates remain excerpt-only. Once a method is confirmed, the model
+// receives its exact immutable Markdown alongside the version and hash.
+function readSkillForRun(context: AgentToolContext, skill: VdtSkill, maxChars?: number) {
+  const state = context.store.getState(context.runId);
+  const [excerpt] = readSkillExcerpts([skill], maxChars);
+  if (!excerpt) throw new AgentToolError("SKILL_READ_FAILED", `Skill "${skill.id}" could not be read.`);
+  const recipe = compileSkillRecipe(skill);
+  const topology = readExecutableSkillTopology(skill);
+  const contentHash = skillContentHash(skill.raw);
+  const version = skill.frontmatter.version ?? 1;
+  const readReceiptId = randomUUID();
+  const selectedSkillIds = state.selectedSkills.map(({ id }) => id);
+  context.emit({
+    type: "skill_read",
+    phase: "reading_skills",
+    title: "Skill read",
+    message: `Read ${skill.id}: ${skill.title}.`,
+    metadata: {
+      toolName: "skill.read", id: skill.id, path: skill.path, outputs: skill.frontmatter.outputs, contentHash, version, readReceiptId,
+      selectedSkillIdsBefore: selectedSkillIds, selectedSkillIdsAfter: selectedSkillIds, selectionChanged: false
+    }
+  });
+  return {
+    id: excerpt.id,
+    path: excerpt.path,
+    title: excerpt.title,
+    domain: excerpt.domain,
+    version,
+    contentHash,
+    readReceiptId,
+    excerpt: excerpt.excerpt,
+    requiredInputs: skill.frontmatter.requires,
+    outputs: excerpt.outputs ?? [],
+    questions: excerpt.questions ?? [],
+    referenceFiles: skill.frontmatter.referenceFiles ?? {},
+    evalFiles: skill.frontmatter.evalFiles ?? {},
+    runtimePolicy: skill.frontmatter.runtimePolicy ?? {},
+    recipeQuality: recipe.recipeQuality,
+    recipeSource: recipe.recipeSource,
+    ...(topology ? { recommendedTools: ["skill.seed_topology"], executableTopology: {
+      schemaVersion: topology.schemaVersion, nodeCount: topology.nodes.length, rootUnit: topology.rootUnit, timePeriod: topology.timePeriod,
+      defaultInputs: topology.nodes.flatMap((node) => node.illustrativeDefault ? [{ nodeId: node.id, unit: node.unit, ...node.illustrativeDefault }] : [])
+    } } : {}),
+    formulaTemplates: recipe.formulaTemplates.map((formula) => `${formula.targetNodeId} = ${formula.formula}`)
+  };
+}
 
 const skillSelectTool: AgentTool = {
   name: "skill.select",
@@ -245,14 +254,14 @@ const skillSelectTool: AgentTool = {
       && (!resolution && input.readReceiptId === undefined || event.metadata.readReceiptId === input.readReceiptId && typeof input.readReceiptId === "string"));
     if (!read) throw new AgentToolError("SKILL_READ_REQUIRED", "Read this exact skill version and pass its readReceiptId before selecting it.");
     const pinned = state.request.input.skillSelection;
-    const currentPin = resolution && pinned?.source === "user";
+    const currentPin = pinned?.source === "user";
     if (currentPin && (pinned.id !== skill.id || pinned.contentHash !== contentHash)) {
       throw new AgentToolError("SKILL_USER_PINNED", "Keep the exact Skill selected by the user in Context.");
     }
     assertSkillScopeAnswered(state);
     assertRunSkillSelectionCurrent(context);
     if (resolution?.outcome === "selected") {
-      if (state.selectedSkills[0]?.id === skill.id) return { selectedSkill: state.selectedSkills[0] };
+      if (state.selectedSkills[0]?.id === skill.id) return { selectedSkill: state.selectedSkills[0], selectedGuidance: skill.raw };
       throw new AgentToolError("SKILL_SELECTION_FIXED", "Start a fresh run to choose another method after selection.");
     }
     const pending = resolution?.pendingMethod;
@@ -269,10 +278,11 @@ const skillSelectTool: AgentTool = {
       return proposeSkillMethod(context, skill, read.metadata?.readReceiptId as string, input.reason);
     }
     const readReceiptId = typeof read.metadata?.readReceiptId === "string" ? read.metadata.readReceiptId : undefined;
-    if (currentPin) return { selectedSkill: completePinnedSkill(context, readReceiptId, "skill.select", existingChoice?.id) };
+    if (currentPin && !resolution) return { selectedSkill: state.selectedSkills[0], selectedGuidance: skill.raw };
+    if (currentPin) return { selectedSkill: completePinnedSkill(context, readReceiptId, "skill.select", existingChoice?.id), selectedGuidance: skill.raw };
     const selected = activateRunSkill(context, skill, accepted && pending ? pending.reason : input.reason);
     announceRunSkill(context, selected, readReceiptId, "skill.select", accepted ? existingChoice?.id : undefined);
-    return { selectedSkill: selected };
+    return { selectedSkill: selected, selectedGuidance: skill.raw };
   }
 };
 
@@ -332,39 +342,62 @@ function proposeSkillMethod(context: AgentToolContext, skill: VdtSkill, readRece
 
 const skillReportGapTool: AgentTool = {
   name: "skill.report_gap",
-  description: "Record that no catalog skill applies and continue with the supplied facts.",
-  inputSchema: z.object({ reason: z.string().trim().min(1).max(500) }).strict(),
+  description: "Explain why no reviewed specialist fits. Read and select the general method. Set confirmMethod if the user requested approval before use.",
+  inputSchema: z.object({ reason: z.string().trim().min(1).max(500), confirmMethod: z.boolean().optional() }).strict(),
   outputSchema: z.record(z.string(), z.unknown()),
   phase: "planning_decomposition",
-  run(context, input) {
+  async run(context, input) {
+    // Recheck the submitted scope after the async catalog lookup and before
+    // recording evidence or touching the persisted Context selection.
+    const library = await loadRunSkillLibrary(context);
+    context.assertSkillSelectionScope?.();
     const state = context.store.getState(context.runId);
     const resolution = state.request.skillResolution;
-    if (!resolution || state.selectedSkills.length) throw new AgentToolError("SKILL_GAP_NOT_ALLOWED", "A skill gap is available only for a new tree without a selected skill.");
-    const { catalogBrowsed, catalogComplete, scopedSearchReviewed, searchCandidateIds } = skillCatalogProgress(state);
-    if (!catalogBrowsed) {
-      throw new AgentToolError("SKILL_DISCOVERY_REQUIRED", "Browse the skill catalog before reporting a gap.");
+    if (!resolution || state.selectedSkills.length || state.request.input.skillSelection?.source === "user" || state.request.outcome === "answer") {
+      throw new AgentToolError("SKILL_GAP_NOT_ALLOWED", "A skill gap is available only for a new tree without a selected skill.");
     }
-    if (!catalogComplete) {
-      throw new AgentToolError("SKILL_CATALOG_REVIEW_REQUIRED", "Review every remaining catalog page before reporting a gap. A search alone cannot establish that no method applies.");
+    const { catalogBrowsed, catalogComplete, scopedSearchReviewed, searchCandidateIds } = skillCatalogProgress(state);
+    if (!catalogBrowsed) throw new AgentToolError("SKILL_DISCOVERY_REQUIRED", "Browse the skill catalog before reporting a gap.");
+    if (!catalogComplete || (searchCandidateIds.length > 0 && !scopedSearchReviewed)) {
+      throw new AgentToolError("SKILL_CATALOG_REVIEW_REQUIRED", "Review every catalog page and read each scoped search result before reporting a gap.");
     }
     assertSkillScopeAnswered(state);
     assertRunSkillSelectionCurrent(context);
-    if (resolution.confirmationRequired) {
+    if (resolution.pendingMethod) {
       throw new AgentToolError("SKILL_METHOD_CONFIRMATION_REQUIRED", "The user asked to approve a method before building. Do not use the gap to bypass that decision.");
     }
-    const outcome = "no_applicable_skill";
-    if (resolution.outcome !== outcome) {
-      context.updateRun({ request: { ...state.request, skillResolution: { ...resolution, outcome } } });
-      context.emit({
-        type: "skill_search", title: "No applicable skill", message: input.reason,
-        metadata: { toolName: "skill.report_gap", outcome, catalogComplete, scopedSearchReviewed, searchCandidateIds }
-      });
-      const text = russianSkillRequest(context)
-        ? `Подходящего метода в библиотеке нет. Построю дерево на основе ваших данных. ${input.reason}`
-        : `No catalog method fits. I can build from the facts you supplied. ${input.reason}`;
-      context.store.appendChatMessage(state.runId, { role: "assistant", kind: "status", text });
+    const skill = library.byId.get(UNIVERSAL_SKILL_ID);
+    if (!skill) throw new AgentToolError("SKILL_GENERAL_UNAVAILABLE", "No specialist method fits and the general skill is unavailable. Restore it or choose a method in Context.");
+    if (library.files.issues.length) {
+      throw new AgentToolError("SKILL_CATALOG_INCOMPLETE", "Some Skill files could not be read. Check the library or select a method explicitly in Context.");
     }
-    return { outcome };
+    // A list-only gap must not silently skip an exact or cross-script
+    // specialist in the original request. Search results are still advisory.
+    if (!scopedSearchReviewed) {
+      const scope = [state.request.input.rootKpi, state.request.input.prompt].filter(Boolean).join(" ");
+      const direct = rankSkillCandidates(scope, library).filter(({ skill }) => skill.id !== UNIVERSAL_SKILL_ID).map(({ skill }) => skill);
+      const plausible = direct.length ? direct : recallCrossScriptCards(scope, library);
+      if (plausible.some(candidate => !state.events.some(event => event.type === "skill_read" && event.metadata?.id === candidate.id))) {
+        throw new AgentToolError("SKILL_CATALOG_REVIEW_REQUIRED", "Search the user's process with skill.search and review the matching methods before reporting a gap.");
+      }
+    }
+    const read = readSkillForRun(context, skill, SCOPED_SKILL_EXCERPT_MAX_CHARS);
+    const reason = (russianSkillRequest(context) ? `Общая методика. ${input.reason}` : `General method. ${input.reason}`).slice(0, 500);
+    context.emit({
+      type: "skill_search", title: "No applicable specialist skill", message: input.reason,
+      metadata: { toolName: "skill.report_gap", outcome: "no_applicable_skill", catalogComplete, scopedSearchReviewed, searchCandidateIds,
+        generalSkillId: skill.id, readReceiptId: read.readReceiptId }
+    });
+    if (resolution.confirmationRequired || input.confirmMethod) {
+      // Keep approval on the existing trusted singleton skill.select path.
+      // This read has no power to select the method or unlock a graph write.
+      context.updateRun({ request: { ...state.request, skillResolution: { ...resolution, confirmationRequired: true } } });
+      return { ...read, outcome: "confirmation_required", catalogOutcome: "no_applicable_skill", reason,
+        nextAction: "Call skill.select with this exact readReceiptId to propose the general method for approval." };
+    }
+    const selectedSkill = activateRunSkill(context, skill, reason);
+    announceRunSkill(context, selectedSkill, read.readReceiptId, "skill.report_gap");
+    return { ...read, outcome: "selected", catalogOutcome: "no_applicable_skill", selectedSkill, selectedGuidance: skill.raw };
   }
 };
 

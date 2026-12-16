@@ -100,13 +100,19 @@ export class OllamaStructuralSkillGap {
       }
       registry.register({ ...tool, run: (context, args) => {
         const { request, selectedSkills } = context.store.getState(context.runId);
-        if (request.outcome === "structural_model" && request.skillResolution && !request.skillResolution.confirmationRequired
+        const scope = this.scope;
+        const assertSkillSelectionScope = () => {
+          if (scope !== this.scope || this.queuedInputs.size) {
+            throw new AgentToolError("SKILL_CATALOG_REVIEW_REQUIRED", "Review the newer instruction before deciding the method.");
+          }
+        };
+        if (request.outcome === "structural_model" && request.skillResolution && !request.skillResolution.pendingMethod
           && !selectedSkills.length && (!this.catalogComplete || this.queuedInputs.size
             || !this.searchCandidateKeys || [...this.searchCandidateKeys].some(key => !this.readKeys.has(key)))) {
           throw new AgentToolError("SKILL_CATALOG_REVIEW_REQUIRED",
             "Finish browsing the catalog, search the current user scope, and read each returned Skill before reporting a gap.");
         }
-        return tool.run(context, args);
+        return tool.run({ ...context, assertSkillSelectionScope }, args);
       } });
     }
     return registry;

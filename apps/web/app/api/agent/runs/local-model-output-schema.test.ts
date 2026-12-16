@@ -96,7 +96,11 @@ describe("native local tool argument constraints", () => {
       .toEqual(["skill.search"]);
     expect(succeeded("skill.search", { candidates: [] }, "replayed")).toEqual(["skill.search"]);
     expect(succeeded("skill.search", { candidates: [] })).toEqual(["skill.report_gap"]);
-    expect(format({ type: "tool_results", results: [] }, { skillMethodConfirmationRequired: true })).toEqual(["skill.search"]);
+    expect(format({ type: "tool_results", results: [] }, { skillMethodConfirmationRequired: true })).toEqual(["skill.report_gap"]);
+    const general = { ...skill, id: "generic.logical_kpi_decomposition", readReceiptId: "review-general", excerpt: "Choose a mathematical family." };
+    expect(succeeded("skill.report_gap", { ...general, outcome: "confirmation_required", catalogOutcome: "no_applicable_skill" }))
+      .toEqual(["skill.search", "skill.select"]);
+    expect(knowledge.skillResolution()?.selectedSkillId).toBeUndefined();
   });
 
   it("narrows the version command to restore for an explicitly selected saved ID", () => {

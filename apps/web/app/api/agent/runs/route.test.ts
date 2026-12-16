@@ -423,6 +423,12 @@ describe("agent runs API", { timeout: 30_000 }, () => {
           const resolution = skillResolutionResponse(init, skillId);
           if (resolution) return resolution;
           if (!planSent) {
+            const id = skillId ?? "generic.logical_kpi_decomposition";
+            expect(prompt.hostObservation.activeMethod).toMatchObject({
+              id, source: "agent", version: expect.any(Number), contentHash: expect.stringMatching(/^sha256:/u),
+              selectedGuidance: library.byId.get(id)!.raw
+            });
+            expect(prompt.delta.results[0].payload.output).not.toHaveProperty("selectedGuidance");
             planSent = true;
             return openAiStructuredResponse({
               turnId, sessionState: "Record the original request’s factors.", assistantMessage: null,
@@ -469,7 +475,8 @@ describe("agent runs API", { timeout: 30_000 }, () => {
             expect([browse.seq, read.seq, decision.seq]).toEqual([browse.seq, read.seq, decision.seq].sort((a, b) => a - b));
             selections.push({ id: selected!.id, version: selected!.version, contentHash: selected!.contentHash });
           } else {
-            expect(state().selectedSkills).toEqual([]);
+            expect(state().selectedSkills).toMatchObject([{ id: "generic.logical_kpi_decomposition", source: "agent" }]);
+            expect(state().request.skillResolution?.outcome).toBe("selected");
             expect(state().events).toContainEqual(expect.objectContaining({
               metadata: expect.objectContaining({ toolName: "skill.report_gap", outcome: "no_applicable_skill", catalogComplete: true })
             }));

@@ -192,7 +192,8 @@ const DISCOVERY_FIELDS = new Map<string, AppleGuidedField>([
   ] } }],
   ["skill.select", SKILL_SELECTION_FIELD],
   ["skill.report_gap", { name: "skillGap", optional: true, description: "Only for skill.report_gap. Explain why the reviewed methods do not cover the scope.", shape: { kind: "object", fields: [
-    { name: "reason", shape: TEXT }
+    { name: "reason", shape: TEXT },
+    { name: "confirmMethod", shape: { kind: "boolean" }, optional: true, description: "Set true only when approval was requested." }
   ] } }],
   ["user.ask", { name: "focusedQuestion", optional: true, description: "Only for user.ask. One material business scope question in the user's language.", shape: { kind: "object", fields: [
     { name: "question", shape: TEXT },
@@ -608,7 +609,8 @@ export class AppleNativeTurnTransport implements ModelAgentTurnTransport {
         ? priorResult.toolName === "skill.report_gap" && priorResult.payload.output.outcome === "no_applicable_skill"
         : scope.outcome === "selected" && typeof scope.selectedSkillId === "string" && (
           priorResult.toolName === "skill.read" ? priorResult.payload.output.id === scope.selectedSkillId
-            : priorResult.toolName === "skill.select" && record(priorResult.payload.output.selectedSkill)
+            : (priorResult.toolName === "skill.select" || priorResult.toolName === "skill.report_gap")
+              && record(priorResult.payload.output.selectedSkill)
               && priorResult.payload.output.selectedSkill.id === scope.selectedSkillId
         ));
     let firstConstructionRepair: { tool: AppleNativeTool; format: AppleArgumentFormatRepair } | undefined;
@@ -678,6 +680,8 @@ export class AppleNativeTurnTransport implements ModelAgentTurnTransport {
                   ? "Choose the operation that fits the user's request. For an explicit baseline correction to the selected input, prefer the typed Update Node action with its exact ID and requested plain numeric value. Use generic arguments for another node or a patch that also changes metadata or provenance. Use fill for a grounded value on an unpopulated leaf. Ask only for a material missing fact. The Gateway verifies and handles approval."
                   : "Propose one permitted tool. Ask only for a material missing fact. Use exact source values and keep selected scope, Skill, and units. The host handles approvals and applies mutations.")}${!structuralGuide && record(stage.observation.selectedMethod)
                     ? " Apply the exact selected method excerpt when choosing the factors and formula. Use submitted facts for input values."
+                    : ""}${stage.observation.activeMethod || stage.observation.fileBackedNodes
+                    ? " Use the active method as reference only. Respect file-backed classifications within their designated branch and preserve other methods."
                     : ""}${submittedUserAnswers.length
                   ? " Apply the exact facts in submittedUserAnswers to the plan and formula. Do not repeat answered questions." : ""}`,
           ...(revision ? { revisionInstruction: revision.instruction, scopeAnalysis: revision.scopeAnalysis } : {}),
@@ -991,7 +995,9 @@ export class AppleNativeTurnTransport implements ModelAgentTurnTransport {
 
     const productLayer = structuralGuide?.productLayer;
     const noSkillProduct = !structuralGuide?.savedQuantityRate && stage.observation.outcome === "structural_model" && record(scope)
-      && scope.outcome === "no_applicable_skill" && !scope.selectedSkillId && !stage.observation.selectedMethod
+      && ((scope.outcome === "no_applicable_skill" && !scope.selectedSkillId && !stage.observation.selectedMethod)
+        || (scope.outcome === "selected" && record(stage.observation.selectedMethod)
+          && stage.observation.selectedMethod.id === scope.selectedSkillId && stage.observation.selectedMethod.reviewedGap === true))
       && !isPinnedOrConfirming && scope.confirmationRequired !== true;
     const productSources = noSkillProduct && this.#latestUserInstruction !== null && !this.#unavailableProductScopeAnswer ? [
       ...this.#productUserSources,
@@ -3138,6 +3144,14 @@ function compactAppleCatalogResults<T extends ModelAgentTurnRequest["delta"]>(de
   if (delta.type !== "tool_results") return delta;
   return { ...delta, results: delta.results.map(result => {
     const payload = result.payload;
+    if (typeof result.toolName === "string" && ["skill.read", "skill.select", "skill.report_gap"].includes(result.toolName)
+      && record(payload) && record(payload.output)
+      && typeof payload.output.selectedGuidance === "string") {
+      // The stage already supplies the receipt-bound method excerpt. Keep a
+      // long Markdown file out of this bounded on-device checkpoint.
+      const { selectedGuidance, ...output } = payload.output;
+      return { ...result, payload: { ...payload, output: { ...output, guidanceLength: selectedGuidance.length } } };
+    }
     if (result.toolName !== "skill.list" || !record(payload) || !record(payload.output) || !Array.isArray(payload.output.skills)) return result;
     const skills = payload.output.skills.map(card => {
       if (!record(card)) return card;

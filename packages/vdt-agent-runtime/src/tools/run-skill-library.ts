@@ -1,19 +1,28 @@
 import { createHash } from "node:crypto";
-import { loadAvailableSkillLibrary, parseSkillMarkdown, skillCard, type VdtSkill, type VdtSkillLibrary } from "@vdt-studio/vdt-agent";
+import { loadAvailableSkillLibrary, parseSkillMarkdown, skillCard, type VdtSkill } from "@vdt-studio/vdt-agent";
 import { LocalSkillRepository, SkillLibraryError, skillContentHash } from "@vdt-studio/storage";
 import { AgentToolError, type AgentToolContext } from "../tool-registry";
 import type { VdtAgentRunState } from "../types";
 
-const libraries = new WeakMap<AbortSignal, Promise<VdtSkillLibrary>>();
+type RunSkillLibrary = Awaited<ReturnType<typeof loadAvailableSkillLibrary>>;
+const libraries = new WeakMap<AbortSignal, Promise<RunSkillLibrary>>();
 /** Snapshot the catalog on first access; edits in Settings cannot rewrite a run. */
-export function loadRunSkillLibrary(context: AgentToolContext): Promise<VdtSkillLibrary> {
+export function loadRunSkillLibrary(context: AgentToolContext): Promise<RunSkillLibrary> {
   let library = libraries.get(context.signal);
   if (!library) {
-    library = loadAvailableSkillLibrary().then(available => {
+    library = loadAvailableSkillLibrary().then(current => {
+      // Synchronization preserves immutable history when a working file is
+      // invalid or duplicated. Do not offer the old version as a fresh match.
+      const broken = new Set(current.files.issues.map(issue => issue.path));
+      const skills = current.skills.filter(skill => !broken.has(skill.path));
+      const available = { ...current, skills, byId: new Map(skills.map(skill => [skill.id, skill])) };
       const pin = context.store.getState(context.runId).request.input.skillSelection;
       if (!pin) return available;
       if (skillContentHash(pin.raw) !== pin.contentHash) throw new Error("Pinned skill integrity check failed.");
       const skill = parseSkillMarkdown(pin.path, pin.raw);
+      if (pin.id !== skill.id || pin.version !== (skill.frontmatter.version ?? 1)) {
+        throw new AgentToolError("SKILL_USER_PIN_UNAVAILABLE", "The pinned Skill does not match its stored identity or version.");
+      }
       return { ...available, skills: [...available.skills.filter(candidate => candidate.id !== skill.id), skill], byId: new Map([...available.byId, [skill.id, skill]]) };
     });
     libraries.set(context.signal, library);
@@ -63,9 +72,19 @@ export function activateRunSkill(context: AgentToolContext, skill: VdtSkill, rea
 export function assertRunSkillSelectionCurrent(context: AgentToolContext) {
   const { request, selectedSkills } = context.store.getState(context.runId);
   const { workspace, skillResolution: resolution } = request;
-  if (!resolution || !workspace?.vdtId) return;
-  const current = new LocalSkillRepository().getSelection(workspace.projectId, workspace.vdtId);
   const pinned = request.input.skillSelection;
+  if (!workspace?.vdtId || (!resolution && !pinned)) return;
+  const current = new LocalSkillRepository().getSelection(workspace.projectId, workspace.vdtId);
+  if (!resolution) {
+    // Continuing edits start from an immutable Context pin. A concurrent
+    // manual change supersedes it even when the model skips skill.select.
+    if (pinned && (pinned.source !== "auto" || current?.source === "user")
+      && (current?.source !== pinned.source || current.skillId !== pinned.id
+        || current.version !== pinned.version || current.contentHash !== pinned.contentHash)) {
+      throw new AgentToolError("SKILL_CONFLICT", "The selected skill changed in Context. Start a new run with the current choice.");
+    }
+    return;
+  }
   const selected = resolution.outcome === "selected" ? selectedSkills[0] : pinned?.source === "user" ? pinned : undefined;
   if (selected ? current?.revision !== resolution.selectionRevision || current?.skillId !== selected.id
       || current?.version !== selected.version || current?.contentHash !== selected.contentHash
@@ -97,7 +116,7 @@ export function announceRunSkill(
   context: AgentToolContext,
   selected: VdtAgentRunState["selectedSkills"][number],
   readReceiptId: string | undefined,
-  toolName: "skill.read" | "skill.select",
+  toolName: "skill.read" | "skill.select" | "skill.report_gap",
   methodConfirmationSourceMessageId?: string
 ) {
   const state = context.store.getState(context.runId);
@@ -124,6 +143,10 @@ export function announceRunSkill(
 
 export function requireSelectedRunSkill(context: AgentToolContext, skillId: string) {
   const state = context.store.getState(context.runId);
+  const pin = state.request.input.skillSelection;
+  if (pin?.source === "user" && pin.id !== skillId) {
+    throw new AgentToolError("SKILL_USER_PINNED", "Keep the exact Skill selected by the user in Context.");
+  }
   if (state.request.skillResolution && (state.request.skillResolution.outcome !== "selected" || state.selectedSkills[0]?.id !== skillId)) {
     throw new AgentToolError("SKILL_SELECTION_REQUIRED", "Read and select this skill before using its executable tools.");
   }

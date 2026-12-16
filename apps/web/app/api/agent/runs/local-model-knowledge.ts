@@ -1,3 +1,4 @@
+import { UNIVERSAL_SKILL_ID } from "@vdt-studio/vdt-agent";
 import { agentHumanInputSchema, collectLiteralUserQuantities, type AgentHumanInput, type LiteralUserQuantity } from "@vdt-studio/vdt-agent-runtime";
 
 type RecordValue = Record<string, unknown>;
@@ -30,7 +31,7 @@ function skillVersion(value: unknown): SkillVersion | undefined {
   return { id: value.id, version: value.version, contentHash: value.contentHash };
 }
 
-function matchesVersion(version: SkillVersion, receipt?: SkillReadReceipt): boolean {
+function matchesVersion(version: SkillVersion, receipt?: SkillVersion): boolean {
   return receipt?.id === version.id && receipt.version === version.version && receipt.contentHash === version.contentHash;
 }
 
@@ -98,7 +99,7 @@ export class LocalModelKnowledge {
     return {
       catalogBrowsed: this.nextCatalogOffset !== undefined,
       nextCatalogOffset: this.nextCatalogOffset ?? undefined,
-      gapAvailable: !pin && this.canReportSkillGap(),
+      gapAvailable: !pin && !this.selectedSkillId && !this.scopedSearchCandidates?.has(UNIVERSAL_SKILL_ID) && this.canReportSkillGap(),
       pinnedSkillId: pin?.id,
       selectedSkillId: pin && !this.pinAwaitingConfirmation
         ? (matchesVersion(pin, this.skillReadReceipts.get(pin.id)) ? pin.id : undefined) : this.selectedSkillId,
@@ -173,7 +174,8 @@ export class LocalModelKnowledge {
     }
     if (this.quantities.length) result.literalUserQuantities = this.quantities;
     if (this.quantitiesTruncated) result.literalUserQuantitiesTruncated = true;
-    if (JSON.stringify(result).length > 10_000) { delete result.readSkills; result.readSkillsOmitted = true; }
+    if (JSON.stringify(result).length > 10_000 && this.selectedSkillId) delete result.discoveredSkills;
+    if (JSON.stringify(result).length > 10_000 && !this.selectedSkillId) { delete result.readSkills; result.readSkillsOmitted = true; }
     const skills = result.discoveredSkills as { entries: RecordValue[]; truncated: boolean } | undefined;
     while (JSON.stringify(result).length > 10_000 && skills && skills.entries.length > 2) { skills.entries.shift(); skills.truncated = true; }
     while (JSON.stringify(result).length > 10_000 && entries.length) omittedToolNames.push(String(entries.pop()!.name));
@@ -327,7 +329,19 @@ export class LocalModelKnowledge {
             }
           }
         }
-        if (result.toolName === "skill.read" && typeof output.id === "string") {
+        // A completed specialist-gap call includes the exact general-method
+        // read and selection in one result. A failed or legacy gap cannot
+        // manufacture a new method or override a user pin.
+        const gapRead = result.toolName === "skill.report_gap" && confirmed && this.canReportSkillGap()
+          && !skillVersion(this.brief?.selectedSkill) && !this.selectedSkillId
+          && output.catalogOutcome === "no_applicable_skill" && output.id === UNIVERSAL_SKILL_ID
+          && typeof output.readReceiptId === "string" && output.readReceiptId.length > 0
+          && output.readReceiptId.length <= 200 && typeof output.excerpt === "string" && output.excerpt.length > 0
+          ? skillVersion(output) : undefined;
+        const general = gapRead && output.outcome === "selected" && matchesVersion(gapRead, skillVersion(output.selectedSkill));
+        const proposal = gapRead && output.outcome === "confirmation_required" && output.selectedSkill === undefined;
+        if (proposal) this.scopedSearchCandidates?.set(gapRead.id, gapRead);
+        if ((result.toolName === "skill.read" || general || proposal) && typeof output.id === "string") {
           if (typeof output.pinAwaitingConfirmation === "boolean") this.pinAwaitingConfirmation = output.pinAwaitingConfirmation;
           this.readIds.add(output.id);
           this.rememberSkill(output);
@@ -351,7 +365,7 @@ export class LocalModelKnowledge {
           }
           while (this.excerpts.size > 2) this.excerpts.delete(this.excerpts.keys().next().value!);
         }
-        if (result.toolName === "skill.select") {
+        if (result.toolName === "skill.select" || general) {
           const selected = skillVersion(output.selectedSkill);
           if (selected && matchesVersion(selected, this.skillReadReceipts.get(selected.id))) {
             this.selectedSkillId = selected.id;

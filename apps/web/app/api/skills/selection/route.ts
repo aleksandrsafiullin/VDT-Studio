@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { LocalSkillRepository, SkillLibraryError } from "@vdt-studio/storage";
-import { readAvailableSkill, UNIVERSAL_SKILL_ID } from "@vdt-studio/vdt-agent";
 import { assertLocalSkillAccess, getVdtSkill, readSkillBody, setVdtSkill, skillErrorResponse } from "../service";
 
 export const runtime = "nodejs";
@@ -17,12 +16,13 @@ export async function GET(request: Request) {
     } catch (error) {
       if (!(error instanceof SkillLibraryError) || !["SKILL_NOT_FOUND", "SKILL_VERSION_CHANGED"].includes(error.code)) throw error;
       const selection = new LocalSkillRepository().getSelection(input.projectId, input.vdtId);
-      if (!selection) return Response.json({ ok: true, skill: null, needsReselection: true, message: "Choose a skill from your folder. The default skill is no longer in the library." });
-      const current = await readAvailableSkill(selection.skillId).catch(() => readAvailableSkill(UNIVERSAL_SKILL_ID)).catch(() => null);
-      if (!current) return Response.json({ ok: true, skill: null, selection, needsReselection: true, message: "The selected skill is unavailable. Choose another skill from your folder." });
-      const { card } = current;
-      return Response.json({ ok: true, skill: { ...card, source: selection.source, reason: "The previously selected version is unavailable or changed. Choose a current skill to continue." },
-        selection, needsReselection: true }, { headers: { "cache-control": "no-store" } });
+      // Preserve the unavailable identity and revision for explicit recovery.
+      // Showing a different version here would misrepresent what the VDT used.
+      return Response.json({ ok: true, skill: null, selection: selection ?? undefined, needsReselection: true,
+        message: selection
+          ? `The selected skill ${selection.skillId} v${selection.version} is unavailable or changed. Choose a current skill to continue.`
+          : "Choose a skill from your folder. The default skill is no longer in the library."
+      }, { headers: { "cache-control": "no-store" } });
     }
   } catch (error) { return skillErrorResponse(error); }
 }

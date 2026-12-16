@@ -72,6 +72,19 @@ describe("confirmed local model read knowledge", () => {
     expect(unmatched.skillResolution()?.gapReported).toBe(false);
     observe(unmatched, [result("skill.report_gap", gap)]);
     expect(unmatched.skillResolution()).toMatchObject({ selectedSkillId: undefined, gapReported: true });
+    const general = { ...skill, id: "generic.logical_kpi_decomposition" };
+    const generalRead = { ...general, readReceiptId: "general-read", excerpt: "Choose a mathematical family.", outcome: "selected",
+      catalogOutcome: "no_applicable_skill", selectedSkill: general };
+    const checkedGap = (output: object) => ({ ...result("skill.report_gap", output), externalCallId: "gap-1", resultCode: "OK" });
+    const checked = start();
+    observe(checked, [result("skill.list", { skills: [skill], nextOffset: null }), checkedGap({ ...generalRead, selectedSkill: { ...general, version: 3 } })]);
+    expect(checked.skillResolution()).toMatchObject({ selectedSkillId: undefined, readReceipts: [] });
+    observe(checked, [checkedGap(generalRead)]);
+    expect(checked.skillResolution()).toMatchObject({ selectedSkillId: general.id, gapAvailable: false,
+      readReceipts: [{ skillId: general.id, readReceiptId: generalRead.readReceiptId }] });
+    const manual = start(skill);
+    observe(manual, [result("skill.list", { skills: [skill], nextOffset: null }), checkedGap(generalRead)]);
+    expect(manual.skillResolution()).toMatchObject({ selectedSkillId: undefined, pinnedSkillId: skill.id, readReceipts: [] });
     const paged = start();
     const firstPage = result("skill.list", { skills: [skill], nextOffset: 16 });
     observe(paged, [firstPage, result("skill.report_gap", gap)]);

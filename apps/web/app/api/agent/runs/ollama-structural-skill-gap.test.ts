@@ -60,7 +60,9 @@ describe("the Ollama structural Supervisor Skill gap boundary", () => {
     expect(builder.getProject()).toEqual(originalProject);
     expect(builder.getRevision()).toBe(revision);
     expect(await observe("skill.search", { rootKpi: "zzzxqz nonmatching" })).toEqual({ candidates: [] });
-    await expect(gap()).resolves.toMatchObject({ ok: true, output: { outcome: "no_applicable_skill" } });
+    await expect(gap()).resolves.toMatchObject({ ok: true, output: {
+      outcome: "selected", catalogOutcome: "no_applicable_skill", selectedSkill: { id: "generic.logical_kpi_decomposition" }
+    } });
     expect(state().events.find(event => event.metadata?.outcome === "no_applicable_skill")?.metadata)
       .toMatchObject({ catalogComplete: true, scopedSearchReviewed: true });
     expect(builder.getRevision()).toBe(revision);
@@ -78,7 +80,9 @@ describe("the Ollama structural Supervisor Skill gap boundary", () => {
     present("skill.read", { ...candidate, contentHash: "other-hash", readReceiptId: "old-receipt" });
     await expect(gap()).resolves.toMatchObject({ ok: false, error: { code: "SKILL_CATALOG_REVIEW_REQUIRED" } });
     await observe("skill.read", { skillId: candidate.id });
-    await expect(gap()).resolves.toMatchObject({ ok: true, output: { outcome: "no_applicable_skill" } });
+    await expect(gap()).resolves.toMatchObject({ ok: true, output: {
+      outcome: "selected", catalogOutcome: "no_applicable_skill", selectedSkill: { id: "generic.logical_kpi_decomposition" }
+    } });
   });
 
   it("fences queued input and does not reuse a previous-scope successful search", async () => {
@@ -95,9 +99,11 @@ describe("the Ollama structural Supervisor Skill gap boundary", () => {
     await expect(gap()).resolves.toMatchObject({ ok: true });
   });
 
-  it("preserves the existing gap behavior for a nonstructural Ollama run", async () => {
+  it("selects the general method after full catalog review on a nonstructural Ollama run", async () => {
     const { observe, gap } = fixture("calculated_baseline");
     await observe("skill.list");
-    await expect(gap()).resolves.toMatchObject({ ok: true, output: { outcome: "no_applicable_skill" } });
+    await expect(gap()).resolves.toMatchObject({ ok: true, output: {
+      outcome: "selected", catalogOutcome: "no_applicable_skill", selectedSkill: { id: "generic.logical_kpi_decomposition" }
+    } });
   });
 });

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -287,6 +287,83 @@ describe("semantic skill selection on the local tool registry", () => {
     }
   });
 
+  it("recalls competing cross-script cards without binding or ignoring an unanswered business boundary", async () => {
+    const repository = new LocalSkillRepository(dataDir);
+    const ids = ["user.inlet", "user.outlet"];
+    for (const id of ids) repository.files.create("", id, id, [
+      "---", `id: ${id}`, "version: 1", "title: Filtration", "domain: custom",
+      "patterns:", "  - filtration", "kpi_patterns:", "  - filtered flow", "requires:", "  - measurements",
+      "outputs:", "  - flow", "---", "Measure the volume crossing the specified boundary."
+    ].join("\n"));
+    const rootKpi = "Объём фильтрации";
+    const run = skillRun({ workspace, input: { rootKpi } });
+    await run.call("skill.list");
+    expect(await run.call("skill.report_gap", { reason: "Skipped inspection" })).toMatchObject({ error: { code: "SKILL_CATALOG_REVIEW_REQUIRED" } });
+    const search = await run.call("skill.search", { rootKpi });
+    expect(search.output).toMatchObject({ candidates: ids.map(id => ({ id })) });
+    const first = await run.call("skill.read", { skillId: ids[0] });
+    await run.call("skill.read", { skillId: ids[1] });
+    const readReceiptId = (first.output as { readReceiptId: string }).readReceiptId;
+    run.store.appendChatMessage(run.runId, { role: "assistant", kind: "question", questions: [
+      { id: "skill_scope", question: "Где измеряется объём?", reason: "Вход и выход различаются.", required: true, expectedAnswerType: "text" }
+    ] });
+    const args = { skillId: ids[0], readReceiptId, reason: "Подача на входе." };
+    expect(await run.call("skill.select", args)).toMatchObject({ error: { code: "SKILL_SCOPE_UNRESOLVED" } });
+    expect(await run.call("skill.report_gap", { reason: "Unresolved" })).toMatchObject({ error: { code: "SKILL_SCOPE_UNRESOLVED" } });
+    expect(run.state().selectedSkills).toEqual([]);
+    run.store.appendChatMessage(run.runId, { role: "user", kind: "answer", answers: [{ questionId: "skill_scope", freeText: "На входе." }] });
+    expect(await run.call("skill.select", args)).toMatchObject({ ok: true, output: { selectedSkill: { id: ids[0] } } });
+    expect(run.state().events.find(event => event.type === "skill_selected")?.metadata?.scopeSourceMessageId).toBeTruthy();
+  });
+
+  it.each(["accept_method", "decline_method"])("requires the user's exact approval before activating a requested general method (%s)", async choice => {
+    const run = skillRun({ workspace, skillResolution: { selectionRevision: 0, confirmationRequired: true } });
+    await run.call("skill.list");
+    const review = await run.call("skill.report_gap", { reason: "No specialist applies." });
+    expect(review).toMatchObject({ ok: true, output: { outcome: "confirmation_required", id: "generic.logical_kpi_decomposition" } });
+    expect(review.output).not.toHaveProperty("selectedGuidance");
+    const read = review.output as { id: string; readReceiptId: string; reason: string };
+    const args = { skillId: read.id, readReceiptId: read.readReceiptId, reason: read.reason };
+    expect(await run.call("skill.select", args)).toMatchObject({ output: { proposedSkill: { id: read.id } } });
+    expect(run.state().selectedSkills).toEqual([]);
+    expect(await run.call("vdt.add_driver", { name: "Early", parentNodeId: run.builder.getProject().rootNodeId }))
+      .toMatchObject({ error: { code: "SKILL_RESOLUTION_REQUIRED" } });
+    const questionId = run.state().pendingQuestions![0]!.id;
+    run.store.appendChatMessage(run.runId, { role: "user", kind: "answer", answers: [{ questionId, selectedOptionIds: [choice] }] });
+    run.store.updateRun(run.runId, { status: "running", pendingQuestions: undefined });
+    const finalized = await run.call("skill.select", args);
+    const persisted = new LocalSkillRepository().getSelection(workspace.projectId, workspace.vdtId);
+    if (choice === "accept_method") {
+      expect(finalized).toMatchObject({ ok: true, output: { selectedSkill: { id: read.id }, selectedGuidance: expect.stringContaining("Generic Logical KPI") } });
+      expect(persisted).toMatchObject({ skillId: read.id, source: "agent" });
+    } else {
+      expect(finalized).toMatchObject({ error: { code: "SKILL_METHOD_DECLINED" } });
+      expect(persisted).toBeNull();
+    }
+  });
+
+  it.each(["removed", "malformed", "incomplete", "stale"])("does not activate a general method when the catalog or scope is %s", async problem => {
+    const repository = new LocalSkillRepository(dataDir);
+    const library = await loadAvailableSkillLibrary(repository);
+    const file = repository.files.filePath(library.byId.get("generic.logical_kpi_decomposition")!.path);
+    if (problem === "removed") unlinkSync(file);
+    if (problem === "malformed") writeFileSync(file, "---\nid: generic.logical_kpi_decomposition\n---\n");
+    if (problem === "incomplete") writeFileSync(repository.files.filePath(library.byId.get(excavation)!.path), "Broken frontmatter");
+    let current = true;
+    const run = skillRun({ workspace }, () => {
+      if (!current) throw new AgentToolError("SKILL_SCOPE_CHANGED", "Newer instruction.");
+    });
+    const catalog = await run.call("skill.list");
+    expect(catalog.ok).toBe(true);
+    const pending = run.call("skill.report_gap", { reason: "No specialist applies." });
+    if (problem === "stale") current = false;
+    const code = problem === "stale" ? "SKILL_SCOPE_CHANGED" : problem === "incomplete" ? "SKILL_CATALOG_INCOMPLETE" : "SKILL_GENERAL_UNAVAILABLE";
+    expect(await pending).toMatchObject({ ok: false, error: { code } });
+    expect(run.state().selectedSkills).toEqual([]);
+    expect(run.state().request.skillResolution?.outcome).toBeUndefined();
+    expect(repository.getSelection(workspace.projectId, workspace.vdtId)).toBeNull();
+  });
+
   it("requires complete paginated review and rejects an unrelated empty search before a genuine gap", async () => {
     const repository = new LocalSkillRepository(dataDir);
     for (let index = 0; index < 8; index += 1) {
@@ -323,8 +400,8 @@ describe("semantic skill selection on the local tool registry", () => {
     expect(await run.call("skill.report_gap", reason)).toMatchObject({ ok: false, error: { code: "SKILL_CATALOG_REVIEW_REQUIRED" } });
     expect(await run.call("skill.list", { offset: page.nextOffset })).toMatchObject({ ok: true, output: { nextOffset: null } });
     expect(await run.call("skill.report_gap", { reason: "These methods do not cover digitized archive name verification." }))
-      .toMatchObject({ ok: true, output: { outcome: "no_applicable_skill" } });
-    expect(run.state().selectedSkills).toEqual([]);
+      .toMatchObject({ ok: true, output: { outcome: "selected", catalogOutcome: "no_applicable_skill" } });
+    expect(run.state().selectedSkills).toMatchObject([{ id: "generic.logical_kpi_decomposition", source: "agent" }]);
     expect(run.state().events.find((event) => event.metadata?.outcome === "no_applicable_skill")?.metadata).toMatchObject({
       catalogComplete: true, scopedSearchReviewed: true, searchCandidateIds: [candidates[0]!.id]
     });

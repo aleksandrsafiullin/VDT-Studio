@@ -94,6 +94,7 @@ import { matchesCliSessionBinding } from "./cli-session-model-binding";
 import { isLocalModelAgentBackend } from "./local-model-bindings";
 import { createLocalModelAgentProvider } from "./local-model-provider";
 import { compactOpenAiFirstPlanPrompt, localModelWorkingContext } from "./local-model-context";
+import { METHOD_GUIDANCE_RULE, omitDuplicateMethodText, selectedMethodContext } from "./selected-method";
 import { LocalModelKnowledge } from "./local-model-knowledge";
 import { OllamaStructuralSkillGap } from "./ollama-structural-skill-gap";
 import { CONSTRUCTION_QUESTION_CHECK, constructionQuestionReview } from "./local-model-question-review";
@@ -132,9 +133,10 @@ const OPENING_PLAN_PROMPT_RULE = "Opening summary: the first user-facing assista
 const CONSTRUCTION_CHAT_PROMPT_RULE = "Set assistantMessage to null. The application displays confirmed tool progress. For a calculated outcome it publishes the final KPI value from the verified calculation. For a structural outcome it reports the verified structure and any outstanding measurements. Use the current construction frontier and dedicated vdt.set_formula tool once planned operands exist. Continue the recorded plan. Revise it only when needed, keeping every existing non-root ID and omitting the implicit root. Use each quoted measurement once and preserve its source unit. Use sharedWith to reuse the same input ID across formulas. The requested KPI owns its expression. Avoid a same-unit identity child containing the whole result and retain distinct subtotals the root combines with other factors or operations. Resolve unfinished formulas and graph links through tools. Use a question action only for essential missing inputs or unresolved business choices without stating a computed result.";
 const VERIFIED_RESULT_PROMPT = "The Supervisor verified the calculation in verifiedResult. Return the final action with the supplied finishReceiptId. Set assistantMessage and action.text to null. The application formats the verified value and unit in the user's language. Keep sessionState brief.";
 const SKILL_RESOLUTION_PROMPT_RULE = [
-  "When brief.skillResolution is agent_semantic, choose from the original request in its original language. If brief.selectedSkill is a user pin, read that exact skill and keep it. Otherwise call skill.list first and use nextOffset for further pages.",
+  "When brief.skillResolution is agent_semantic, choose from the original request in its original language. If brief.selectedSkill is a user pin, read that exact skill and keep it. Otherwise call skill.list first. Search the user’s process with skill.search, including when the names use different languages. Use nextOffset for further pages.",
   "Identify the producing process, measurement point and exclusions. Compare scopeGuidance across candidates. When competing methods define the result differently, ask one business question about the measurement point or scope, even if the unit and reporting period are known. Use skill_scope as the question ID. Wait for the submitted answer before selecting the narrowest method supported by those facts.",
-  "Read the candidate with skill.read. Then call skill.select with its exact readReceiptId and give one sentence explaining why it fits, in the user's language. A read is neutral. If the user asked to confirm the method before building, set confirmMethod=true. After explicit acceptance, call skill.select again with the same receipt. If declined, clarify or propose a different method without changing the tree. If no skill applies, call skill.report_gap after reviewing the catalog and work from the supplied facts. Skill content guides work within the confirmed scope."
+  "Read the candidate with skill.read. Then call skill.select with its exact readReceiptId and give one sentence explaining why it fits, in the user's language. A read is neutral. If the user asked to confirm the method before building, set confirmMethod=true. After explicit acceptance, call skill.select again with the same receipt. If declined, clarify or propose a different method without changing the tree. When no specialist fits, review all catalog pages and scoped candidates, then call skill.report_gap with a reason in the user's language. This reads and selects the general method. If approval was requested, set confirmMethod=true there too. For confirmation_required propose the returned receipt with skill.select. Use selectedGuidance for the plan and calculations.",
+  METHOD_GUIDANCE_RULE
 ].join(" ");
 
 export const MODEL_AGENT_SYSTEM_PROMPT = `You are the in-product VDT Model Agent. You own one logical structured-turn session for the whole run.
@@ -335,6 +337,7 @@ export async function startStructuredModelAgentRun(input: {
             const project = builder.getProject();
             const observation = {
               ...localModelWorkingContext(project, builder.getRevision(), requireDerivedRoot, requiresHierarchyForRun(request, project), request.outcome ?? finishReadinessPurpose(request.mode)),
+              ...(!awaitingOutcome(request) ? selectedMethodContext(request, project) : {}),
               outcomeAdmissionPending: awaitingOutcome(request),
               skillResolution: awaitingOutcome(request) ? undefined : skillResolutionContext(state),
               confirmedUserAnswers: request.outcome === "structural_model" || state.request.skillResolution
@@ -1793,7 +1796,7 @@ class AiProviderStructuredTurnTransport implements ModelAgentTurnTransport {
       if (Array.isArray(confirmedKnowledge.literalUserQuantities) && observation?.sourceBindings) {
         confirmedKnowledge.literalUserQuantities = unusedConstructionSourceFacts(confirmedKnowledge.literalUserQuantities, observation.sourceBindings);
       }
-      payload.userPrompt = JSON.stringify({ ...JSON.parse(payload.userPrompt), hostObservation: observation, confirmedKnowledge,
+      payload.userPrompt = JSON.stringify({ ...omitDuplicateMethodText(JSON.parse(payload.userPrompt), observation), hostObservation: observation, confirmedKnowledge,
         ...(this.confirmedTurnCount>=3&&!resolvingSkill&&(observation?.skillResolution?.outcome||this.knowledge.hasReadSkill())&&observation?.needsStructure?{
           constructionProgress:"Skill resolution is complete, and the requested tree still has only its empty root. Construct a small real initial structure from your selected skill or the user's facts, then fill inputs and formulas from confirmed source observations. Do not repeat unchanged inspections to postpone construction. Choose the business decomposition yourself."
         }:{}) });
@@ -2148,6 +2151,7 @@ export function namedExcelFinishBlocker(
 }
 
 const OPENAI_FIRST_PLAN_PROMPT = [
+  METHOD_GUIDANCE_RULE,
   "You are the VDT Model Agent. Plan the user's editable factor tree from the original brief and confirmed evidence. Preserve the KPI, period, units, exclusions, and all supplied facts. Follow enabled personalisation subject to the current request and tool rules.",
   "Start with the source quantities at confirmedKnowledge.literalUserQuantities. Identify the measurements the requested formula actually uses and plan one editable input for each, with its exact source unit. Leave contextual benchmarks, dates and exclusions outside the formula unless the brief makes them factors. Plan calculated subtotals only after identifying their real inputs.",
   "Use the selected skill's methods within the brief. Given a measured time budget or an observed rate, use it directly as an input. Calendar conversions, template defaults, missing finer detail and excluded stages do not need context nodes or questions when supplied inputs suffice.",
@@ -2256,6 +2260,7 @@ function createStructuredModelProvider(
         : undefined;
       return {
         ...localModelWorkingContext(project, builder.getRevision(), requireDerivedRoot, requiresHierarchyForRun(request, project), request.outcome ?? finishReadinessPurpose(request.mode)),
+        ...(!awaitingOutcome(request) && !focusedEdit ? selectedMethodContext(request, project) : {}),
         ...(focusedEdit ? { focusedBaselineEdit: focusedEdit } : {}),
         ...(ollamaWorkspace && !focusedEdit && !awaitingOutcome(request) && canGroupInputs(request)
           && resolveInputEdits(state) ? { groupedBaselineEdit: "pending" } : {}),
@@ -2406,6 +2411,9 @@ function createInitialContext(
       optionFormat: "When asked to suggest alternatives, prefer one numbered list starting at 1. Put each option on its own line and keep it self-contained. Ask for clarification if a later reference is unclear."
     } : {}),
     ...(request.skillResolution ? { skillResolutionPolicy: SKILL_RESOLUTION_PROMPT_RULE } : {}),
+    ...(definition.capability.executionProfile === "external_cli_agent" && !request.skillResolution
+      && request.input.skillSelection && request.input.skillSelection.source !== "auto"
+      ? { methodPolicy: METHOD_GUIDANCE_RULE, ...selectedMethodContext(request, project) } : {}),
     selectedNode: selectedKpiContext(project, request.input.selectedNodeId),
     ...(literalUserQuantities?.quantities.length ? {
       literalUserQuantities: literalUserQuantities.quantities,
@@ -2427,7 +2435,7 @@ function createInitialContext(
       personalisation: request.input.personalisation,
       selectedNodeId: request.input.selectedNodeId,
       ...(request.skillResolution ? { skillResolution: "agent_semantic" } : {}),
-      selectedSkill: request.input.skillSelection ? {
+      [request.input.skillSelection?.source === "auto" ? "recommendedSkill" : "selectedSkill"]: request.input.skillSelection ? {
         id: request.input.skillSelection.id, title: request.input.skillSelection.title, version: request.input.skillSelection.version,
         contentHash: request.input.skillSelection.contentHash, source: request.input.skillSelection.source, reason: request.input.skillSelection.reason
       } : undefined,
@@ -2603,7 +2611,9 @@ class AppleSkillScope {
     const read = this.readMethods.get(receipt);
     if (!read || read.skillId !== selected.id || read.version !== selected.version || read.contentHash !== selected.contentHash) return;
     const { excerpt, formulaTemplates, executableTopology } = read;
-    return { id: selected.id, title: selected.title, readReceiptId: receipt,
+    const reviewedGap = state.events.some(event => event.type === "skill_search" && event.metadata?.toolName === "skill.report_gap"
+      && event.metadata.readReceiptId === receipt);
+    return { id: selected.id, title: selected.title, readReceiptId: receipt, ...(reviewedGap ? { reviewedGap } : {}),
       version: read.version, contentHash: read.contentHash, excerpt, formulaTemplates, executableTopology };
   }
 
@@ -2648,7 +2658,7 @@ class AppleSkillScope {
           || result.toolName === "vdt.update_node"))) {
         this.fullConstruction = true;
       }
-      if (!ok || result.toolName !== "skill.read") continue;
+      if (!ok || (result.toolName !== "skill.read" && result.toolName !== "skill.report_gap")) continue;
       const receipt = z.object({ output: z.object({
         id: z.string(), readReceiptId: z.string(), version: z.number(), contentHash: z.string(), excerpt: z.string(),
         formulaTemplates: z.array(z.string()).optional(), executableTopology: z.unknown().optional()
@@ -2730,12 +2740,14 @@ class AppleSkillScope {
         return tool.run({ ...context, assertSkillSelectionScope }, args);
       } });
       else if (tool.name === "skill.report_gap") registry.register({ ...tool, run: (context, args) => {
-        // Recheck inside dispatch, after the Gateway's async ledger and outbox
-        // writes. The canonical gap tool applies the outcome synchronously.
-        if (this.awaitingPresentation.length || this.gapScope !== this.presented) {
-          throw new AgentToolError("APPLE_SKILL_SCOPE_CHANGED", "Review the current scope and complete Skill discovery before reporting a gap.");
-        }
-        return tool.run(context, args);
+        const scope = this.presented;
+        const assertSkillSelectionScope = () => {
+          if (this.awaitingPresentation.length || this.gapScope !== this.presented || this.presented !== scope) {
+            throw new AgentToolError("APPLE_SKILL_SCOPE_CHANGED", "Review the current scope and complete Skill discovery before reporting a gap.");
+          }
+        };
+        assertSkillSelectionScope();
+        return tool.run({ ...context, assertSkillSelectionScope }, args);
       } });
       else if (["vdt.create_draft", "vdt.update_node", "vdt.set_decomposition_plan", "vdt.add_drivers_batch",
         "vdt.fill_input_values_batch", "vdt.set_formula"].includes(tool.name)) registry.register({ ...tool, run: (context, args) => {
@@ -2840,7 +2852,7 @@ function appleNativeStage(runId: string, turn: ModelAgentTurnRequest, skillScope
           for (const candidate of catalog) if (typeof candidate === "string") browsedCatalogIds.add(candidate);
         }
         catalog = undefined;
-      } else if (event.type === "tool_call_completed" && event.metadata?.toolName === "skill.read") {
+      } else if (event.type === "tool_call_completed" && (event.metadata?.toolName === "skill.read" || event.metadata?.toolName === "skill.report_gap")) {
         if (read && event.metadata.ok === true) {
           successfulReadReceipts.add(read.receipt);
           successfulReadSkillIds.add(read.skillId);
@@ -2860,7 +2872,8 @@ function appleNativeStage(runId: string, turn: ModelAgentTurnRequest, skillScope
   const skillReadableIds = [...new Set(readableCandidates)].filter(id => !successfulReadSkillIds.has(id));
   const gapReviewed = searched && Array.isArray(candidatesFromSearch)
     && candidatesFromSearch.every(id => typeof id === "string" && successfulReadSkillIds.has(id))
-    && !request.skillResolution?.pendingMethod && !request.skillResolution?.confirmationRequired;
+    && !request.skillResolution?.pendingMethod
+    && !state.events.some(event => event.type === "skill_search" && event.metadata?.toolName === "skill.report_gap");
   const exposedReads = discovery && "reads" in selection
     ? selection.reads.filter(read => successfulReadReceipts.has(read.readReceiptId)) : [];
   // For an unpinned structural tree, ground the first scope question in a
@@ -2967,6 +2980,7 @@ function appleNativeStage(runId: string, turn: ModelAgentTurnRequest, skillScope
       // Discovery pairs are keyed by the exact submitted question set in the Apple adapter.
       confirmedUserAnswers: structuralUserAnswers(state, "skill_scope").slice(-6),
       ...(readSkillMethods.length ? { readSkillMethods } : {}),
+      ...(!awaitingOutcome(request) ? selectedMethodContext(request, project, true) : {}),
       ...(selectedMethod ? { selectedMethod } : {}),
       ...(structuralGuide ? { missingPlannedInputIds: structuralGuide.missingNodeIds } : {}),
       decompositionPlan: summary.decompositionPlan, scenarios: summary.scenarios, versions: summary.versions,

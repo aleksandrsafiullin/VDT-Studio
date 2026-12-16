@@ -1062,17 +1062,18 @@ describe("local Model Agent structured transport", () => {
     expect(construction).not.toContain("Do not copy this specialist formula.");
   });
 
-  it.each(["fresh", "mixed", "replayed", "executable"] as const)(
+  it.each(["fresh", "mixed", "replayed", "executable", "general"] as const)(
     "narrows the initial selected Skill plan only with uncomplicated current evidence (%s)", async variant => {
       const skillId = "method.line_output";
       const contentHash = `sha256:${"a".repeat(64)}`;
       const skill = { id: skillId, version: 2, contentHash };
       const unrelated = { id: "unrelated.method", title: "Unrelated discovery card" };
-      const tools = ["skill.list", "skill.search", "skill.read", "skill.select", "vdt.set_decomposition_plan",
+      const tools = ["skill.list", "skill.search", "skill.read", "skill.select", "skill.report_gap", "vdt.set_decomposition_plan",
         "tools.describe", "data.list_sources", "vdt.inspect_hierarchy"].map(name => ({
         name, inputJsonSchema: { type: "object", properties: { skillId: { type: "string" } } }
       }));
-      const stages = ["skill.list", "skill.search", "skill.read", "skill.select", "tools.describe", "data.list_sources"];
+      const stages = ["skill.list", "skill.search", "skill.read", variant === "general" ? "skill.report_gap" : "skill.select",
+        "tools.describe", "data.list_sources"];
       let index = 0;
       const fetcher = vi.fn<typeof fetch>(async () => {
         const toolName = stages[index++];
@@ -1099,21 +1100,27 @@ describe("local Model Agent structured transport", () => {
       await complete(result("skill.read", { ...skill, readReceiptId: "read-exact", excerpt: "Exact method scope.",
         formulaTemplates: ["Output is the measured rate."], ...(variant === "executable" ? { executableTopology: { defaultInputs: [] } } : {})
       }), "read");
-      const selection = result("skill.select", { selectedSkill: skill }, variant === "replayed" ? "replayed" : "succeeded");
+      const selectedGuidance = "# Selected method\n" + "A detailed definition. ".repeat(140) + "Use the ledger-adjusted rate.";
+      const general = { id: "generic.logical_kpi_decomposition", version: 4, contentHash: `sha256:${"f".repeat(64)}` };
+      const fallback = { ...general, readReceiptId: "read-general", excerpt: "Choose a mathematical family." };
+      const selection = variant === "general"
+        ? result("skill.report_gap", { ...fallback, outcome: "selected", catalogOutcome: "no_applicable_skill", selectedSkill: general, selectedGuidance })
+        : result("skill.select", { selectedSkill: skill, selectedGuidance }, variant === "replayed" ? "replayed" : "succeeded");
       await complete(variant === "mixed" ? { type: "checkpoint_inputs", checkpointDelta: selection, inputs: [
         { type: "user_instruction", text: "Please confirm the reporting boundary." }
       ] } : selection, "plan");
       const firstPlan = JSON.parse(String(fetcher.mock.calls[4]?.[1]?.body));
       const context = JSON.parse(firstPlan.messages.at(-1).content);
       expect(context.toolSchemasAvailable).toContain("vdt.set_decomposition_plan");
-      if (variant !== "fresh") {
+      if (variant !== "fresh" && variant !== "general") {
         expect(context.selectedMethod).toBeUndefined();
         expect(context.toolSchemasAvailable).toContain("vdt.inspect_hierarchy");
         return;
       }
       expect(context).toMatchObject({ originalBrief: { prompt, unit: "transfers/h" },
         hostObservation: { rootNodeId: "root", revision: 4 },
-        selectedMethod: { ...skill, readReceiptId: "read-exact", excerpt: "Exact method scope.", formulaTemplates: ["Output is the measured rate."] },
+        selectedMethod: variant === "general" ? { ...fallback, selectedGuidance }
+          : { ...skill, readReceiptId: "read-exact", selectedGuidance, excerpt: "Exact method scope.", formulaTemplates: ["Output is the measured rate."] },
         toolSchemasAvailable: ["vdt.set_decomposition_plan", "tools.describe", "data.list_sources"] });
       expect(firstPlan.messages).toHaveLength(2);
       expect(firstPlan.messages[0].content).toContain("kind=input");
