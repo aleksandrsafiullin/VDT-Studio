@@ -2897,7 +2897,7 @@ function appleNativeStage(runId: string, turn: ModelAgentTurnRequest, skillScope
           && (name !== "skill.read" || skillReadableIds.length > 0))
       : request.outcome === "answer"
         ? ["project.get_current", "project.get_subtree", "data.list_sources", "data.inspect", "vdt.probe_factor",
-          "scenario.list", "user.ask", ...(artifact?.kind === "excel_workbook" ? ["export.excel"] : []), "run.request_finish"]
+          "scenario.list", "skill.open_review", "user.ask", ...(artifact?.kind === "excel_workbook" ? ["export.excel"] : []), "run.request_finish"]
         : structuralGuide?.names ?? ["project.get_subtree", "user.ask", "skill.seed_topology", "vdt.create_draft", "vdt.set_decomposition_plan",
           "vdt.add_driver", "vdt.add_drivers_batch", "vdt.set_formula", "vdt.update_node", "vdt.fill_input_values_batch",
           "vdt.validate", "vdt.calculate", "vdt.inspect_hierarchy", "vdt.reparent_branch",
@@ -2984,6 +2984,7 @@ function allowTargetTool(toolName: string, context: AgentToolContext): boolean {
   if (awaitingOutcome(request)) return canonical === PROPOSE_OUTCOME || canonical === "user.ask";
   if (canonical === PROPOSE_OUTCOME) return false;
   if (canonical === "export.excel" && request.outcomeSelection === "automatic" && !request.artifactIntent) return false;
+  if (canonical === "skill.open_review" && (outcome !== "answer" || !request.workspace?.vdtId || request.artifactIntent)) return false;
   if (canonical === "skill.report_gap" && !state.request.skillResolution) return false;
   if (canonical === "run.request_finish" && state.request.skillResolution && !state.request.skillResolution.outcome) return false;
   const spec = canonical === "run.request_finish" ? undefined : agentRuntime.tools.getSpec(canonical);
