@@ -310,13 +310,13 @@ export function createLocalModelAgentProvider(
           delete confirmedKnowledge.readSkills;
           delete confirmedKnowledge.readSkillsOmitted;
         }
-        const selectedPlan = initialStructuralRootId && selectedRead && brief && working?.constructingTree === true
+        const selectedPlan = initialStructuralRootId && selectedRead && brief && !brief.fileRequest && working?.constructingTree === true
           && !working.requestedWorkbookScenario && !working.pendingSkillMethod && !confirmedKnowledge.conversation
           && nativeSchema.availableToolNames().includes("vdt.set_decomposition_plan")
           ? initialSelectedPlanContext(params.userPrompt, brief, selectedRead, confirmedKnowledge) : undefined;
         if (selectedPlan) localSchema = nativeSchema.forPrompt(schema, params.userPrompt, workingContext, "first_selected_plan");
         const callableTools = nativeSchema.availableToolNames();
-        const planningWithoutSpecialist = Boolean(initialStructuralRootId && skillResolution?.gapReported
+        const planningWithoutSpecialist = Boolean(!brief?.fileRequest && initialStructuralRootId && skillResolution?.gapReported
           && callableTools.includes("vdt.set_decomposition_plan"));
         const verification = nativeSchema.verificationProgress();
         const observedContext = workingContext && typeof workingContext === "object" && "constructingTree" in workingContext
@@ -376,7 +376,9 @@ export function createLocalModelAgentProvider(
           temperature: definition.modelEngineAdapter.temperature,
           userPrompt: skillPrompt ?? selectedPlanPrompt ?? withWorkingContext(compactLocalModelPrompt(params.userPrompt, focusedPrompt ? new Set(callableTools) : undefined),
             focused ?? observedContext, callableTools, confirmedKnowledge, brief, unconfirmedAssistantOptions),
-          systemPrompt: focused
+          systemPrompt: brief?.fileRequest && !resolvingStructuralSkill
+            ? "Follow originalBrief.fileBranchGuidance for this source. Use only exact tool fields. " + OLLAMA_FOCUSED_TURN
+            : focused
             ? "Check the explicit baseline edit in the original request against hostObservation.focusedBaselineEdit. Use vdt.update_node with patch.baselineValue in the input unit. Ask if ambiguous or units differ. Once the requested value is present, request finish. " + OLLAMA_FOCUSED_TURN
             : selectedPlan ? OLLAMA_FIRST_SELECTED_PLAN : resolvingStructuralSkill ? OLLAMA_STRUCTURAL_SKILL_PROMPT
             : planningWithoutSpecialist ? OLLAMA_FIRST_STRUCTURAL_PLAN : focusedPrompt ?? OLLAMA_MODEL_AGENT_SYSTEM_PROMPT

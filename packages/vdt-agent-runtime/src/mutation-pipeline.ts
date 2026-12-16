@@ -49,6 +49,8 @@ export interface ProposeMutationInput {
   targetNodeId?: string | undefined;
   selectedChangeIds?: string[] | undefined;
   allowSkillDefinedDepth?: boolean | undefined;
+  /** Only for a host-compiled partition with complete source lineage. */
+  compiledFileBranch?: { datasetId: string; targetNodeId: string };
 }
 
 export interface MutationPipelineResult {
@@ -92,7 +94,16 @@ export function proposeAndMaybeApplyMutation(
   const policy = mutationPolicyForRun(state.request, preview.risk);
   const boundedScope = progressiveScopeForMutation(baseProject, changeSet, normalizedInput.targetNodeId);
   const boundedScopeError = validateProgressiveMutationScope(baseProject, changeSet, boundedScope);
-  const bypassBoundedScope = normalizedInput.allowSkillDefinedDepth === true && boundedScopeError !== undefined;
+  const partition = normalizedInput.compiledFileBranch;
+  const fileHierarchy = partition && partition.targetNodeId === input.targetNodeId
+    && state.request.input.fileRequest?.intent === "build" && state.request.input.fileRequest.datasetId === partition.datasetId
+    && changeSet.additions.length > 0 && changeSet.additions.every(item => {
+      const parent = item.parentNodeId;
+      if (parent !== partition.targetNodeId && !changeSet.additions.some(candidate => candidate.nodeId === parent)) return false;
+      const link = item.dataMapping?.incomingKpi;
+      return item.formula ? true : link?.targetNodeId === partition.targetNodeId && link.datasetId === partition.datasetId;
+    });
+  const bypassBoundedScope = (normalizedInput.allowSkillDefinedDepth === true || !!fileHierarchy) && boundedScopeError !== undefined;
   const scope = bypassBoundedScope ? undefined : boundedScope;
   const scopeError = rawScopeError ?? (bypassBoundedScope ? undefined : boundedScopeError);
   const hostDecision = !scopeError && validation.valid ? checkHost(context, preview) : "allow";

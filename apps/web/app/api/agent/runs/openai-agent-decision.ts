@@ -17,6 +17,7 @@ const object = (properties: JsonObject): JsonObject => ({
 });
 const tag = (value: string): JsonObject => ({ type: "string", const: value });
 const nativeTools = new Set([
+  "data.list_sources", "data.inspect", "data.open_file_import", "data.apply_file_branch",
   "vdt.create_draft", "vdt.set_decomposition_plan", "vdt.add_driver", "vdt.add_drivers_batch",
   "vdt.fill_input_values_batch", "vdt.update_node", "vdt.set_formula", "vdt.inspect_hierarchy",
   "vdt.reparent_branch", "vdt.delete_node",
@@ -26,7 +27,7 @@ const nativeTools = new Set([
   "scenario.list", "scenario.save", "scenario.compare", "version.list", "version.edit", "export.excel",
   "vdt.probe_factor", "vdt.read_decomposition_assumptions"
 ]);
-const singletonModelTools = new Set(["run.request_finish", "user.request_approval", "approval.request", PROPOSE_OUTCOME, "skill.select"]);
+const singletonModelTools = new Set(["data.open_file_import", "data.apply_file_branch", "run.request_finish", "user.request_approval", "approval.request", PROPOSE_OUTCOME, "skill.select"]);
 const statusMessage = { type: "string", minLength: 1, maxLength: 500 };
 const decisions = getRegisteredJsonSchema("agent-decision-v2").anyOf as Array<{ properties: JsonObject }>;
 const questionSchema = decisions.find((branch) => "questions" in branch.properties)!;

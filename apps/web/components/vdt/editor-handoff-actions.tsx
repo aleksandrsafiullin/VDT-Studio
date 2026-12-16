@@ -55,6 +55,12 @@ function HandoffAction({ id, runId, handoff }: { id: string; runId: string; hand
     setStale(!attempt);
     return attempt;
   };
+  if (handoff.action === "file_import" && handoff.suggestion?.preview) {
+    return <FileImportHandoffButton nodeId={handoff.nodeId} suggestion={handoff.suggestion} />;
+  }
+  if (status && typeof status !== "string" && status.kind === "file" && status.durability === "stored") {
+    return <p role="status" className="text-xs text-muted">Saved the reviewed file mapping.</p>;
+  }
   if (fileDraftReceipt) return <p role="status" className="text-xs text-muted">The reviewed file mapping was applied to the draft.</p>;
   if (savedSmart && confirmedSmart === savedSmart) return <p role="status" className="text-xs text-muted">Suggested KPIs applied and saved.</p>;
   if (status && typeof status !== "string" && status.kind !== "file"
@@ -66,13 +72,15 @@ function HandoffAction({ id, runId, handoff }: { id: string; runId: string; hand
   }
   return <div className="space-y-1">
     {handoff.action === "suggested_kpis" ? <SuggestedKpiHandoffButton nodeId={handoff.nodeId} startHandoff={start} />
-      : handoff.action === "file_import" ? <FileImportHandoffButton nodeId={handoff.nodeId} startHandoff={start} />
+      : handoff.action === "file_import" ? <FileImportHandoffButton nodeId={handoff.nodeId} suggestion={handoff.suggestion} startHandoff={start} />
       : handoff.action === "vdt_export" ? <Button size="sm" variant="secondary" onClick={() => {
         const attempt = start();
         if (attempt && !openVdtExportMenu(attempt)) attempt.cancel();
       }}>Open VDT export formats</Button>
       : <ProjectWorkspaceHandoff projectId={handoff.projectId} vdtId={handoff.vdtId} startHandoff={start} />}
     <p role="status" className="text-xs text-muted">{stale ? "This control targets a different saved revision. Ask again from the current VDT."
-      : status === "cancelled" ? "Cancelled. You can reopen this control." : editorHandoffInstructions[handoff.action]}</p>
+      : status === "cancelled" ? "Cancelled. You can reopen this control."
+        : handoff.action === "file_import" && handoff.suggestion?.mapping.explanation
+          ? handoff.suggestion.mapping.explanation : editorHandoffInstructions[handoff.action]}</p>
   </div>;
 }

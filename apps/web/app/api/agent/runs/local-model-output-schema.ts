@@ -125,12 +125,14 @@ const ollamaRelationshipDiscoveryTools = new Set(["skill.list", "skill.search", 
 const ollamaFirstSelectedPlanTools = new Set(["vdt.set_decomposition_plan", "data.list_sources", "tools.describe"]);
 export const LOCAL_MODEL_UPFRONT_TOOLS = new Set([
   ...workspaceTools, PROPOSE_OUTCOME, "project.get_current", "vdt.probe_factor", "vdt.read_decomposition_assumptions", "vdt.record_decomposition_assumption",
+  "data.open_file_import", "data.apply_file_branch",
   "tools.describe", "data.list_sources", "data.inspect", "data.read_rows", "data.aggregate", "data.write_inputs", "run.request_finish", "vdt.create_draft", "vdt.update_node", "vdt.set_formula",
   "vdt.update_input_values_batch", "vdt.fill_input_values_batch", "vdt.add_driver", "vdt.add_drivers_batch", "vdt.validate", "vdt.calculate",
   "skill.list", "skill.search", "skill.read", "skill.select", "skill.report_gap", "skill.compile_recipe", "skill.seed_draft_from_recipe", "skill.seed_topology", "excavation.seed_topology"
   ,"vdt.set_decomposition_plan", "vdt.inspect_hierarchy", "vdt.reparent_branch"
 ]);
 const singletonTools = new Set([
+  "data.open_file_import", "data.apply_file_branch",
   "scenario.save", "scenario.edit", "version.edit", "vdt.record_decomposition_assumption", "vdt.update_input_values_batch",
   PROPOSE_OUTCOME, "run.request_finish", "user.ask", "user.request_approval", "approval.request",
   "tools.describe", "skill.search", "skill.list", "skill.read", "skill.select", "skill.report_gap", "skill.compile_recipe", "skill.seed_topology",
@@ -187,6 +189,8 @@ export class LocalModelOutputSchema {
   private readonly mutatingNames = new Set<string>();
   private readonly datasets = new Map<string, Map<string,string[]>>();
   private sourcesListed = false;
+  private fileIntent: unknown;
+  private filePreview: string | undefined;
   private readonly verification = new LocalModelVerification();
 
   admits(name: string): boolean { return this.admittedNames.has(name); }
@@ -273,10 +277,14 @@ export class LocalModelOutputSchema {
       if (planned && name === "vdt.add_drivers_batch" && !planned.additions.some(layer => layer.nodeIds.length > 1)) return false;
       if (planned && name === "vdt.set_formula" && !planned.calculatedIds?.length) return false;
       if(observation?.hierarchyRequired===true&&observation.hasDecompositionPlan===false&&["vdt.add_driver","vdt.add_drivers_batch","skill.seed_topology","skill.seed_draft_from_recipe","excavation.seed_topology","vdt.instantiate_subtree"].includes(name))return false;
+      if (this.fileIntent && name === "data.write_inputs") return false;
+      if (name === "data.open_file_import" && this.fileIntent === "ask") return false;
+      if (name === "data.apply_file_branch" && (this.fileIntent !== "build" || !this.filePreview)) return false;
+      if (this.fileIntent && this.mutatingNames.has(name) && observation?.constructingTree === false && name !== "data.apply_file_branch") return false;
       if(name==="data.list_sources"&&this.sourcesListed)return false;
       if(name==="data.inspect"&&this.datasets.size&&[...this.datasets.values()].every(t=>t.size))return false;
       if(name.startsWith("data.")&&name!=="data.list_sources"&&!this.datasets.size)return false;
-      if(["data.read_rows","data.aggregate","data.write_inputs"].includes(name)&&![...this.datasets.values()].some(t=>t.size))return false;
+      if(["data.read_rows","data.aggregate","data.write_inputs","data.open_file_import"].includes(name)&&![...this.datasets.values()].some(t=>t.size))return false;
       if(name==="data.write_inputs"&&observation?.unfilledInputCount===0)return false;
       if (name === "skill.seed_topology" && !topologies.length) return false;
       if (name === "skill.report_gap" && !skills) return false;
@@ -414,6 +422,7 @@ export class LocalModelOutputSchema {
       this.initialized = true;
       this.lazy = delta.context.tools.some((tool) => isObject(tool) && tool.name === "tools.describe");
       this.mode = isObject(delta.context.brief) ? delta.context.brief.mode : undefined;
+      if (isObject(delta.context.brief) && isObject(delta.context.brief.fileRequest)) this.fileIntent = delta.context.brief.fileRequest.intent;
       for (const tool of delta.context.tools) {
         if (isObject(tool) && typeof tool.name === "string" && isObject(tool.inputJsonSchema)) {
           if (tool.name === "vdt.create_draft" && isObject(delta.context.brief) && delta.context.brief.mode !== "generate_vdt") continue;
@@ -434,6 +443,10 @@ export class LocalModelOutputSchema {
       for (const result of delta.results) {
         if(isObject(result)&&this.admittedNames.has(String(result.toolName))&&["succeeded","replayed"].includes(String(result.status))&&isObject(result.payload)&&isObject(result.payload.output)){
           const output=result.payload.output;
+          if (result.toolName === "data.open_file_import") {
+            this.filePreview = output.status === "file_preview_ready" && typeof output.controlId === "string" ? output.controlId : undefined;
+          }
+          if (result.payload.projectChanged === true) this.filePreview = undefined;
           if(result.toolName==="data.list_sources"&&Array.isArray(output.sources)){
             this.sourcesListed=true;
             for(const source of output.sources.slice(0,20))if(isObject(source)&&typeof source.datasetId==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(source.datasetId)&&!this.datasets.has(source.datasetId))this.datasets.set(source.datasetId,new Map());
@@ -466,6 +479,8 @@ export class LocalModelOutputSchema {
    * Selecting a source/table/metric remains the actor's choice; ownership and
    * complete-data validation remain canonical tool checks. */
   private groundDataArguments(name:string,schema:JsonObject):JsonObject {
+    if (name === "data.apply_file_branch") return this.filePreview
+      ? { ...schema, properties: { controlId: { type: "string", const: this.filePreview } } } : schema;
     if(!name.startsWith("data.")||name==="data.list_sources"||!this.datasets.size)return schema;
     const variants:JsonObject[]=[];
     for(const [datasetId,tables]of this.datasets){
@@ -474,6 +489,15 @@ export class LocalModelOutputSchema {
         copy.properties.datasetId={type:"string",const:datasetId};
         if(tableId!==undefined)copy.properties.tableId={type:"string",const:tableId};
         const restrict=(p:unknown,key:string)=>{if(isObject(p)&&isObject(p[key]))p[key]={...p[key]as JsonObject,enum:columns};};
+        if (name === "data.open_file_import") {
+          for (const key of ["valueColumn", "eventIdColumn", "dateColumn"]) restrict(copy.properties, key);
+          const categories = copy.properties.categoryColumns;
+          if (isObject(categories) && isObject(categories.items)) categories.items = { ...categories.items, enum: columns };
+          for (const key of ["rowFilter", "classification"]) {
+            const scope = copy.properties[key];
+            if (isObject(scope)) restrict(scope.properties, "column");
+          }
+        }
         const metrics=copy.properties.metrics;
         if(isObject(metrics)&&isObject(metrics.items)&&isObject(metrics.items.properties)){restrict(metrics.items.properties,"column");restrict(metrics.items.properties,"denominatorColumn");}
         const groups=copy.properties.groupBy;if(isObject(groups)&&isObject(groups.items))groups.items={...groups.items,enum:columns};
@@ -722,7 +746,7 @@ export function groundNodeIds(name: string, schema: JsonObject, ids: string[], l
   const restrict = (fields: JsonObject, field: string, choices: string[]) => {
     if (choices.length && isObject(fields[field])) fields[field] = { ...fields[field], enum: choices };
   };
-  if (["vdt.update_node", "vdt.set_formula", "vdt.delete_node", "project.get_node"].includes(name)) restrict(properties, "nodeId", ids);
+  if (["vdt.update_node", "vdt.set_formula", "vdt.delete_node", "project.get_node", "data.open_file_import"].includes(name)) restrict(properties, "nodeId", ids);
   if(name==="vdt.reparent_branch")for(const field of ["nodeId","parentNodeId","fromParentNodeId"])restrict(properties,field,ids);
   if (name === "vdt.add_driver") restrict(properties, "parentNodeId", ids);
   if (name === "project.get_subtree") restrict(properties, "rootNodeId", ids);
