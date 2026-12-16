@@ -1,5 +1,21 @@
 # Formula And Calculation Engine
 
+## File-derived baselines and verification
+
+A reviewed partition sums each event once through its immediate category
+parents. Date and category selection precede the agreed normalization.
+Materialized inputs drive ordinary graph calculations. Reconciliation preserves
+the target ID. When older children are kept at zero they become contextual.
+Evaluate a retained formula against zero for every inactive dependency. If
+the result would be nonzero or undefined, keep the old expression in the
+description and use a zero input. A checkpoint retains the original graph.
+
+[File proof](implementation/VDT_FILE_VERIFICATION_2026-12-17.md) replays source
+rows and dependent expressions for a saved revision. An XLSX copy compares
+linked calculations with the saved baseline. Some layouts require a fixed
+selection of source addresses. Changing a cell's value recalculates that copy.
+Changing the selection or refreshing the VDT requires a new review.
+
 ## Baseline back-calculation
 
 `VdtNode.goalSeek?: { targetNodeId: string; targetValue: number }` stores a finite

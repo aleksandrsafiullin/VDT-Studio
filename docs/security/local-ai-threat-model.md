@@ -2,6 +2,20 @@
 
 ## Review and release-check boundaries
 
+### Project sources and verification copies
+
+Project and tree ownership, current attachment where required, the saved
+revision and original bytes are verified on the server. Local file review
+can expose client names and transactions to the analyst. Provider-assisted
+analysis may send samples through the selected connection. Workbook text
+and proposed categories cannot authorize changes. Verification copies of
+[supported workbooks](../implementation/VDT_FILE_VERIFICATION_2026-12-17.md)
+preserve original workbook content, including existing formulas. Treat the
+copy with the same trust as the source. Host-generated cells distinguish
+literal labels from calculated formulas.
+
+### Other release checks
+
 The [Windows diagnostic](implementation/OPEN_ALPHA_W8_2026-11-13.md#manual-connection-check-on-an-installed-validation-build)
 uses a fixed validation archive and a verified, loopback-only model
 server under a disposable runner profile. It skips installed subscription
