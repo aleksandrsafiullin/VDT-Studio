@@ -149,6 +149,7 @@ export function SourceActivity({ data, history }: { data: SourceInspection; hist
             <span className="font-medium text-ink">{action.actor} · {action.title}</span>
             <time className="ml-2" dateTime={action.at}>{new Date(action.at).toLocaleString()}</time>
             <p>{action.detail}</p>
+            {action.decision && <details><summary className="cursor-pointer">Revision ID</summary><code>{action.decision.revisionId}</code></details>}
             {action.steps.length > 0 && <ol className="list-decimal pl-4">{action.steps.map((step, i) => <li key={i}>{step}</li>)}</ol>}
           </li>
         ))}

@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { assertSafeId, getWindowsStorageForProfile, openVdtDatabase, publishWindowsStorageFileIfAbsent, type WindowsStorageDirectory } from "@vdt-studio/storage";
 import type { VdtProject } from "@vdt-studio/vdt-core";
+import type { BranchSnapshot } from "@/lib/file-branch-review";
 import { DataParserError, PARSER_RESOURCE_LIMITS, type DataDiscoveryFileMetadata, type DataDiscoveryRunSnapshot } from "@vdt-studio/data-harness";
 
 export interface DatasetFileOwner {
@@ -458,6 +459,7 @@ export async function listSourceReviews(owner: DataOwner, datasetId: string, has
     updatedAt: string;
     status: DataDiscoveryRunSnapshot["status"];
     targetNodeId?: string | undefined;
+    branch?: { id: string; parentRevisionId: string; targetName: string } | undefined;
     calculation?: string | undefined;
     categories: string[];
     coverage?: { includedRows: number; totalRows: number } | undefined;
@@ -475,14 +477,19 @@ export async function listSourceReviews(owner: DataOwner, datasetId: string, has
         try {
           await withChildDirectory(parent, runId, false, async directory => {
             const raw = await readStorageFile(directory, "snapshot.json", MAX_DISCOVERY_RECORD_BYTES);
-            const snapshot = JSON.parse(raw.toString("utf8")) as DataDiscoveryRunSnapshot;
+            const snapshot = JSON.parse(raw.toString("utf8")) as BranchSnapshot;
             if (snapshot.runId !== runId || snapshot.datasetId !== datasetId || snapshot.file.storageRef !== datasetId
               || snapshot.file.contentHash !== hash || snapshot.workspaceProjectId !== owner.projectId
               || snapshot.vdtId !== owner.vdtId || snapshot.projectId !== owner.graphProjectId) return;
             assertOwnership(snapshot.file, owner);
-            const { updatedAt, status, auditLog, incomingKpi, entryContext } = snapshot;
+            const { updatedAt, status, auditLog, incomingKpi, entryContext, fileBranch } = snapshot;
+            const parentRevisionId = fileBranch?.base?.expectedHead?.activeRevisionId;
+            if (fileBranch && (!parentRevisionId || fileBranch.base.projectId !== owner.projectId
+              || fileBranch.base.vdtId !== owner.vdtId || fileBranch.targetNodeId !== entryContext?.targetNodeId
+              || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(fileBranch.id))) return;
             reviews.push({
               updatedAt, status,
+              branch: fileBranch && parentRevisionId ? { id: fileBranch.id, parentRevisionId, targetName: fileBranch.targetName } : undefined,
               targetNodeId: entryContext?.targetNodeId,
               calculation: incomingKpi?.calculation?.slice(0, 4000),
               categories: incomingKpi?.options.categoryColumns ?? [],

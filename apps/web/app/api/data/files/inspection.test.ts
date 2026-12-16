@@ -3,12 +3,15 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { openVdtDatabase } from "@vdt-studio/storage";
+import { openVdtDatabase, SqliteVdtDatabase } from "@vdt-studio/storage";
 import { applyChangeSet, calculateGraph, EXCEL_MIME_TYPE, productionVolumeProject, type VdtProject } from "@vdt-studio/vdt-core";
 import type { DataDiscoveryRunSnapshot } from "@vdt-studio/data-harness";
 import type { ProjectFileSource } from "@/lib/project-files-client";
+import { suggestedFillMatches, type BranchSnapshot } from "@/lib/file-branch-review";
 import { fileSourcesForNode, sourceEndpoint, type FileHistory, type InspectQuery, type SourceInspection } from "@/lib/file-inspection";
 import { POST as discover } from "../discovery/runs/route";
+import { POST as reconcile } from "../discovery/runs/[runId]/reconcile/route";
+import { POST as cancel } from "../discovery/runs/[runId]/cancel/route";
 import { GET as history } from "./[datasetId]/history/route";
 import { GET as inspect } from "./[datasetId]/inspect/route";
 import { GET as verify } from "./[datasetId]/verification/route";
@@ -114,6 +117,46 @@ async function mapAndSave(vdtId: string, days: 1 | 2 | "ledger") {
     id: "rev_" + vdtId, projectId, vdtId, revisionNo: 2, parentRevisionId: "base_" + vdtId, source: "user", project: saved
   }));
   return saved;
+}
+
+async function previewExistingBranch() {
+  const project = draft(first);
+  const root = project.graph.nodes[0]!;
+  root.formula = "hydraulic + electric";
+  root.unit = "h";
+  for (const [id, name] of [["hydraulic", "Гидравлика"], ["electric", "Электрика"]] as const) {
+    project.graph.nodes.push({ id, type: "input", name, unit: "h", baselineValue: 5, status: "accepted",
+      aiGenerated: false, createdAt: root.createdAt, updatedAt: root.updatedAt });
+    project.graph.edges.push({ id: "edge_" + id, sourceNodeId: root.id, targetNodeId: id, relation: "formula_dependency", aiGenerated: false });
+  }
+  storage(db => {
+    db.createVdt({ id: first, projectId, name: "Equipment", rootKpi: root.name });
+    db.saveVdtRevision({ id: "initial", projectId, vdtId: first, revisionNo: 1, source: "user", project });
+  });
+  await change("attach", first);
+  const post = (body: object) => new Request(origin + "/api/data/discovery/runs", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ projectId, vdtId: first, project, ...body })
+  });
+  const preview = await discover(post({
+    datasetId: source.datasetId, entryContext: { targetNodeId: root.id, purpose: "incoming_kpis" },
+    incomingKpiOptions: { tableId: "table_1", categoryColumns: ["Причина"], eventIdColumn: "event_id",
+      duration: { mode: "column", column: "Минуты", unit: "minutes" }, normalization: { mode: "period_total" },
+      rowFilter: { column: "Тип", value: "Внеплановые" }, confirmed: true }
+  }));
+  const { snapshot } = await preview.json() as { snapshot: BranchSnapshot };
+  expect(snapshot.status).toBe("waiting_review");
+  const review = snapshot.fileBranch!;
+  const context = { params: Promise.resolve({ runId: snapshot.runId }) };
+  return { project, post, context, review };
+}
+
+async function activity(revisionId: string) {
+  globalThis.__vdtDataApiStore = undefined;
+  const response = await history(request({ vdtId: first, revisionId }, "history"), params());
+  const body = await response.json() as FileHistory;
+  expect(response.status, JSON.stringify(body)).toBe(200);
+  return body.actions;
 }
 
 describe("retained file inspection and recorded activity", { timeout: 30_000 }, () => {
@@ -222,6 +265,74 @@ describe("retained file inspection and recorded activity", { timeout: 30_000 }, 
     expect((await copy.arrayBuffer()).byteLength).toBeGreaterThan(0);
     const original = await download(new Request(origin + data.file.download), params());
     expect(new Uint8Array(await original.arrayBuffer())).toEqual(new Uint8Array(bytes));
+  });
+
+  it.each([
+    ["replace", "Replaced existing branches"],
+    ["zero", "Kept existing branches at zero"],
+    ["fill", "Updated matched KPI values"]
+  ])("records the %s decision at its own revision even after another save", async (action, title) => {
+    const { post, review, context } = await previewExistingBranch();
+    expect(await activity("initial")).toEqual([expect.objectContaining({ title: expect.stringContaining("Awaiting your decision") })]);
+    const accepted = await reconcile(post({ base: review.base, decision: {
+      reviewId: review.id, action, ...(action === "fill" ? { matches: suggestedFillMatches(review) } : {})
+    } }), context);
+    const result = await accepted.json();
+    expect(accepted.status, JSON.stringify(result.error)).toBe(201);
+    const { revision } = result;
+    expect(revision.calculation).toMatchObject({ schemaVersion: "file_branch_result.v1", action, reviewId: review.id,
+      contentHash: source.file.contentHash, datasetId: source.datasetId, targetNodeId: review.targetNodeId });
+    const expected = { actor: "User", title: expect.stringContaining(title), detail: "Applied in saved version 2",
+      at: revision.createdAt, steps: [], decision: { action, revisionId: revision.id, revisionNo: 2 } };
+    const saved = await activity(revision.id);
+    expect(saved).toContainEqual(expected);
+    expect(JSON.stringify(saved)).not.toMatch(/waiting review|Awaiting your decision/i);
+    storage(db => {
+      const key = "file-branch:" + review.id;
+      expect(db.getCommittedRevisionByKey("other_project", first, key)).toBeNull();
+      expect(db.getCommittedRevisionByKey(projectId, second, key)).toBeNull();
+      expect(db.getCommittedRevisionByKey(projectId, first, key + "-other")).toBeNull();
+      db.saveVdtRevision({ projectId, vdtId: first, revisionNo: 3, id: "later", source: "user",
+        parentRevisionId: revision.id, project: { ...result.project, versions: [] } });
+    });
+    expect(await activity("later")).toContainEqual(expected);
+  });
+
+  it("reports cancellation independently of a pending question and does not infer acceptance from the revision summary", async () => {
+    const { post, review, context, project } = await previewExistingBranch();
+    expect((await cancel(post({ reviewId: review.id }), context)).status).toBe(200);
+    storage(db => db.saveVdtRevision({ projectId, vdtId: first, revisionNo: 2, id: "unrelated", source: "user", project,
+      parentRevisionId: "initial", summary: "File import · replace · " + review.targetName }));
+    const actions = await activity("unrelated");
+    expect(actions).toEqual([expect.objectContaining({ title: expect.stringContaining("Review cancelled") })]);
+    expect(actions[0]?.decision).toBeUndefined();
+  });
+
+  it.each(["legacy", "mismatch"])("checks the original saved checkpoint for %s decision evidence", async mode => {
+    const { post, review, context } = await previewExistingBranch();
+    const commit = SqliteVdtDatabase.prototype.commitVdtRevision;
+    // Simulate the exact earlier command without a result object, or an
+    // inconsistent result. The normal disk and SQLite publication still run.
+    const spy = vi.spyOn(SqliteVdtDatabase.prototype, "commitVdtRevision").mockImplementationOnce(function (
+      this: SqliteVdtDatabase, input: Parameters<typeof commit>[0]
+    ) {
+      const calculation = mode === "legacy" ? null : {
+        schemaVersion: "file_branch_result.v1", reviewId: review.id, action: "replace",
+        datasetId: source.datasetId, targetNodeId: review.targetNodeId, contentHash: "different"
+      };
+      return commit.call(this, { ...input, command: {
+        ...input.command, intent: { ...input.command.intent, calculation }
+      } });
+    });
+    const accepted = await reconcile(post({ base: review.base, decision: { reviewId: review.id, action: "replace" } }), context)
+      .finally(() => spy.mockRestore());
+    const { revision, project } = await accepted.json();
+    expect(accepted.status).toBe(201);
+    storage(db => db.saveVdtRevision({ projectId, vdtId: first, revisionNo: 3, id: "after", source: "user",
+      parentRevisionId: revision.id, project: { ...project, versions: [] } }));
+    const actions = await activity("after");
+    const evidence = actions.flatMap(item => item.decision ? [item.decision] : []);
+    expect(evidence).toEqual(mode === "legacy" ? [{ action: "replace", revisionId: revision.id, revisionNo: 2 }] : []);
   });
 
   it("projects only import reviews and successful agent operations for this project, tree and source digest", async () => {

@@ -48,7 +48,8 @@ export interface SourceInspection {
 
 export interface FileAction {
   at: string;
-  actor: "Agent" | "Import" | "Review";
+  actor: "Agent" | "Import" | "Review" | "User";
+  decision?: { action: "replace" | "zero" | "fill"; revisionId: string; revisionNo: number };
   title: string;
   detail: string;
   steps: string[];

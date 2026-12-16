@@ -671,6 +671,23 @@ export class SqliteVdtDatabase implements VdtDatabase {
     return row ? revisionFromRow(row) : null;
   }
 
+  /** Lookup by the unique (vdt_id, idempotency_key) index. A pending or
+   * rejected attempt cannot serve as evidence that a decision was applied. */
+  getCommittedRevisionByKey(projectId: string, vdtId: string, idempotencyKey: string): VdtRevisionRecord | null {
+    assertSafeId(projectId, "projectId");
+    assertSafeId(vdtId, "vdtId");
+    const row = this.db.prepare(`
+      SELECT r.* FROM revision_commit_attempts a
+      JOIN revision_commit_records c ON c.attempt_id = a.attempt_id AND c.revision_id = a.revision_id
+        AND c.project_id = a.project_id AND c.vdt_id = a.vdt_id AND c.idempotency_key = a.idempotency_key
+      JOIN vdt_revisions r ON r.id = c.revision_id AND r.vdt_id = c.vdt_id AND r.revision_no = c.revision_no
+      JOIN vdts v ON v.id = r.vdt_id AND v.project_id = c.project_id
+      WHERE a.vdt_id = ? AND a.idempotency_key = ? AND a.project_id = ?
+        AND a.operation = 'revision.commit' AND a.state = 'completed' AND c.state = 'committed'
+    `).get(vdtId, idempotencyKey, projectId) as Row | undefined;
+    return row ? revisionFromRow(row) : null;
+  }
+
   listVdtRevisions(vdtId: string): VdtRevisionRecord[] {
     assertSafeId(vdtId, "vdtId");
     return (this.db.prepare("SELECT * FROM vdt_revisions WHERE vdt_id = ? ORDER BY revision_no ASC").all(vdtId) as Row[])

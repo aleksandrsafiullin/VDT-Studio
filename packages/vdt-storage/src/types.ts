@@ -506,6 +506,7 @@ export interface VdtDatabase {
   getRevisionCommitAttempt(attemptId: string): RevisionCommitAttemptV1 | null;
   readVdtRevision(record: VdtRevisionRecord): VdtProject;
   getVdtRevision(revisionId: string): VdtRevisionRecord | null;
+  getCommittedRevisionByKey(projectId: string, vdtId: string, idempotencyKey: string): VdtRevisionRecord | null;
   listVdtRevisions(vdtId: string): VdtRevisionRecord[];
   createConversation(input: {
     id: string;

@@ -1,5 +1,7 @@
 import type { VdtNode } from "@vdt-studio/vdt-core";
 import type { DataTable } from "@vdt-studio/data-harness";
+import type { VdtDatabase } from "@vdt-studio/storage";
+import type { BranchDecision } from "@/lib/file-branch-review";
 import { SOURCE_PAGE_SIZE, type FileAction, type FileHistory, type SourceInspection, type SourceKpi } from "@/lib/file-inspection";
 import { openVdtStorageDatabase } from "../vdt/storage-database";
 import { buildFileProof, parseProofTables } from "./file-proof";
@@ -55,7 +57,7 @@ function calculationSteps(node: VdtNode | undefined): string[] {
 function summarize(proof: Proof, node: VdtNode | undefined, table: DataTable | undefined): SourceKpi {
   const { nodeId, name, unit, tableId, savedValue, calculatedValue, difference, calculation, issue, kind } = proof;
   return { nodeId, name, unit, tableId, savedValue, calculatedValue, difference, calculation, issue, kind,
-    included: proof.rowIndexes.length, total: table?.rows.length ?? 0, steps: issue ? [] : calculationSteps(node) };
+    included: proof.rowIndexes.length, total: table?.rows.length ?? 0, steps: issue || !proof.recipe ? [] : calculationSteps(node) };
 }
 
 function rowsPage(tables: DataTable[], proofs: Proof[], query: URLSearchParams): SourceInspection["page"] {
@@ -127,15 +129,58 @@ const TOOL_TITLES: Record<string, string> = {
   "data.apply_file_branch": "Processed a file breakdown"
 };
 
-function sourceEvents(owner: DataOwner, file: StoredDatasetFile) {
-  const database = openVdtStorageDatabase(process.cwd());
-  try {
-    return database.listSourceEvents(owner.projectId, owner.vdtId, file.datasetId, file.metadata.contentHash);
-  } finally { database.close(); }
+type Review = Awaited<ReturnType<typeof listSourceReviews>>["reviews"][number];
+const decisionTitles: Record<BranchDecision, string> = {
+  replace: "Replaced existing branches",
+  zero: "Kept existing branches at zero and added file categories",
+  fill: "Updated matched KPI values without rebuilding the branch"
+};
+
+/** The discovery snapshot describes a proposed change. Only a committed
+ * revision for this exact question can demonstrate the user's decision. */
+function appliedDecision(db: VdtDatabase, owner: DataOwner, file: StoredDatasetFile, review: Review, tree: Tree): FileAction | undefined {
+  const { branch } = review;
+  if (!branch || review.status !== "waiting_review") return;
+  const revision = db.getCommittedRevisionByKey(owner.projectId, owner.vdtId, `file-branch:${branch.id}`);
+  if (!revision || revision.parentRevisionId !== branch.parentRevisionId || revision.source !== "user"
+    || revision.revisionNo > tree.revisionNo) return;
+  let action: BranchDecision | undefined;
+  if (revision.calculation != null) {
+    const result = revision.calculation as Record<string, unknown>;
+    if (result.schemaVersion !== "file_branch_result.v1" || result.reviewId !== branch.id
+      || result.targetNodeId !== review.targetNodeId || result.datasetId !== file.datasetId
+      || result.contentHash !== file.metadata.contentHash) return;
+    if (result.action === "replace" || result.action === "zero" || result.action === "fill") action = result.action;
+  } else {
+    // Earlier releases recorded the reviewed checkpoint in the immutable
+    // revision. Read only the indexed match, never the entire revision chain.
+    const graph = revision.id === tree.revisionId ? tree.project : db.readVdtRevision(revision);
+    const checkpoint = graph.versions.at(-1);
+    if (graph.id !== owner.graphProjectId || checkpoint?.taskType !== "analyze_raw_dataset"
+      || checkpoint.name !== `Before file import · ${branch.targetName}` || !graph.graph.nodes.some(node => {
+        const mapping = node.dataMapping?.incomingKpi;
+        return mapping?.datasetId === file.datasetId && mapping.contentHash === file.metadata.contentHash
+          && mapping.targetNodeId === review.targetNodeId && !node.tags?.includes("file_inactive");
+      })) return;
+    action = (Object.keys(decisionTitles) as BranchDecision[]).find(choice =>
+      checkpoint.description === `${file.metadata.fileName} · ${choice} · ${branch.id}`
+      && revision.summary === `File import · ${choice} · ${branch.targetName}`);
+  }
+  if (!action) return;
+  return {
+    at: revision.createdAt, actor: "User", title: `${branch.targetName} · ${decisionTitles[action]}`,
+    detail: `Applied in saved version ${revision.revisionNo}`, steps: [],
+    decision: { action, revisionId: revision.id, revisionNo: revision.revisionNo }
+  };
 }
 
-function savedTarget(tree: Tree, nodeId?: string) {
-  return tree.project.graph.nodes.find(node => node.id === nodeId)?.name;
+function reviewStatus(review: Review, applied: boolean, revisionId: string) {
+  if (review.status === "cancelled") return "Review cancelled";
+  if (review.status === "succeeded") return "Validated for preview";
+  if (review.status !== "waiting_review") return review.status.replaceAll("_", " ");
+  if (!review.branch) return "Mapping preview prepared";
+  if (applied) return "Branch comparison prepared";
+  return revisionId === review.branch.parentRevisionId ? "Awaiting your decision" : "Review superseded by a tree change";
 }
 
 export async function inspectHistory(request: Request, datasetId: string): Promise<FileHistory> {
@@ -147,29 +192,38 @@ export async function inspectHistory(request: Request, datasetId: string): Promi
     const file = checkFile(source, query);
     const { reviews, truncated } = await listSourceReviews(owner, datasetId, file.metadata.contentHash, request.signal);
     const tree = readProofRevision(owner, revisionId);
-    const events = sourceEvents(owner, file);
-    const actions: FileAction[] = reviews.map(review => {
-      const target = savedTarget(tree, review.targetNodeId);
-      const status = review.status === "succeeded" ? "validated for preview" : review.status.replaceAll("_", " ");
-      const { coverage } = review;
-      return {
-        at: review.updatedAt, actor: review.usedModel ? "Agent" : "Import",
-        title: `${target ?? "File mapping"} · ${status}`,
-        detail: coverage ? `${coverage.includedRows} of ${coverage.totalRows} rows included` : "Source analysis",
-        steps: [
-          ...(review.categories.length ? [review.categories.join(" → ")] : []),
-          ...(review.calculation ? [review.calculation] : []),
-          ...review.operations
-        ]
-      };
-    });
-    for (const event of events.slice(0, 100)) {
-      const tool = String(event.metadata?.toolName ?? "");
-      if (!Object.hasOwn(TOOL_TITLES, tool)) continue;
-      const steps = (event.metadata?.fileOperation as { steps?: unknown } | undefined)?.steps;
-      actions.push({ at: event.createdAt, actor: "Agent", title: TOOL_TITLES[tool]!, detail: tool,
-        steps: Array.isArray(steps) ? steps.filter((value): value is string => typeof value === "string") : [] });
-    }
-    return { actions: actions.sort((a, b) => b.at.localeCompare(a.at)), truncated: truncated || events.length > 100 };
+    const database = openVdtStorageDatabase(process.cwd());
+    try {
+      const events = database.listSourceEvents(owner.projectId, owner.vdtId, file.datasetId, file.metadata.contentHash);
+      const actions: FileAction[] = [];
+      for (const review of reviews) {
+        checkAnalysisCancellation(request.signal);
+        const decision = appliedDecision(database, owner, file, review, tree);
+        if (decision) actions.push(decision);
+        const target = review.branch?.targetName ?? tree.project.graph.nodes.find(node => node.id === review.targetNodeId)?.name;
+        const { coverage } = review;
+        actions.push({
+          at: review.updatedAt, actor: review.usedModel ? "Agent" : "Import",
+          title: `${target ?? "File mapping"} · ${reviewStatus(review, Boolean(decision), revisionId)}`,
+          detail: coverage ? `${coverage.includedRows} of ${coverage.totalRows} rows included` : "Source analysis",
+          steps: [
+            ...(review.categories.length ? [review.categories.join(" → ")] : []),
+            ...(review.calculation ? [review.calculation] : []),
+            ...review.operations
+          ]
+        });
+      }
+      for (const event of events.slice(0, 100)) {
+        const tool = String(event.metadata?.toolName ?? "");
+        if (!Object.hasOwn(TOOL_TITLES, tool)) continue;
+        const steps = (event.metadata?.fileOperation as { steps?: unknown } | undefined)?.steps;
+        actions.push({ at: event.createdAt, actor: "Agent", title: TOOL_TITLES[tool]!, detail: tool,
+          steps: Array.isArray(steps) ? steps.filter((value): value is string => typeof value === "string") : [] });
+      }
+      if (database.getVdtRevisionHead(owner.vdtId)?.activeRevisionId !== revisionId) {
+        throw new DataApiError("The saved tree changed. Refresh the file activity.", 409, "DATA_REVISION_CHANGED");
+      }
+      return { actions: actions.sort((a, b) => b.at.localeCompare(a.at)), truncated: truncated || events.length > 100 };
+    } finally { database.close(); }
   });
 }
