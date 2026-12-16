@@ -4,10 +4,11 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import type { VdtAgentRunSnapshot } from "@/lib/agent-client";
 import { FileImportHandoffButton } from "@/components/data-import/file-import-handoff-button";
 import { Button } from "@/components/ui/button";
-import { editorHandoffSchema, editorHandoffInstructions, type EditorHandoff } from "@/lib/editor-handoff";
+import { editorHandoffSchema, editorHandoffInstructions, skillReviewInstruction, type EditorHandoff } from "@/lib/editor-handoff";
 import { editorHandoffController, editorHandoffView, matchingFileHandoffDraftReceipt } from "@/lib/editor-handoff-controller";
 import { matchingSavedSmartHandoff, savedSmartHandoffHeadIsCurrent, type SmartKpiUndo } from "@/lib/smart-kpi-transaction";
 import { useVdtStudioStore } from "./vdt-store";
+import { SkillReviewHandoffButton } from "./skill-review-handoff";
 import { ProjectWorkspaceHandoff } from "./project-workspace-handoff";
 import { SuggestedKpiHandoffButton } from "./suggested-kpi-handoff";
 import { openVdtExportMenu } from "./vdt-export-menu";
@@ -27,12 +28,12 @@ export function EditorHandoffActions({ run }: { run?: VdtAgentRunSnapshot | unde
 
   return (
     <div className="flex flex-wrap gap-2" data-testid="agent-editor-handoffs">
-      {actions.map(({ id, data }) => <HandoffAction key={id} id={id} runId={run.runId} handoff={data} />)}
+      {actions.map(({ id, data }) => <HandoffAction key={id} id={id} runId={run.runId} handoff={data} instruction={data.action === "skill_review" ? skillReviewInstruction(run, data) : undefined} />)}
     </div>
   );
 }
 
-function HandoffAction({ id, runId, handoff }: { id: string; runId: string; handoff: EditorHandoff }) {
+function HandoffAction({ id, runId, handoff, instruction }: { id: string; runId: string; handoff: EditorHandoff; instruction: string | undefined }) {
   const status = useSyncExternalStore(editorHandoffController.subscribe, () => editorHandoffController.state(runId, id), () => undefined);
   const fileDraftReceipt = useVdtStudioStore(state => matchingFileHandoffDraftReceipt(state, { runId, id, handoff }));
   const savedSmart = useVdtStudioStore(state => matchingSavedSmartHandoff(state, runId, id, handoff));
@@ -60,6 +61,7 @@ function HandoffAction({ id, runId, handoff }: { id: string; runId: string; hand
   if (status && typeof status !== "string" && status.kind !== "file"
     && (status.kind !== "smart" || status.durability === "draft")) {
     const message = status.kind === "smart" ? "Suggested KPIs applied to the draft."
+      : status.kind === "skill_saved" ? `Skill saved in the library · v${status.version}.`
       : status.kind === "portable_download" ? `${status.format === "json" ? "JSON" : "Markdown"} download started.`
       : "Project workspace opened.";
     return <p role="status" className="text-xs text-muted">{message}</p>;
@@ -71,6 +73,7 @@ function HandoffAction({ id, runId, handoff }: { id: string; runId: string; hand
         const attempt = start();
         if (attempt && !openVdtExportMenu(attempt)) attempt.cancel();
       }}>Open VDT export formats</Button>
+      : handoff.action === "skill_review" ? <SkillReviewHandoffButton id={id} handoff={handoff} instruction={instruction} start={start} />
       : <ProjectWorkspaceHandoff projectId={handoff.projectId} vdtId={handoff.vdtId} startHandoff={start} />}
     <p role="status" className="text-xs text-muted">{stale ? "This control targets a different saved revision. Ask again from the current VDT."
       : status === "cancelled" ? "Cancelled. You can reopen this control." : editorHandoffInstructions[handoff.action]}</p>

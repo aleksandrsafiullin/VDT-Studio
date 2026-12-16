@@ -57,3 +57,9 @@
   .footerActions { justify-content: flex-end; width: 100%; }
   .choices > button { flex: 1; }
 }
+
+.preview > .comparison { margin-top: 14px; }
+.nodeLinks span { font-size: 11px; color: #526885; background: #f4f7fb; border-radius: 5px; padding: 5px 8px; overflow-wrap: anywhere; }
+.saved { display: grid; gap: 10px; line-height: 1.55; color: #345943; font-size: 13px; }
+.saved code { font-size: 12px; padding: 10px 12px; background: #f2f7f3; border-radius: 8px; overflow-wrap: anywhere; }
+.saved p { margin: 0; color: #566373; }

@@ -1,4 +1,5 @@
 import type { VdtProject } from "@vdt-studio/vdt-core";
+import { skillNarrative, sourceArtifact } from "./skill-author-privacy";
 
 /** Browser-safe contract shared by authoring, review and explicit persistence. */
 export interface SkillUpdateTarget {
@@ -24,9 +25,17 @@ export interface SkillUpdateChange {
 export interface SkillUpdateProposal {
   summary: string;
   raw: string;
+  baseRaw?: string;
+  evidenceNodeIds?: string[];
   warnings: string[];
   changes: SkillUpdateChange[];
   target: SkillUpdateTarget;
+}
+
+/** Including this tree's executable structure is always a distinct choice.
+ * In particular, a no-change assessment must not preselect a topology rewrite. */
+export function initialSkillChanges(proposal: SkillUpdateProposal): string[] {
+  return proposal.changes.filter(change => change.kind !== "topology").map(change => change.id);
 }
 
 const maximumSkillBytes = 128 * 1024;
@@ -43,9 +52,8 @@ function boundedText(value: string | undefined, limit: number, label: string) {
  * numerical site observations into reusable methodology. Formula constants and
  * unit names remain exact and are treated separately from narrative context. */
 function narrative(value: string | undefined, limit: number, label: string) {
-  return boundedText(value, limit, label)
-    ?.replace(/file:\/\/[^\s<>]+|\/(?:Users|Volumes|private|tmp|home|var)\/[^\s<>]+|[A-Za-z]:\\[^\s<>]+/g, "[source path omitted]")
-    .replace(/(?<![\p{L}\p{N}_])[-+]?\d+(?:[.,]\d+)*%?(?![\p{L}\p{N}_])/gu, "[site value omitted]");
+  const text = boundedText(value, limit, label);
+  return text === undefined ? undefined : skillNarrative(text);
 }
 
 export function skillAuthorSource(project: VdtProject) {
@@ -55,16 +63,20 @@ export function skillAuthorSource(project: VdtProject) {
   if (!root?.formula) throw new Error("The VDT needs a root formula before it can become a reusable skill.");
   const source = {
     rootNodeId: project.rootNodeId,
-    rootKpi: boundedText(root.name, 160, "Root KPI"),
+    rootKpi: narrative(root.name, 160, "Root KPI"),
     industry: narrative(project.industry, 160, "Industry"),
     unit: boundedText(root.unit, 80, "Unit"),
     nodes: project.graph.nodes.map(node => {
       if ((node.assumptions?.length ?? 0) > 12) throw new Error("A node has too many assumptions for Skill Author.");
+      const mapped = Boolean(node.dataMapping || node.valueSource?.sourceTier === "file");
+      if (sourceArtifact(node.id) || sourceArtifact(node.unit ?? "") || (node.formula && sourceArtifact(node.formula, true))) {
+        throw new Error("Remove file references from KPI identifiers, units and formulas before preparing a skill.");
+      }
       return {
-        id: boundedText(node.id, 160, "Node ID"), name: boundedText(node.name, 160, "Node name"),
+        id: boundedText(node.id, 160, "Node ID"), name: narrative(node.name, 160, "Node name"),
         unit: boundedText(node.unit, 80, "Unit"), formula: boundedText(node.formula, 4000, "Formula"), type: node.type,
-        ...(node.description ? { description: narrative(node.description, 2400, "Description") } : {}),
-        ...(node.assumptions?.length ? { assumptions: node.assumptions.map(value => narrative(value, 800, "Assumption")) } : {})
+        ...(!mapped && node.description ? { description: narrative(node.description, 2400, "Description") } : {}),
+        ...(!mapped && node.assumptions?.length ? { assumptions: node.assumptions.map(value => narrative(value, 800, "Assumption")) } : {})
       };
     }),
     edges: project.graph.edges.map(edge => ({ parentId: edge.sourceNodeId, childId: edge.targetNodeId, relation: edge.relation }))
@@ -82,7 +94,7 @@ export function skillWorkflowSourceKey(project: VdtProject): string {
     source: skillAuthorSource(project),
     narrative: {
       industry: project.industry ?? "",
-      nodes: project.graph.nodes.map(node => ({ id: node.id, description: node.description ?? "", assumptions: node.assumptions ?? [] }))
+      nodes: project.graph.nodes.map(node => ({ id: node.id, name: node.name, description: node.description ?? "", assumptions: node.assumptions ?? [] }))
     }
   });
 }

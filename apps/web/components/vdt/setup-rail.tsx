@@ -19,6 +19,7 @@ import { desktopLayoutMatches, subscribeDesktopLayout, useDesktopLayout } from "
 import { filterAgentChatHistoryForVdt, hasActiveWorkspaceVdt, selectedCliScanStatus, selectedNodeForAgentChat, shouldContinueOpenVdt, useVdtStudioStore } from "./vdt-store";
 import { formatActiveElapsed, GenerateActivityPanel } from "./generate-activity-panel";
 import { SettingsModal } from "./settings-modal";
+import { ComposerSkillReview, SkillChatReviewProvider } from "./skill-review-handoff";
 import { SkillContextControl, SkillContextSummary, useSkillContext } from "./skill-context-control";
 import type { SettingsSectionId } from "./settings-nav";
 import { selectedAppleVoice, useSpeechSettings, useSpeechStore } from "./speech-store";
@@ -210,10 +211,9 @@ export function SelectedKpiContext({ node, onClear }: { node: Pick<VdtNode, "id"
   );
 }
 
-function ModelContext({ briefRef, onManage }: { briefRef: RefObject<HTMLDetailsElement | null>; onManage: () => void }) {
+function ModelContext({ briefRef, onManage, skill }: { skill: ReturnType<typeof useSkillContext>; briefRef: RefObject<HTMLDetailsElement | null>; onManage: () => void }) {
   const brief = useVdtStudioStore(state => state.brief);
   const setBriefField = useVdtStudioStore(state => state.setBriefField);
-  const skill = useSkillContext();
   return (
     <details ref={briefRef} className={styles.brief} data-testid="agent-model-context">
       <summary className={styles.briefSummary}>
@@ -315,6 +315,7 @@ export function SetupRail({ starterPrompts, voiceSynthesis = null }: {
   /** Supplied only by an explicitly granted local synthesis owner. */
   voiceSynthesis?: VoiceSynthesis | null;
 }) {
+  const skill = useSkillContext();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>("execution");
   const [confirmSpeechDownload, setConfirmSpeechDownload] = useState(false);
@@ -885,6 +886,7 @@ ${text}` : text),
     return accepted;
   }
 
+  const manageSkills = () => { setSettingsSection("skills"); setSettingsOpen(true); };
   if (showCollapsed) {
     return (
       <PanelCollapseTab
@@ -943,7 +945,8 @@ ${text}` : text),
             />
           </div>
       </header>
-      <ModelContext key={draftScope} briefRef={briefRef} onManage={() => { setSettingsSection("skills"); setSettingsOpen(true); }} />
+      <ModelContext key={draftScope} briefRef={briefRef} skill={skill} onManage={manageSkills} />
+      <SkillChatReviewProvider scope={skill.scope} context={skill.context} onOpenLibrary={manageSkills}>
 
       <div className="flex min-h-0 flex-1 flex-col">
         <section
@@ -1213,6 +1216,8 @@ ${text}` : text),
                         briefRef.current.querySelector("input")?.focus();
                       }
                     }}><SlidersHorizontal size={16} aria-hidden="true" />Edit model context</button>
+                    <ComposerSkillReview className={styles.menuItem} feedback={instructionText} trigger={contextMenuButtonRef}
+                      onOpen={() => setContextMenuOpen(false)} />
                   </div>
                 ) : null}
               </div>
@@ -1352,6 +1357,7 @@ ${text}` : text),
         ) : <p className={styles.composerHint}>Enter to send <span>·</span> Shift + Enter for a new line</p>}
         </div>
       </div>
+      </SkillChatReviewProvider>
       <SettingsModal
         open={settingsOpen}
         onOpenChange={setSettingsOpen}

@@ -48,6 +48,6 @@ export async function POST(request: Request) {
         expectedFileHash: target.fileHash, raw: input.raw,
         sourceVdt: { projectId: input.projectId, vdtId: input.vdtId, rootKpi: vdt.rootKpi ?? vdt.name } }, repository);
     }));
-    return Response.json({ ok: true, skill }, { headers: { "cache-control": "no-store" } });
+    return Response.json({ ok: true, skill, rootPath: repository.files.rootPath }, { headers: { "cache-control": "no-store" } });
   } catch (error) { return skillErrorResponse(error); }
 }

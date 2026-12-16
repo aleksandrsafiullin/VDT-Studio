@@ -3,7 +3,7 @@ import { appleIsExpected, type AppleFirstLaunchStatus } from "./apple-first-laun
 import type { ExecutionSettings } from "./execution-mode-catalog";
 import { resolveExecutionSettings } from "./execution-mode-resolver";
 import { skillAuthorTimeoutMs } from "./skill-author-deadline";
-import { getVdtSkillContext, skillsChanged, type VdtSkillContext } from "./skills-client";
+import { getVdtSkillContext, readSkill, skillRequest, skillsChanged, type SkillDocument, type VdtSkillContext } from "./skills-client";
 import { taskExecutionAssertion } from "./task-execution-expectation";
 
 interface Preview {
@@ -62,4 +62,46 @@ export async function revalidateSkillWorkflowContext(input: {
     throw new Error("The selected skill changed. Context is refreshing; prepare the draft again after it updates.");
   }
   return fresh;
+}
+
+const universalSkillId = "generic.logical_kpi_decomposition";
+
+export function canReviewSelectedSkill(context?: VdtSkillContext): boolean {
+  return Boolean(context?.selection && context.skill && context.skill.id !== universalSkillId && !context.needsReselection);
+}
+
+export function skillReviewMode(context?: VdtSkillContext, createNew = false): "create" | "update" {
+  return !createNew && canReviewSelectedSkill(context) ? "update" : "create";
+}
+
+export interface SkillPublication {
+  skill: SkillDocument;
+  rootPath: string;
+}
+
+export function publishedSkillPath({ skill, rootPath }: SkillPublication) {
+  if (!skill.filePath || !rootPath) return skill.filePath ?? rootPath;
+  const separator = rootPath.includes("\\") ? "\\" : "/";
+  return [rootPath.replace(/[\\/]+$/, ""), ...skill.filePath.split(/[\\/]/)].join(separator);
+}
+
+/** A successful publication grants no selection authority. Recheck both the
+ * original tree selection and the exact, immutable published version before
+ * the separate user-initiated switch. The server enforces expectedRevision. */
+export async function applyPublishedSkill(input: Parameters<typeof revalidateSkillWorkflowContext>[0] & {
+  skill: SkillDocument; signal: AbortSignal;
+}) {
+  const { projectId, vdtId, signal, skill } = input;
+  const original = await revalidateSkillWorkflowContext(input);
+  const { skill: saved } = await readSkill(skill.id, skill.version);
+  if (!input.stillCurrent() || saved.id !== skill.id || saved.version !== skill.version || saved.contentHash !== skill.contentHash) {
+    throw new Error("The tree or saved version changed. Review the library before selecting a version.");
+  }
+  const result = await skillRequest<VdtSkillContext>("/api/skills/selection", {
+    projectId, vdtId, skillId: skill.id, version: skill.version, expectedRevision: original.selection?.revision ?? 0
+  }, signal);
+  if (result.selection?.skillId !== skill.id || result.selection.version !== skill.version || result.selection.contentHash !== skill.contentHash) {
+    throw new Error("Could not confirm the selected version. Check Context before retrying.");
+  }
+  return result;
 }
