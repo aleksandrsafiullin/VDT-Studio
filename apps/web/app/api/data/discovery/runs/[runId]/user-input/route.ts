@@ -6,7 +6,7 @@ import type { SemanticLogicalType } from "@vdt-studio/vdt-core";
 import { jsonError, readJsonObject } from "../../../../../vdt/storage-response";
 import { checkAnalysisCancellation, DataApiError, withRetainedDatasetForAnalysis, readDiscoveryRun, requireDataId, saveDiscoveryRun } from "../../../../store";
 import { assertRetainedAppleKpiScope, dataApiErrorResponse, readDataOwner, readIncomingKpiOptions, readProject, reviewProject } from "../../../../request-context";
-import { beginBranchReview } from "../../../../file-branch-review";
+import { beginBranchReview, publishCurrentBranchReview } from "../../../../file-branch-review";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -44,7 +44,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ run
       if (owner) { next.workspaceProjectId = owner.projectId; next.vdtId = owner.vdtId; }
       checkAnalysisCancellation(request.signal);
       assertRetainedAppleKpiScope(snapshot, owner, project);
-      await saveDiscoveryRun(next, owner);
+      if (branch) await publishCurrentBranchReview(snapshot, owner, request.signal, () => saveDiscoveryRun(next, owner));
+      else await saveDiscoveryRun(next, owner);
       assertRetainedAppleKpiScope(snapshot, owner, project);
       return Response.json({ ok: true, snapshot: next });
     });

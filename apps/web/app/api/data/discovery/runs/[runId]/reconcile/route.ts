@@ -7,8 +7,8 @@ import { openVdtStorageDatabase } from "@/app/api/vdt/storage-database";
 import { buildStoredProjectSummary, readJsonObject } from "@/app/api/vdt/storage-response";
 import { createStorageWriteActor, storageWriteErrorResponse } from "@/app/api/vdt/storage-write-adapter";
 import { dataApiErrorResponse, readDataOwner, readProject, requireLocalFileRequest, reviewProject } from "../../../../request-context";
-import { DataApiError, checkAnalysisCancellation, readDatasetFile, readDiscoveryRun, requireDataId, withRetainedDatasetForAnalysis } from "../../../../store";
-import { beginBranchReview, staleBranch } from "../../../../file-branch-review";
+import { DataApiError, readDatasetFile, readDiscoveryRun, requireDataId, withRetainedDatasetForAnalysis } from "../../../../store";
+import { beginBranchReview, publishCurrentBranchReview, staleBranch } from "../../../../file-branch-review";
 import { checkFillOverlap, describeBranch, reconcileFileBranch } from "../../../../file-branch-plan";
 
 export const runtime = "nodejs";
@@ -56,27 +56,26 @@ export async function POST(request: Request, { params }: { params: Promise<{ run
       // Only presentation coordinates may differ between the original graph and the live editor.
       const project = readProject(JSON.parse(JSON.stringify(reconcileFileBranch(current, checked, review, action, matches))), owner);
       if (action === "fill") await checkFillOverlap(project, file, review, matches, request.signal);
-      const latest: BranchSnapshot | undefined = await readDiscoveryRun(runId, owner);
-      if (latest?.fileBranch?.id !== id || latest.datasetId !== snapshot.datasetId) staleBranch();
       const retained = await readDatasetFile(snapshot.datasetId, owner, { signal: request.signal });
       if (retained?.metadata.contentHash !== snapshot.file.contentHash) staleBranch();
-      checkAnalysisCancellation(request.signal);
-      const db = openVdtStorageDatabase(process.cwd());
-      try {
-        const result = db.commitVdtRevision({
-          projectId: owner.projectId, vdtId: owner.vdtId, actor: createStorageWriteActor(owner.projectId),
-          command: { schemaVersion: "revision_commit.v2", idempotencyKey: `file-branch:${id}`,
-            expectedActiveRevisionId: base.expectedHead.activeRevisionId,
-            expectedActiveContentIdentity: base.expectedHead.activeContentIdentity,
-            expectedCommitGeneration: base.expectedHead.commitGeneration,
-            expectedRuntimeGeneration: base.expectedRuntime.runtimeGeneration,
-            expectedGenerationVersion: base.expectedRuntime.generationVersion,
-            intent: { source: "user", summary: `File import · ${action} · ${review.targetName}`, validation: null, calculation: null }
-          }, project
-        });
-        const summary = buildStoredProjectSummary(db, db.getProject(owner.projectId)!);
-        return Response.json({ ok: true, reviewId, action, project, summary, head: result.head, revision: result.revision }, { status: 201 });
-      } finally { db.close(); }
+      return publishCurrentBranchReview(snapshot, owner, request.signal, () => {
+        const db = openVdtStorageDatabase(process.cwd());
+        try {
+          const result = db.commitVdtRevision({
+            projectId: owner.projectId, vdtId: owner.vdtId, actor: createStorageWriteActor(owner.projectId),
+            command: { schemaVersion: "revision_commit.v2", idempotencyKey: `file-branch:${id}`,
+              expectedActiveRevisionId: base.expectedHead.activeRevisionId,
+              expectedActiveContentIdentity: base.expectedHead.activeContentIdentity,
+              expectedCommitGeneration: base.expectedHead.commitGeneration,
+              expectedRuntimeGeneration: base.expectedRuntime.runtimeGeneration,
+              expectedGenerationVersion: base.expectedRuntime.generationVersion,
+              intent: { source: "user", summary: `File import · ${action} · ${review.targetName}`, validation: null, calculation: null }
+            }, project
+          });
+          const summary = buildStoredProjectSummary(db, db.getProject(owner.projectId)!);
+          return Response.json({ ok: true, reviewId, action, project, summary, head: result.head, revision: result.revision }, { status: 201 });
+        } finally { db.close(); }
+      });
     });
   } catch (error) {
     if (error instanceof VdtStorageError) return storageWriteErrorResponse(error, "Could not save the approved branch.");

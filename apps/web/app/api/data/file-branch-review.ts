@@ -4,7 +4,7 @@ import { kpiCanonicalJson, type VdtProject } from "@vdt-studio/vdt-core";
 import { branchBasis, isExistingFileBranch, type BranchSnapshot } from "@/lib/file-branch-review";
 import { runtimeCasFromState, workspaceDraftBase } from "@/lib/vdt-storage-client";
 import { openVdtStorageDatabase } from "../vdt/storage-database";
-import { DataApiError, type DataOwner } from "./store";
+import { checkAnalysisCancellation, DataApiError, readDiscoveryRun, withDiscoveryPublication, type DataOwner } from "./store";
 import { describeBranch, detachedBranch } from "./file-branch-plan";
 
 export function staleBranch(): never {
@@ -19,6 +19,21 @@ export function currentBranchBase(owner: DataOwner) {
     if (!head?.activeRevisionId || head.pendingRevisionId || head.projectId !== owner.projectId || runtime?.writeState !== "enabled") staleBranch();
     return workspaceDraftBase(head, runtimeCasFromState(runtime));
   } finally { db.close(); }
+}
+
+/** All slow source reads happen before this guard. Compare and publish under one
+ * run lock so a new mapping cannot supersede a review between its check and CAS. */
+export function publishCurrentBranchReview<T>(snapshot: BranchSnapshot, owner: DataOwner | undefined,
+  signal: AbortSignal, publish: () => Promise<T> | T) {
+  const question = snapshot.fileBranch;
+  if (!owner || !question) staleBranch();
+  return withDiscoveryPublication(snapshot.runId, owner, async () => {
+    const latest: BranchSnapshot | undefined = await readDiscoveryRun(snapshot.runId, owner);
+    if (latest?.fileBranch?.id !== question.id || latest.datasetId !== snapshot.datasetId
+      || kpiCanonicalJson(currentBranchBase(owner)) !== kpiCanonicalJson(question.base)) staleBranch();
+    checkAnalysisCancellation(signal);
+    return publish();
+  });
 }
 
 export function beginBranchReview(project: VdtProject, owner: DataOwner | undefined,

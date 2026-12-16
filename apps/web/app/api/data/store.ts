@@ -383,6 +383,25 @@ async function writeLibraryJson(directory: StorageDirectory, filename: string, v
   await replaceStorageFile(directory, filename, JSON.stringify(value));
 }
 
+/** Serialize publication of a revised question and acceptance of the current one,
+ * including across local server workers. Never wait on a busy or abandoned run. */
+export async function withDiscoveryPublication<T>(runId: string, owner: DataOwner, publish: () => Promise<T>): Promise<T> {
+  return withDataDirectory(owner, "runs", [requireDataId(runId, "runId")], false, async directory => {
+    const name = "branch-review.lock";
+    try {
+      await writeExclusiveStorageFile(directory, name, randomUUID());
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      throw new DataApiError("The review is being updated. Reopen the source and compare again.", 409, "FILE_BRANCH_STALE");
+    }
+    try { return await publish(); }
+    finally {
+      if (typeof directory === "string") await unlink(path.join(directory, name));
+      else directory.unlink(name);
+    }
+  });
+}
+
 export async function saveDiscoveryRun(snapshot: DataDiscoveryRunSnapshot, owner?: DataOwner, project?: VdtProject): Promise<void> {
   requireDataId(snapshot.runId, "runId");
   assertOwnership(snapshot.file, owner);
@@ -395,6 +414,7 @@ export async function saveDiscoveryRun(snapshot: DataDiscoveryRunSnapshot, owner
         else await writeImmutableWindowsRecord(directory, "context.json", context);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        throw new DataApiError("This analysis ID is already in use. Analyze the source again.", 409, "DATA_RUN_ALREADY_EXISTS");
       }
     }
     await replaceStorageFile(directory, "snapshot.json", JSON.stringify(snapshot, null, 2));

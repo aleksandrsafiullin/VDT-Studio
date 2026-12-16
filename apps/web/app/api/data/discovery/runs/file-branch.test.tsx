@@ -12,6 +12,7 @@ import { captureFileImportTarget, fileImportContextError } from "@/components/da
 import { readBranchAnswer, suggestedFillMatches, type BranchSnapshot } from "@/lib/file-branch-review";
 import { EditorHandoffController, editorHandoffView } from "@/lib/editor-handoff-controller";
 import { POST as upload } from "../../files/route";
+import * as dataStore from "../../store";
 import { POST as analyze } from "./route";
 import { POST as stage } from "./[runId]/apply/route";
 import { POST as edit } from "./[runId]/user-input/route";
@@ -72,6 +73,17 @@ async function run(options: typeof incomingKpiOptions | undefined = incomingKpiO
 
 function apply(snapshot: BranchSnapshot, action: string, matches?: Record<string, string>, draft = project) {
   return reconcile(request({ project: draft, base: snapshot.fileBranch!.base, decision: { reviewId: snapshot.fileBranch!.id, action, matches } }), params(snapshot.runId));
+}
+
+function barrier() {
+  let release!: () => void;
+  const reached = new Promise<void>(resolve => { release = resolve; });
+  return { reached, release };
+}
+
+function remap(snapshot: BranchSnapshot) {
+  return edit(request({ project, edits: { incomingKpiOptions: { ...incomingKpiOptions, categoryColumns: ["Тип", "Причина"] } } }),
+    params(snapshot.runId));
 }
 
 async function savedTree() {
@@ -183,6 +195,30 @@ describe("existing file branch", () => {
     expect(saved.graph.nodes.filter(node => node.tags?.includes("file_inactive"))).toHaveLength(6);
   });
 
+  it("freezes both nested complements at zero when an intermediate calculation would otherwise be nonzero", async () => {
+    const other = project.graph.nodes.find(node => node.id === "other")!;
+    const faults = project.graph.nodes.find(node => node.id === "faults")!;
+    other.formula = "24 - faults";
+    faults.type = "calculated";
+    faults.formula = "24 - failures";
+    delete faults.baselineValue;
+    project.graph.edges.find(edge => edge.id === "edge_failures")!.sourceNodeId = "faults";
+    const plan = project.graph.nodes.find(node => node.id === project.rootNodeId)!.decompositionPlan!;
+    plan.nodes.find(entry => entry.nodeId === "faults")!.kind = "calculated";
+    plan.nodes.find(entry => entry.nodeId === "failures")!.parentNodeId = "faults";
+    const snapshot = await run();
+    const response = await apply(snapshot, "zero");
+    expect(response.status, JSON.stringify((await response.json()).error)).toBe(201);
+    const saved = await savedTree();
+    expect(calculateGraph(saved).values).toMatchObject({ other: 0, faults: 0, failures: 0, [target]: 2 });
+    for (const prior of [other, faults]) {
+      const retained = saved.graph.nodes.find(node => node.id === prior.id)!;
+      expect(retained.formula).toBeUndefined();
+      expect(retained.description).toContain(prior.formula);
+      expect(retained.baselineValue).toBe(0);
+    }
+  });
+
   it("rejects a second concurrent decision at the revision boundary", async () => {
     const snapshot = await run();
     const responses = await Promise.all([apply(snapshot, "replace"), apply(snapshot, "zero")]);
@@ -190,6 +226,67 @@ describe("existing file branch", () => {
     const saved = await savedTree();
     expect(saved.versions).toHaveLength(project.versions.length + 1);
     expect(calculateGraph(saved).values).toMatchObject({ [target]: 2, planned_downtime: 40 });
+  });
+
+  it("rejects an old replacement when a remap is published during the final file read", async () => {
+    const snapshot = await run();
+    const reading = barrier(), resume = barrier();
+    const readOriginal = dataStore.readDatasetFile;
+    const delayed = vi.spyOn(dataStore, "readDatasetFile").mockImplementationOnce(async (...args) => {
+      const result = await readOriginal(...args);
+      reading.release();
+      await resume.reached;
+      return result;
+    });
+    const replace = apply(snapshot, "replace");
+    try {
+      await Promise.race([reading.reached, replace.then(() => { throw new Error("Expected a retained source check"); })]);
+      const updated = await remap(snapshot);
+      expect(updated.status).toBe(200);
+      const next = (await updated.json()).snapshot as BranchSnapshot;
+      expect(next.fileBranch!.id).not.toBe(snapshot.fileBranch!.id);
+      resume.release();
+      expect((await replace).status).toBe(409);
+      expect(calculateGraph(await savedTree()).values[target]).toBe(80);
+      expect((await apply(next, "zero")).status).toBe(201);
+    } finally {
+      resume.release();
+      delayed.mockRestore();
+      await replace;
+    }
+  });
+
+  it("does not commit a stale answer while the new mapping is being published", async () => {
+    const snapshot = await run();
+    const writing = barrier(), resume = barrier();
+    const saveOriginal = dataStore.saveDiscoveryRun;
+    const delayed = vi.spyOn(dataStore, "saveDiscoveryRun").mockImplementationOnce(async (...args) => {
+      writing.release();
+      await resume.reached;
+      return saveOriginal(...args);
+    });
+    const update = remap(snapshot);
+    try {
+      await Promise.race([writing.reached, update.then(() => { throw new Error("Expected a mapping write"); })]);
+      expect((await apply(snapshot, "replace")).status).toBe(409);
+      resume.release();
+      expect((await update).status).toBe(200);
+      expect(calculateGraph(await savedTree()).values[target]).toBe(80);
+    } finally {
+      resume.release();
+      delayed.mockRestore();
+      await update;
+    }
+  });
+
+  it("does not overwrite the original comparison on an analysis ID collision or leave it locked on failure", async () => {
+    const snapshot = await run();
+    const owner = { ...scope, dataDir };
+    await expect(dataStore.saveDiscoveryRun({ ...snapshot, status: "failed" }, owner, project))
+      .rejects.toMatchObject({ status: 409, code: "DATA_RUN_ALREADY_EXISTS" });
+    await expect(dataStore.withDiscoveryPublication(snapshot.runId, owner, async () => { throw new Error("Interrupted write"); }))
+      .rejects.toThrow("Interrupted write");
+    expect((await apply(snapshot, "replace")).status).toBe(201);
   });
 
   it("invalidates an older question after changing the mapping, a descendant or the original bytes", async () => {
