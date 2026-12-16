@@ -541,6 +541,7 @@ export interface VdtDatabase {
   listStoredStarts(projectId: string, vdtId: string, conversationId?: string): { runId: string; conversationId: string; status: string; createdAt: string }[];
   appendAgentEvent(input: Omit<AgentEventRecord, "id" | "createdAt"> & { id?: string | undefined }): AgentEventRecord;
   listAgentEvents(runId: string): AgentEventRecord[];
+  listSourceEvents(projectId: string, vdtId: string, datasetId: string, contentHash: string): AgentEventRecord[];
   createMutationProposal(input: Omit<MutationProposalRecord, "createdAt"> & { createdAt?: string | undefined }): MutationProposalRecord;
   updateMutationProposal(proposalId: string, patch: Pick<Partial<MutationProposalRecord>, "status" | "appliedAt" | "validation" | "calculation" | "previewFilePath">): MutationProposalRecord;
   getMutationProposal(proposalId: string): MutationProposalRecord | null;

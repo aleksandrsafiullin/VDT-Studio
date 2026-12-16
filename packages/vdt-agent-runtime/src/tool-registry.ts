@@ -3,6 +3,7 @@ import {plannedAdditionErrors,type VdtBuilderSession} from "@vdt-studio/vdt-core
 import { persistFailureFields } from "./persist-failure-log";
 import { assertRunSkillSelectionCurrent } from "./tools/run-skill-library";
 import { schemaIssueSummary } from "./schema-issue-summary";
+import { fileOperationMetadata } from "./file-operation-metadata";
 import type { AgentRunStore } from "./run-store";
 import type { MutationPreviewCheck, MutationPreviewDecision } from "./mutation-preview";
 import type {
@@ -198,7 +199,7 @@ export class ToolRegistry {
         type: "tool_call_completed",
         title: "Tool call completed",
         message: `${name} completed.`,
-        metadata: { toolName: name, ok: true }
+        metadata: { toolName: name, ok: true, ...fileOperationMetadata(name, input, parsedOutput) }
       });
       return this.storeEnvelope(context, {
         toolName: name,

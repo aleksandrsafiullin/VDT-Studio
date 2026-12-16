@@ -337,7 +337,7 @@ async function readLibraryJson(directory: StorageDirectory, filename: string): P
   }
 }
 
-async function readLibraryDetails(directory: StorageDirectory, metadata: StoredDatasetMetadata): Promise<Pick<LibraryDatasetFile, "displayName" | "archived" | "vdtIds">> {
+async function readLibraryDetails(directory: StorageDirectory, metadata: StoredDatasetMetadata, former?: Set<string>): Promise<Pick<LibraryDatasetFile, "displayName" | "archived" | "vdtIds">> {
   const [name, archive] = await Promise.all([readLibraryJson(directory, "display-name.json"), readLibraryJson(directory, "archive.json")]);
   const ids = new Set(metadata.vdtId ? [metadata.vdtId] : []);
   try {
@@ -348,12 +348,24 @@ async function readLibraryDetails(directory: StorageDirectory, metadata: StoredD
         const id = entry.slice(0, -5);
         const link = await readLibraryJson(links, entry);
         if (link?.attached === true) ids.add(id);
-        else if (link?.attached === false) ids.delete(id);
+        else if (link?.attached === false) { ids.delete(id); former?.add(id); }
         else throw new DataApiError("File association metadata is invalid.", 409, "DATA_SOURCE_INTEGRITY_FAILED");
       }
     });
   } catch (error) { if (!isMissing(error)) throw error; }
   return { displayName: typeof name?.displayName === "string" ? name.displayName : metadata.fileName, archived: archive?.archived === true, vdtIds: [...ids].sort() };
+}
+
+/** Include historical associations only on a deliberate inspection. Normal
+ * listings and agent access still use current attachments. */
+export async function fileAssociations(owner: DatasetFileOwner, datasetId: string) {
+  return withDataDirectory(owner, "datasets", [requireDataId(datasetId, "datasetId")], false, async directory => {
+    const { metadata } = await readDatasetMetadata(directory, datasetId);
+    assertProjectOwnership(metadata, owner);
+    const former = new Set<string>();
+    const { vdtIds } = await readLibraryDetails(directory, metadata, former);
+    return { current: new Set(vdtIds), former };
+  });
 }
 
 async function hasDatasetAssociation(directory: StorageDirectory, metadata: StoredDatasetMetadata, vdtId: string): Promise<boolean> {
@@ -412,6 +424,59 @@ export async function readDiscoveryRun(runId: string, owner?: DataOwner): Promis
     });
   } catch (error) {
     if (isMissing(error)) return undefined;
+    throw error;
+  }
+}
+
+/** List recent reviews for this exact source and tree. The prefix is only an
+ * index hint for service-generated IDs. Validate every persisted identity
+ * before projection and keep observations / input rows out of the result. */
+export async function listSourceReviews(owner: DataOwner, datasetId: string, hash: string, signal?: AbortSignal) {
+  const id = requireDataId(datasetId, "datasetId");
+  const prefix = `data_run_${id.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/_+$/g, "").slice(0, 80)}_`;
+  const reviews: {
+    updatedAt: string;
+    status: DataDiscoveryRunSnapshot["status"];
+    targetNodeId?: string | undefined;
+    calculation?: string | undefined;
+    categories: string[];
+    coverage?: { includedRows: number; totalRows: number } | undefined;
+    usedModel: boolean;
+    operations: string[];
+  }[] = [];
+  try {
+    return await withDataDirectory(owner, "runs", [], false, async parent => {
+      const names = typeof parent === "string"
+        ? (await readdir(parent, { withFileTypes: true })).filter(item => item.isDirectory()).map(item => item.name)
+        : parent.list().filter(item => item.directory && !item.reparse).map(item => item.name);
+      const runs = names.filter(name => name.startsWith(prefix) && /^[a-z0-9]+$/.test(name.slice(prefix.length))).sort().reverse();
+      for (const runId of runs.slice(0, 25)) {
+        checkAnalysisCancellation(signal);
+        try {
+          await withChildDirectory(parent, runId, false, async directory => {
+            const raw = await readStorageFile(directory, "snapshot.json", MAX_DISCOVERY_RECORD_BYTES);
+            const snapshot = JSON.parse(raw.toString("utf8")) as DataDiscoveryRunSnapshot;
+            if (snapshot.runId !== runId || snapshot.datasetId !== datasetId || snapshot.file.storageRef !== datasetId
+              || snapshot.file.contentHash !== hash || snapshot.workspaceProjectId !== owner.projectId
+              || snapshot.vdtId !== owner.vdtId || snapshot.projectId !== owner.graphProjectId) return;
+            assertOwnership(snapshot.file, owner);
+            const { updatedAt, status, auditLog, incomingKpi, entryContext } = snapshot;
+            reviews.push({
+              updatedAt, status,
+              targetNodeId: entryContext?.targetNodeId,
+              calculation: incomingKpi?.calculation?.slice(0, 4000),
+              categories: incomingKpi?.options.categoryColumns ?? [],
+              coverage: incomingKpi?.coverage,
+              usedModel: auditLog.some(item => Boolean(item.taskType)),
+              operations: auditLog.map(item => item.taskType ?? item.toolName).filter(item => item !== undefined)
+            });
+          });
+        } catch (error) { if (!isMissing(error)) throw error; }
+      }
+      return { reviews, truncated: runs.length > 25 };
+    });
+  } catch (error) {
+    if (isMissing(error)) return { reviews, truncated: false };
     throw error;
   }
 }

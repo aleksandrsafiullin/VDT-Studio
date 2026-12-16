@@ -47,7 +47,7 @@ function ProjectFilesDialog({ projectId, vdtId, vdts, onClose }: { projectId: st
     <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/30 p-2 sm:p-6">
       <section ref={dialog} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} className="flex max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-line bg-white shadow-xl outline-none" data-testid="vdt-files-dialog">
         <header className="flex items-center justify-between gap-3 border-b border-line px-5 py-4"><h2 id={titleId} className="text-base font-semibold text-ink">Files · {vdts.find((entry) => entry.id === vdtId)?.name}</h2><Button size="icon" variant="ghost" aria-label="Close VDT files" icon={<X className="h-4 w-4" />} onClick={onClose} /></header>
-        <div className="min-h-0 overflow-y-auto p-4 sm:p-5"><ProjectFilesPanel projectId={projectId} vdts={vdts} vdtId={vdtId} /></div>
+        <div className="min-h-0 overflow-y-auto p-4 sm:p-5"><ProjectFilesPanel projectId={projectId} vdts={vdts} vdtId={vdtId} onClose={onClose} /></div>
       </section>
     </div>, document.body
   );

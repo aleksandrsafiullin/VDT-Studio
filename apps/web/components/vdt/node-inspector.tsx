@@ -9,11 +9,13 @@ import { Field, SelectInput, TextArea, TextInput } from "@/components/ui/field";
 import { Panel, PanelCollapseTab, PanelToggleButton } from "@/components/ui/panel";
 import { useDesktopLayout } from "@/lib/use-desktop-layout";
 import { formatNumber } from "@/lib/format";
+import { fileSourcesForNode } from "@/lib/file-inspection";
 import { BranchParentEditor } from "./branch-parent-editor";
 import { DecompositionAssumptionEditor } from "./decomposition-assumption-editor";
 import { FormulaEditorField } from "./formula-editor";
 import { GraphLinkEditor } from "./graph-link-editor";
 import { GoalSeekSettings } from "./goal-seek-settings";
+import { NodeFileSources } from "./node-file-sources";
 import { useVdtStudioStore } from "./vdt-store";
 import styles from "./workspace-shell.module.css";
 
@@ -100,14 +102,16 @@ export function NodeInspector() {
     );
   }
 
-  const sourceNote = node.valueSource?.note?.trim();
+  const sources = activeProjectId && activeVdtId ? fileSourcesForNode(project, node.id) : [];
+  const tracedQuery = sources.length && node.valueSource?.sourceTier === "uploaded_data";
+  const sourceNote = tracedQuery ? undefined : node.valueSource?.note?.trim();
   const derived = Boolean(node.formula?.trim());
   const referenceGroup = getDecompositionContextGroupIds(project.graph, project.rootNodeId).has(node.id);
   const decompositionNotes = new Set(readDecompositionAssumptions(node).map(({ note }) => note.trim()));
   const assumptionNotes = [...new Set((node.assumptions ?? [])
     .map((note) => note.trim())
     .filter((note) => note && !sourceNote?.includes(note) && !decompositionNotes.has(note)))];
-  const reference = node.valueSource?.catalogRef;
+  const reference = tracedQuery ? undefined : node.valueSource?.catalogRef;
   const sourceUrl = reference && /^https?:\/\/\S+$/.test(reference) ? reference : undefined;
   const inputValue = readNodeBaselineValue(node);
   const illustrative = inputValue !== undefined && !derived && !node.goalSeek && isIllustrativeValue(node);
@@ -162,6 +166,10 @@ export function NodeInspector() {
               {illustrative && <p className="text-xs text-amber-800">Illustrative estimate</p>}
             </section>
 
+            {activeProjectId && activeVdtId && sources.length > 0 && (
+              <NodeFileSources key={`${activeProjectId}:${activeVdtId}:${node.id}`} projectId={activeProjectId}
+                vdtId={activeVdtId} nodeId={node.id} sources={sources} />
+            )}
             {(sourceNote || assumptionNotes.length > 0 || reference) && (
               <section className={styles.valueNotes} aria-label="Value notes">
                 <div className={styles.notesHeading}><Info size={12} aria-hidden="true" />Value notes</div>

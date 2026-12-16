@@ -1105,6 +1105,23 @@ export class SqliteVdtDatabase implements VdtDatabase {
     return (this.db.prepare("SELECT * FROM agent_events WHERE run_id = ? ORDER BY seq ASC").all(runId) as Row[]).map(agentEventFromRow);
   }
 
+  // Avoid deserializing all of a project's run snapshots or unrelated events.
+  listSourceEvents(projectId: string, vdtId: string, datasetId: string, contentHash: string): AgentEventRecord[] {
+    assertSafeId(projectId, "projectId");
+    assertSafeId(vdtId, "vdtId");
+    assertSafeId(datasetId, "datasetId");
+    const rows = this.db.prepare(`
+      SELECT e.* FROM agent_events e
+      JOIN agent_runs r ON r.id = e.run_id
+      JOIN vdts v ON v.id = r.vdt_id AND v.project_id = r.project_id
+      WHERE r.project_id = ? AND r.vdt_id = ? AND e.type = 'tool_call_completed'
+        AND json_extract(e.metadata_json, '$.fileOperation.datasetId') = ?
+        AND json_extract(e.metadata_json, '$.fileOperation.contentHash') = ?
+      ORDER BY e.created_at DESC, e.seq DESC, e.id DESC LIMIT 101
+    `).all(projectId, vdtId, datasetId, contentHash) as Row[];
+    return rows.map(agentEventFromRow);
+  }
+
   createMutationProposal(input: Omit<MutationProposalRecord, "createdAt"> & { createdAt?: string | undefined }): MutationProposalRecord {
     assertSafeId(input.id, "mutationProposalId");
     assertSafeId(input.runId, "agentRunId");

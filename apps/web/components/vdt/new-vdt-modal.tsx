@@ -56,6 +56,7 @@ const DEFAULT_VALUES: NewVdtModalValues = {
 };
 
 interface NewVdtModalProps {
+  sourceName?: string | undefined;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onConfirm: (values: NewVdtModalValues) => Promise<boolean>;
@@ -64,6 +65,7 @@ interface NewVdtModalProps {
 }
 
 export function NewVdtModal({
+  sourceName,
   open,
   onOpenChange,
   onConfirm,
@@ -161,7 +163,11 @@ export function NewVdtModal({
         </header>
 
         <div className="space-y-3 px-5 py-4">
-          <Field label="Start from">
+          {sourceName ? (
+            <p className="rounded-md bg-blue-50 p-3 text-xs leading-5 text-ink">
+              Attach <strong className="break-words">{sourceName}</strong> to this tree. In chat, tell the agent which part to build from the file.
+            </p>
+          ) : <Field label="Start from">
             <SelectInput value={values.exampleId ?? ""} disabled={isSubmitting} onChange={event => {
               const example = EXAMPLE_PROJECT_OPTIONS.find(option => option.id === event.target.value);
               setValues(current => ({ ...current, exampleId: example?.id }));
@@ -169,7 +175,7 @@ export function NewVdtModal({
               <option value="">Blank VDT</option>
               {EXAMPLE_PROJECT_OPTIONS.map(option => <option key={option.id} value={option.id}>{option.label} example</option>)}
             </SelectInput>
-          </Field>
+          </Field>}
           {!values.exampleId ? (
             <div className="space-y-3">
               <Field label="Root KPI">

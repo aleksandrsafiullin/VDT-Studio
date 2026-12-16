@@ -1,15 +1,24 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { Archive, Check, Download, FileText, FolderOpen, Link2, Loader2, Pencil, RotateCcw, Search, Unlink, Upload, X } from "lucide-react";
+import { Archive, Check, Download, FileText, FolderOpen, Link2, Loader2, Pencil, Plus, RotateCcw, Search, Table2, Unlink, Upload, X } from "lucide-react";
 import { clsx } from "clsx";
 import { Button } from "@/components/ui/button";
-import { PROJECT_FILES_CHANGED, listProjectFiles, updateProjectFile, uploadProjectFile, type ProjectFileSource, type ProjectFileUpdate } from "@/lib/project-files-client";
+import { PROJECT_FILES_CHANGED, canAnalyzeProjectFile, listProjectFiles, updateProjectFile, uploadProjectFile, type ProjectFileSource, type ProjectFileUpdate } from "@/lib/project-files-client";
+import { setComposerSource } from "@/lib/composer-source";
+import { FileInspectionView } from "./file-inspection-view";
 
 export interface FileLibraryVdt { id: string; name: string }
 
-export function ProjectFilesPanel({ projectId, vdts, vdtId }: { projectId: string; vdts: FileLibraryVdt[]; vdtId?: string }) {
+export function ProjectFilesPanel({ projectId, vdts, vdtId, onNewTree, onClose }: {
+  projectId: string;
+  vdts: FileLibraryVdt[];
+  vdtId?: string;
+  onNewTree?: ((source: ProjectFileSource) => void) | undefined;
+  onClose?: (() => void) | undefined;
+}) {
   const [sources, setSources] = useState<ProjectFileSource[]>([]);
+  const [inspecting, setInspecting] = useState<ProjectFileSource>();
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string>();
@@ -99,6 +108,24 @@ export function ProjectFilesPanel({ projectId, vdts, vdtId }: { projectId: strin
   });
   const attachedCount = sources.filter((source) => source.vdtIds.includes(selectedVdtId)).length;
 
+  const askAboutSource = (source: ProjectFileSource, intent: "ask" | "build") => {
+    if (!vdtId || !source.vdtIds.includes(vdtId)) return;
+    setComposerSource(projectId, vdtId, source, intent);
+    onClose?.();
+  };
+
+  if (inspecting) {
+    const linked = vdts.filter(tree => inspecting.vdtIds.includes(tree.id));
+    return (
+      <FileInspectionView
+        projectId={projectId}
+        source={{ datasetId: inspecting.datasetId, hash: inspecting.file.contentHash, name: inspecting.displayName }}
+        initialVdtId={linked.find(tree => tree.id === selectedVdtId)?.id ?? linked[0]?.id}
+        onBack={() => setInspecting(undefined)} onOpen={onClose}
+      />
+    );
+  }
+
   return (
     <section className="min-w-0" data-testid="project-files-panel" aria-label="Project file library">
       <div className="flex flex-wrap items-start justify-between gap-4">
@@ -144,6 +171,7 @@ export function ProjectFilesPanel({ projectId, vdts, vdtId }: { projectId: strin
       <div className="mt-4 divide-y divide-line rounded-xl border border-line bg-white" aria-busy={loading} data-testid="project-files-list">
         {visible.map((source) => {
           const attached = source.vdtIds.includes(selectedVdtId);
+          const structured = canAnalyzeProjectFile(source);
           const usedIn = vdts.filter((vdt) => source.vdtIds.includes(vdt.id));
           return (
             <article key={source.datasetId} className="min-w-0 p-4" data-testid={`project-file-${source.datasetId}`}>
@@ -156,7 +184,10 @@ export function ProjectFilesPanel({ projectId, vdts, vdtId }: { projectId: strin
                       <Button type="submit" size="icon" aria-label="Save file name" disabled={Boolean(busy) || !newName.trim()} icon={<Check className="h-4 w-4" />} />
                       <Button type="button" size="icon" aria-label="Cancel file rename" disabled={Boolean(busy)} onClick={() => setRenaming(undefined)} icon={<X className="h-4 w-4" />} />
                     </form>
-                  ) : <h4 className="break-words text-sm font-semibold text-ink">{source.displayName}</h4>}
+                  ) : <h4 className="break-words text-sm font-semibold text-ink">
+                    {structured ? <button type="button" className="text-left hover:underline" disabled={Boolean(busy)}
+                      onClick={() => setInspecting(source)}>{source.displayName}</button> : source.displayName}
+                  </h4>}
                   {source.displayName !== source.file.fileName ? <p className="mt-0.5 break-words text-xs text-muted">Original: {source.file.fileName}</p> : null}
                   <p className="mt-1 text-xs text-muted">{formatFileSize(source.file.sizeBytes)} · {formatFileDate(source.file.uploadedAt)}{source.archived ? " · Archived" : ""}</p>
                   <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted">
@@ -165,6 +196,14 @@ export function ProjectFilesPanel({ projectId, vdts, vdtId }: { projectId: strin
                 </div>
               </div>
               <div className="mt-3 flex flex-wrap items-center gap-2 sm:pl-[52px]">
+                {structured && <Button size="sm" icon={<Table2 size={14} />} disabled={Boolean(busy)}
+                  aria-label={`Inspect ${source.displayName}`} data-testid="project-file-inspect" onClick={() => setInspecting(source)}>Open file</Button>}
+                {structured && !source.archived && onNewTree && <Button size="sm" icon={<Plus size={14} />}
+                  disabled={Boolean(busy)} data-testid="project-file-new-tree" onClick={() => onNewTree(source)}>New tree from file</Button>}
+                {structured && attached && vdtId && <>
+                  <Button size="sm" disabled={Boolean(busy)} onClick={() => askAboutSource(source, "ask")}>Ask about file</Button>
+                  <Button size="sm" disabled={Boolean(busy)} onClick={() => askAboutSource(source, "build")}>Use for KPIs</Button>
+                </>}
                 <a href={source.sourceUrl} download={source.file.fileName} className="inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-accent hover:bg-blue-50" aria-label={`Download ${source.displayName}`}><Download className="h-3.5 w-3.5" />Download</a>
                 <Button size="sm" variant="ghost" disabled={Boolean(busy)} aria-label={`Rename ${source.displayName}`} icon={<Pencil className="h-3.5 w-3.5" />} onClick={() => { setRenaming(source.datasetId); setNewName(source.displayName); }}>Rename</Button>
                 {selectedVdtId ? <Button size="sm" variant="secondary" disabled={Boolean(busy) || (!attached && source.archived)} aria-label={`${attached ? "Detach" : "Attach"} ${source.displayName}`} icon={attached ? <Unlink className="h-3.5 w-3.5" /> : <Link2 className="h-3.5 w-3.5" />} onClick={() => void update(source, { action: attached ? "detach" : "attach", vdtId: selectedVdtId })}>{attached ? "Remove from VDT" : "Attach to VDT"}</Button> : null}
