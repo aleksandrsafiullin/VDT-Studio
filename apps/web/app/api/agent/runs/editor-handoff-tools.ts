@@ -1,6 +1,8 @@
 import { AgentToolError, type AgentToolContext, type ToolRegistry, type VdtAgentRunSnapshot, type AgentToolOperationReceiptV2 } from "@vdt-studio/vdt-agent-runtime";
 import { z } from "zod";
 import { editorHandoffInstructions, editorHandoffSchema, type EditorHandoff } from "@/lib/editor-handoff";
+import { fileImportToolInput, type FileImportToolInput } from "@/lib/agent-file-branch";
+import { prepareFileBranch, registerFileBranchApply } from "./file-branch-tools";
 import { smartKpiTargetIds } from "@/lib/smart-kpi-targets";
 import { openVdtStorageDatabase } from "../../vdt/storage-database";
 import { toProviderJsonSchema } from "./provider-json-schema";
@@ -9,8 +11,8 @@ const nodeId = z.string().min(1).max(160);
 const definitions = [
   { name: "vdt.open_suggested_kpis", action: "suggested_kpis", schema: z.object({ nodeId }).strict(),
     description: "Open Suggested KPI review for an input. The user selects and applies the layer." },
-  { name: "data.open_file_import", action: "file_import", schema: z.object({ nodeId: nodeId.optional() }).strict(),
-    description: "Open the file chooser and mapping review for a KPI. The user applies the mapping." },
+  { name: "data.open_file_import", action: "file_import", schema: fileImportToolInput,
+    description: "Preview a scoped file branch or open review. Inspect the source first. For numeric values include datasetId, tableId, nodeId, categoryColumns (ordered), valueColumn, unit, basis and explanation of scope. Use optional rowFilter, classification, period or dateColumn when applicable. Existing branches require an editor decision." },
   { name: "vdt.open_export_formats", action: "vdt_export", schema: z.object({}).strict(),
     description: "Open local JSON and Markdown export controls. The user chooses a format to download the current editor model." },
   { name: "project.open_workspace", action: "project_workspace", schema: z.object({}).strict(),
@@ -20,24 +22,26 @@ const definitions = [
 export const EDITOR_HANDOFF_TOOL_NAMES = definitions.map(({ name }) => name);
 
 export function registerEditorHandoffTools(registry: ToolRegistry, openDatabase = () => openVdtStorageDatabase(process.cwd())) {
+  registerFileBranchApply(registry);
   for (const entry of definitions) {
     if (registry.has(entry.name)) continue;
-    registry.register<{ nodeId?: string | undefined }, { action: EditorHandoff["action"]; status: "user_action_available"; controlId: string; nextAction: string }>({
+    registry.register<FileImportToolInput, Record<string, unknown>>({
       name: entry.name,
       description: entry.description,
       inputSchema: entry.schema,
       inputJsonSchema: toProviderJsonSchema(entry.schema),
-      outputSchema: z.object({ action: z.enum(["suggested_kpis", "file_import", "vdt_export", "project_workspace"]), status: z.literal("user_action_available"), controlId: z.string(), nextAction: z.string() }),
+      outputSchema: z.object({ action: z.enum(["suggested_kpis", "file_import", "vdt_export", "project_workspace"]), status: z.enum(["user_action_available", "file_preview_ready"]), controlId: z.string(), nextAction: z.string(),
+        datasetId: z.string().optional(), contentHash: z.string().optional(), preview: z.record(z.string(), z.unknown()).optional() }),
       requiresDraftProject: true,
       run(context, args) {
         const input = "nodeId" in args ? args.nodeId : undefined;
-        return presentEditorHandoff(context, entry.action, input, openDatabase);
+        return presentEditorHandoff(context, entry.action, input, openDatabase, args);
       }
     });
   }
 }
 
-function presentEditorHandoff(context: AgentToolContext, action: EditorHandoff["action"], nodeId: string | undefined, openDatabase: () => ReturnType<typeof openVdtStorageDatabase>) {
+async function presentEditorHandoff(context: AgentToolContext, action: EditorHandoff["action"], nodeId: string | undefined, openDatabase: () => ReturnType<typeof openVdtStorageDatabase>, args: FileImportToolInput) {
   const run = context.getRun();
   const scope = run.request.workspace;
   if (!scope?.vdtId || !context.builder || !context.invocation) {
@@ -61,18 +65,16 @@ function presentEditorHandoff(context: AgentToolContext, action: EditorHandoff["
   if (observedHead !== undefined && observedHead !== revisionId) {
     throw new AgentToolError("EDITOR_HANDOFF_STALE", "Reopen the saved VDT before using this control.");
   }
-  if (!revisionId) {
-    throw new AgentToolError("EDITOR_HANDOFF_UNAVAILABLE", "Save this VDT before opening a chat handoff.");
-  }
-  const targetNodeId = nodeId ?? (action === "file_import" ? run.request.input.selectedNodeId ?? project.rootNodeId : undefined);
+  const targetNodeId = nodeId ?? (action === "file_import" ? run.request.input.fileRequest?.targetNodeId ?? run.request.input.selectedNodeId ?? project.rootNodeId : undefined);
   const target = targetNodeId ? project.graph.nodes.find(candidate => candidate.id === targetNodeId) : undefined;
   if (targetNodeId && !target) throw new AgentToolError("NODE_NOT_FOUND", "Choose a KPI in the current VDT.");
-  if (action === "file_import" && (!target || target.formula?.trim()
-    || project.graph.edges.some(edge => edge.sourceNodeId === target.id))) {
-    throw new AgentToolError("FILE_IMPORT_NOT_AVAILABLE", "Choose a KPI without a formula or incoming KPIs before reviewing file data.");
+  const offer = action === "file_import" && target ? await prepareFileBranch(context, args, target.id) : undefined;
+  if (!revisionId && !offer?.suggestion.preview) {
+    throw new AgentToolError("EDITOR_HANDOFF_UNAVAILABLE", "Save this VDT before opening a chat handoff.");
   }
   const payload = editorHandoffSchema.parse({
-    action, projectId: scope.projectId, vdtId: scope.vdtId, revisionId, ...(targetNodeId ? { nodeId: targetNodeId } : {})
+    action, projectId: scope.projectId, vdtId: scope.vdtId, revisionId, ...(targetNodeId ? { nodeId: targetNodeId } : {}),
+    ...(offer ? { suggestion: offer.suggestion } : {})
   });
   const { operationId: id, reservedAt: createdAt } = context.invocation;
   const artifacts = run.artifacts ?? [];
@@ -83,7 +85,10 @@ function presentEditorHandoff(context: AgentToolContext, action: EditorHandoff["
       { id, runId: context.runId, type: "editor_handoff", summary: "Editor control", payload, createdAt }
     ] });
   }
-  return { action, status: "user_action_available" as const, controlId: id, nextAction: editorHandoffInstructions[action] };
+  const identity = offer ? { datasetId: offer.suggestion.mapping.datasetId, contentHash: offer.suggestion.contentHash } : {};
+  if (offer?.report) return { action, ...identity, status: "file_preview_ready", controlId: id, preview: offer.report,
+    nextAction: "Check the full-source calculation. Use data.apply_file_branch with this controlId only for the requested empty KPI." };
+  return { action, ...identity, status: "user_action_available" as const, controlId: id, nextAction: editorHandoffInstructions[action] };
 }
 
 
