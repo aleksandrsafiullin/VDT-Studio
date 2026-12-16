@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openVdtDatabase, projectDir } from "@vdt-studio/storage";
-import { PARSER_RESOURCE_LIMITS, type DataDiscoveryRunSnapshot, type IncomingKpiOptions } from "@vdt-studio/data-harness";
+import { PARSER_RESOURCE_LIMITS, parseRetainedDataset, replayIncomingKpiRows, type DataDiscoveryRunSnapshot, type IncomingKpiOptions } from "@vdt-studio/data-harness";
 import { applyChangeSet, calculateGraph, productionVolumeProject, type VdtChangeSet, type VdtProject } from "@vdt-studio/vdt-core";
 import * as providerSecurity from "@/lib/provider-target-security";
 import { revisionCasFromHead, runtimeCasFromState } from "@/lib/vdt-storage-client";
@@ -610,6 +610,72 @@ describe("data discovery run API lifecycle", () => {
       expect(cause.dataMapping?.filters).toContainEqual({ ...rowFilter, operator: "equals" });
       expect(cause.valueSource?.note).toContain('Type = "Unplanned"');
     }
+  });
+
+  it("saves reviewed cause groups and a daily scope, then retraces the KPI to the retained event after reopening", async () => {
+    const project = structuredClone(testProject);
+    const { graph } = project;
+    graph.nodes = graph.nodes.filter(node => node.id !== "planned_downtime");
+    graph.edges = graph.edges.filter(edge => edge.targetNodeId !== "planned_downtime");
+    for (const node of graph.nodes) node.unit = node.unit?.replace(/\/month$/, "/day");
+    graph.nodes.find(node => node.id === "calendar_time")!.baselineValue = 24;
+    graph.nodes.find(node => node.id === "effective_working_time")!.formula = "calendar_time - unplanned_downtime";
+    graph.nodes.find(node => node.id === "unplanned_downtime")!.name = "Простои";
+    const entryContext = { purpose: "incoming_kpis", targetNodeId: "unplanned_downtime" } as const;
+    const source = [
+      "event_id,Дата,Причина,Минуты",
+      "E1,2026-12-01,ППР,90", "E2,2026-12-01,Гидравлика,45", "E3,2026-12-01,Осмотр,60",
+      "E4,2026-12-02,ППР,30", "E5,2026-12-02,Гидравлика,45", "E6,2026-12-02,Электрика,30"
+    ].join("\n");
+    const { datasetId } = await readJson<{ datasetId: string }>(await uploadFile(uploadRequest(new File([source], "journal.csv"))));
+    const { runId, snapshot } = await readJson<{ runId: string; snapshot: DataDiscoveryRunSnapshot }>(await createRun(jsonRequest("http://localhost:3000/api/data/discovery/runs", {
+      datasetId, project, entryContext
+    })));
+    expect(snapshot.incomingKpi?.suggestedClassification?.column).toBe("Причина");
+    const params = { params: Promise.resolve({ runId }) };
+    const period = { start: "2026-12-01", end: "2026-12-01" };
+    const classification = { column: "Причина", entries: [
+      { value: "ППР", group: "Плановые" }, { value: "Гидравлика", group: "Внеплановые" }, { value: "Осмотр", group: "Плановые" }
+    ] };
+    const incomingKpiOptions: IncomingKpiOptions = {
+      tableId: "table_1", dateColumn: "Дата", eventIdColumn: "event_id", period, categoryColumns: ["Причина"], classification,
+      duration: { mode: "column", column: "Минуты", unit: "minutes" },
+      normalization: { mode: "per_day", basis: "calendar_days", denominator: 1 }, confirmed: true
+    };
+    const reviewed = await saveUserInput(jsonRequest("http://localhost:3000/edit", { project, edits: { incomingKpiOptions } }), params);
+    expect(reviewed.status).toBe(200);
+    expect(await reviewed.json()).toMatchObject({ snapshot: { incomingKpi: {
+      options: { period, classification }, coverage: { totalRows: 6, includedRows: 3, excludedRows: 3, complete: true }, summary: { total: 3.25 }
+    } } });
+    clearStoreCache();
+    const staged = await applyRun(jsonRequest("http://localhost:3000/apply", { project }), params);
+    expect(staged.status).toBe(200);
+    const { changeSet } = await readJson<{ changeSet: VdtChangeSet }>(staged);
+    const applied = applyReviewedChanges(project, changeSet);
+    expect(applied.success).toBe(true);
+    const db = openVdtDatabase(tempDir!, { dataDir: tempDir! });
+    const expectedHead = revisionCasFromHead(db.getVdtRevisionHead(vdtId)!);
+    const expectedRuntime = runtimeCasFromState(db.getProjectRuntimeState(projectId)!);
+    db.close();
+    const url = "http://localhost:3000/api/vdt/vdts/" + vdtId;
+    const vdtParams = { params: Promise.resolve({ vdtId }) };
+    const saved = await commitRevision(new Request(url + "/revisions", {
+      method: "POST", body: JSON.stringify({ schemaVersion: "manual_vdt_revision_commit_request.v1", expectedHead, expectedRuntime,
+        idempotencyKey: "manual-save:daily-classification", summary: "Downtime on 1 December", project: applied.project })
+    }), vdtParams);
+    expect(saved.status).toBe(201);
+    clearStoreCache();
+    const { activeProject } = await readJson<{ activeProject: VdtProject }>(await loadVdt(new Request(url), vdtParams));
+    expect(calculateGraph(activeProject).values).toMatchObject({ unplanned_downtime: 3.25, effective_working_time: 20.75 });
+    const file = (await readDatasetFile(datasetId, { ...scope, dataDir: tempDir! }))!;
+    const table = (await parseRetainedDataset({ entryContext, datasetId, file: file.metadata, bytes: file.bytes })).tables[0]!;
+    const ppr = activeProject.graph.nodes.find(node => node.name === "ППР")!;
+    const lineage = ppr.dataMapping!.incomingKpi!;
+    expect(lineage).toMatchObject({ datasetId, contentHash: file.metadata.contentHash, classification, period, denominator: 1, factor: 1 / 60 });
+    const replay = replayIncomingKpiRows(table, lineage);
+    expect(replay.total).toBe(ppr.baselineValue);
+    expect(replay.rowIndexes.map(index => table.rows[index]!.event_id)).toEqual(["E1"]);
+    expect(replay.excludedRows.filter(entry => entry.reason === "period").map(entry => entry.index)).toEqual([3, 4, 5]);
   });
 
   it("keeps provider clarification questions mandatory through metadata edits and direct staging", async () => {

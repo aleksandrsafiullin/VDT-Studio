@@ -26,6 +26,54 @@ function render(snapshot = snapshotFixture(), extra: { mappingChanged?: boolean;
 }
 
 describe("incoming KPI mapping review", () => {
+  it("previews the calendar divisor, source date filter and prefiltered-extract warning before confirmation", () => {
+    const snapshot = snapshotFixture(), review = snapshot.incomingKpi!;
+    review.options.period = { start: "2026-12-01", end: "2026-12-02" };
+    review.options.normalization = { mode: "per_day", basis: "calendar_days" };
+    expect(render(snapshot)).toContain("Confirm that the extract already covers this period.");
+    review.dateCandidates = ["Date", "Posting date"];
+    snapshot.tables[0]!.columns.push(...review.dateCandidates);
+    const unresolved = render(snapshot);
+    expect(unresolved).toContain("Select the date used to include rows in this period.");
+    expect(unresolved).toMatch(/<input[^>]*disabled=""[^>]*data-testid="data-import-confirm-mapping"/);
+    review.options.dateColumn = "Date";
+    const withDates = render(snapshot);
+    expect(withDates).toContain("Only rows whose Date falls within the selected dates");
+    expect(withDates).toContain("Use 2 calendar days");
+    expect(withDates).toContain("Use entity-days for an average per machine.");
+  });
+
+  it("exposes an editable parent classification and explicitly labels unknowns", () => {
+    const snapshot = snapshotFixture(), review = snapshot.incomingKpi!;
+    review.suggestedClassification = { column: "Reason", entries: [{ value: "ППР", group: "Плановые" }, { value: "Unknown", group: "" }] };
+    expect(render(snapshot)).toContain("Review suggested groups");
+    review.options.classification = { column: "Reason", entries: [review.suggestedClassification.entries[0]!] };
+    const html = render(snapshot);
+    expect(html).toContain('aria-label="Type for ППР"');
+    expect(html).toContain('aria-label="Type for Unknown"');
+    expect(html).toContain('value="Плановые"');
+    expect(html).toContain('placeholder="Не классифицировано"');
+    expect(html).toContain("Remove groups");
+  });
+
+  it("requires a scope decision on mixed accounts and explains negative entries and exclusions", () => {
+    const snapshot = snapshotFixture(), review = snapshot.incomingKpi!;
+    review.suggestedRowFilter = { column: "Group", value: "Выручка" };
+    const undecided = render(snapshot);
+    expect(undecided).toContain("Only Group = Выручка");
+    expect(undecided).toContain("Include all transactions");
+    expect(undecided).toMatch(/<input[^>]*disabled=""[^>]*data-testid="data-import-confirm-mapping"/);
+    review.options.rowFilter = review.suggestedRowFilter;
+    review.summary = { total: 230, unit: "₸", negativeRows: 1, negativeTotal: -20 };
+    review.negativePreview = [{ dataRow: 4, operation: "Возврат", amount: -20 }];
+    review.excludedPreview = [{ dataRow: 2, reason: "filter", column: "Group", value: "Расход", operation: "Аренда", amount: "-70" }];
+    const html = render(snapshot);
+    expect(html).toContain("Total 230 ₸");
+    expect(html).toContain("Negative entries included in this total · 1 (-20 ₸)");
+    expect(html).toContain("Data row 4 · Возврат · -20 ₸");
+    expect(html).toContain("Data row 2 · Group = Расход · Аренда · -70 · Does not match filter");
+  });
+
   it("shows the reviewed row subset and requires a value before confirmation", () => {
     const snapshot = snapshotFixture();
     const review = snapshot.incomingKpi!;
