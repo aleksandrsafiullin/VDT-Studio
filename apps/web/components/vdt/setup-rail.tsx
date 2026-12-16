@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { ArrowUp, ArrowUpRight, Check, ChevronDown, CircleAlert, History, Keyboard, LoaderCircle, MessageSquarePlus, Mic, Plus, SlidersHorizontal, Sparkles, Square, X } from "lucide-react";
 import { clsx } from "clsx";
 import { kpiCanonicalJson, type ChatStarterOutput, type VdtNode } from "@vdt-studio/vdt-core";
@@ -19,7 +19,7 @@ import { desktopLayoutMatches, subscribeDesktopLayout, useDesktopLayout } from "
 import { filterAgentChatHistoryForVdt, hasActiveWorkspaceVdt, selectedCliScanStatus, selectedNodeForAgentChat, shouldContinueOpenVdt, useVdtStudioStore } from "./vdt-store";
 import { formatActiveElapsed, GenerateActivityPanel } from "./generate-activity-panel";
 import { SettingsModal } from "./settings-modal";
-import { SkillContextControl } from "./skill-context-control";
+import { SkillContextControl, SkillContextSummary, useSkillContext } from "./skill-context-control";
 import type { SettingsSectionId } from "./settings-nav";
 import { selectedAppleVoice, useSpeechSettings, useSpeechStore } from "./speech-store";
 import { useScopedComposerDraft, useVoiceDialogue } from "./use-voice-dialogue";
@@ -210,6 +210,42 @@ export function SelectedKpiContext({ node, onClear }: { node: Pick<VdtNode, "id"
   );
 }
 
+function ModelContext({ briefRef, onManage }: { briefRef: RefObject<HTMLDetailsElement | null>; onManage: () => void }) {
+  const brief = useVdtStudioStore(state => state.brief);
+  const setBriefField = useVdtStudioStore(state => state.setBriefField);
+  const skill = useSkillContext();
+  return (
+    <details ref={briefRef} className={styles.brief} data-testid="agent-model-context">
+      <summary className={styles.briefSummary}>
+        <SlidersHorizontal size={13} aria-hidden="true" />
+        <span className={styles.contextLabel}>Context</span>
+        <span className={styles.contextKpi}>{brief.rootKpi || "Untitled VDT"}</span>
+        <ChevronDown size={13} className={styles.disclosureChevron} aria-hidden="true" />
+        <SkillContextSummary context={skill.context} error={skill.error} />
+      </summary>
+      <div className={styles.briefFields}>
+        <div className={styles.briefRow}>
+          <Field label="Root KPI">
+            <TextInput
+              className="!py-1.5"
+              value={brief.rootKpi}
+              onChange={(event) => setBriefField("rootKpi", event.target.value)}
+            />
+          </Field>
+          <Field label="Unit">
+            <TextInput
+              className="!py-1.5"
+              value={brief.unit ?? ""}
+              onChange={(event) => setBriefField("unit", event.target.value)}
+            />
+          </Field>
+        </div>
+        <SkillContextControl state={skill} onManage={onManage} />
+      </div>
+    </details>
+  );
+}
+
 function isComposerWorkspaceVisible() {
   const { ui, workspace } = useVdtStudioStore.getState();
   return !document.hidden && workspace.activePanel === "vdt" && hasActiveWorkspaceVdt(workspace)
@@ -304,7 +340,6 @@ export function SetupRail({ starterPrompts, voiceSynthesis = null }: {
   const followConversationRef = useRef(true);
   const [researchChoice, setResearchChoice] = useState<{ scope: object; mode: ResearchMode }>();
   const [researchStatus, setResearchStatus] = useState<ResearchStatus | undefined>();
-  const brief = useVdtStudioStore((state) => state.brief);
   const executionSettings = useVdtStudioStore((state) => state.executionSettings);
   const cliDetectionAgents = useVdtStudioStore((state) => state.cliDetectionAgents);
   const cliDetectionError = useVdtStudioStore((state) => selectedCliScanStatus(state).detectionError);
@@ -348,7 +383,6 @@ export function SetupRail({ starterPrompts, voiceSynthesis = null }: {
     ? selectedNodeForAgentChat(state)
     : undefined);
   const clearAgentKpiContext = useVdtStudioStore((state) => state.clearAgentKpiContext);
-  const setBriefField = useVdtStudioStore((state) => state.setBriefField);
   const startAgentRun = useVdtStudioStore((state) => state.startAgentRun);
   const startNewAgentChat = useVdtStudioStore((state) => state.startNewAgentChat);
   const openAgentChat = useVdtStudioStore((state) => state.openAgentChat);
@@ -909,33 +943,7 @@ ${text}` : text),
             />
           </div>
       </header>
-      <details ref={briefRef} className={styles.brief} data-testid="agent-model-context">
-        <summary className={styles.briefSummary}>
-          <SlidersHorizontal size={13} aria-hidden="true" />
-          <span className={styles.contextLabel}>Context</span>
-          <span className={styles.contextKpi}>{brief.rootKpi || "Untitled VDT"}</span>
-          <ChevronDown size={13} className={styles.disclosureChevron} aria-hidden="true" />
-        </summary>
-        <div className={styles.briefFields}>
-          <div className={styles.briefRow}>
-            <Field label="Root KPI">
-              <TextInput
-                className="!py-1.5"
-                value={brief.rootKpi}
-                onChange={(event) => setBriefField("rootKpi", event.target.value)}
-              />
-            </Field>
-            <Field label="Unit">
-              <TextInput
-                className="!py-1.5"
-                value={brief.unit ?? ""}
-                onChange={(event) => setBriefField("unit", event.target.value)}
-              />
-            </Field>
-          </div>
-          <SkillContextControl onManage={() => { setSettingsSection("skills"); setSettingsOpen(true); }} />
-        </div>
-      </details>
+      <ModelContext key={draftScope} briefRef={briefRef} onManage={() => { setSettingsSection("skills"); setSettingsOpen(true); }} />
 
       <div className="flex min-h-0 flex-1 flex-col">
         <section

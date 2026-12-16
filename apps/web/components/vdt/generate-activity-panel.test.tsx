@@ -165,6 +165,42 @@ function renderRun(run: VdtAgentRunSnapshot, overrides: Partial<GenerateActivity
   />);
 }
 
+describe("Skill decision in the conversation", () => {
+  it("retains the selected version and reason once, without exposing other status messages", () => {
+    const run = editedRun();
+    const reason = "Объём зависит от времени работы экскаватора.";
+    run.request.skillResolution = { selectionRevision: 2, outcome: "selected" };
+    run.selectedSkills = [{ id: "mining.excavation", title: "Excavation", path: "mining/excavation.md",
+      version: 18, reason, source: "agent", score: 100, matchedTerms: [] }];
+    const html = renderRun(run, { status: "ready", agentChatMessages: [
+      { id: "s", runId: run.runId, role: "assistant", kind: "status", text: reason, createdAt: run.createdAt },
+      { id: "p", runId: run.runId, role: "assistant", kind: "status", text: "internal progress", createdAt: run.createdAt }
+    ] });
+    expect(html).toContain("Agent’s selected skill · Excavation · v18");
+    expect(html.split(reason)).toHaveLength(2);
+    expect(html).not.toContain("internal progress");
+    expect(renderRun(run, { runId: "another-run" })).not.toContain('data-testid="agent-skill-decision"');
+    run.request.skillResolution = { selectionRevision: 2 };
+    expect(renderRun(run)).not.toContain('data-testid="agent-skill-decision"');
+  });
+
+  it("displays a reported gap from this run even if a suggestion exists", () => {
+    const run = editedRun();
+    run.request.skillResolution = { selectionRevision: 1, outcome: "no_applicable_skill" };
+    run.selectedSkills = [{ id: "default", title: "Preliminary selection", source: "auto", version: 1,
+      score: 1, matchedTerms: [], reason: "Suggestion only", path: "generic.md" }];
+    run.events = [{ id: "gap", runId: run.runId, phase: "retrieving_skills", seq: 1, timestamp: run.createdAt,
+      type: "skill_search", title: "No applicable skill", message: "No method covers archive checks.",
+      metadata: { toolName: "skill.report_gap", outcome: "no_applicable_skill" } }];
+    const html = renderRun(run);
+    expect(html).toContain("No skill selected for this request.");
+    expect(html).toContain("No method covers archive checks.");
+    expect(html).not.toContain("Preliminary selection");
+    run.events = [];
+    expect(renderRun(run)).toContain("No skill selected for this request.");
+  });
+});
+
 describe("Agent progress and verified changes", () => {
   it("shows the saved input and its recalculated effect while the final message is still pending", () => {
     const html = renderRun(editedRun());

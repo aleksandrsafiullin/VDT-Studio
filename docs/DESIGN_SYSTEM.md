@@ -29,7 +29,11 @@ VDT Studio uses a calm analytical-workspace style:
 The agent rail uses a soft neutral background, a compact header and one **Context**
 disclosure for the editable root KPI and unit. Place both fields on one row:
 the name takes the flexible width and the unit uses a compact field on the right.
-Use Context as the only heading; omit the repeated Current brief label.
+Use Context as the only heading. In the closed disclosure, show the current
+skill title and version above the origin and a short preview of the reason.
+Reserve room for the version even when a long title is clipped. Opening
+Context reveals the full text and selection controls. A chat’s recorded
+method or gap belongs to the request that produced it.
 The editor chat omits the Period
 field while retaining existing period metadata for calculations and provenance. Keep the conversation as
 the primary surface: user messages are dark, right-aligned bubbles; assistant

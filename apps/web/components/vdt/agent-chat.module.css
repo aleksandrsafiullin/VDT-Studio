@@ -73,8 +73,11 @@
   border-bottom: 1px solid var(--chat-line);
 }
 
+.brief[open] { max-height: 50%; overflow-y: auto; }
+
 .briefSummary {
   display: flex;
+  flex-wrap: wrap;
   min-width: 0;
   align-items: center;
   gap: 7px;
@@ -213,6 +216,8 @@
 .composerHint span { color: var(--workspace-faint); }
 
 .thread { display: flex; flex-direction: column; gap: 24px; }
+.runSkill { color: var(--workspace-secondary); font-size: 0.75em; line-height: 1.5; overflow-wrap: anywhere; }
+.runSkill strong { font-weight: 550; }
 .message { min-width: 0; color: var(--chat-ink); animation: chat-enter 180ms ease-out; }
 .userMessage { align-self: flex-end; max-width: 90%; padding: 11px 15px; border-radius: 17px 17px 5px 17px; background: var(--workspace-ink); color: var(--workspace-surface); font-size: 0.8125em; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
 .assistantHeader { display: flex; align-items: center; gap: 7px; margin-bottom: 12px; font-size: 0.75em; font-weight: 500; color: var(--workspace-secondary); }

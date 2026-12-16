@@ -835,6 +835,25 @@ function pendingGenericApprovalRequest(
   };
 }
 
+// A tree's current Context can change after this request. Use the saved run
+// decision only, never the live selector or provisional discovery candidates.
+function RunSkillDecision({ run }: { run: VdtAgentRunSnapshot }) {
+  const outcome = run.request?.skillResolution?.outcome;
+  if (outcome === "no_applicable_skill") {
+    const gap = run.events?.find(event => event.runId === run.runId && event.type === "skill_search"
+      && event.metadata?.toolName === "skill.report_gap" && event.metadata.outcome === outcome);
+    return <p className={styles.runSkill} data-testid="agent-skill-decision">
+      <strong>No skill selected for this request.</strong>{gap?.message ? ` ${gap.message}` : null}
+    </p>;
+  }
+  const skill = run.selectedSkills?.[0];
+  if (outcome !== "selected" || !skill?.version || (skill.source !== "agent" && skill.source !== "user")) return null;
+  return <p className={styles.runSkill} data-testid="agent-skill-decision">
+    <strong>{skill.source === "user" ? "Your selected skill" : "Agent’s selected skill"} · {skill.title} · v{skill.version}</strong>
+    {skill.reason ? ` ${skill.reason}` : null}
+  </p>;
+}
+
 function workbookDownloads(run: GenerateActivityState["runtimeAgentRun"]) {
   return (run?.artifacts ?? []).flatMap((artifact) => {
     const data = artifact.payload;
@@ -979,6 +998,7 @@ export function GenerateActivityPanel({
             onAnswer={submitAnswers}
           />
         ))}
+        {runtime?.runId === activity.runId && <RunSkillDecision run={runtime} />}
       </div>
 
       {workbooks.map((workbook) => (

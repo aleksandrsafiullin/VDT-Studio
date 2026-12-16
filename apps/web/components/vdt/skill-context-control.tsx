@@ -9,18 +9,18 @@ import { SkillWorkflowDialog } from "./skill-workflow-dialog";
 import styles from "./skills.module.css";
 import workflowStyles from "./skill-workflow-dialog.module.css";
 
-export function SkillContextControl({ onManage }: { onManage: () => void }) {
+export function useSkillContext() {
   const projectId = useVdtStudioStore(state => state.workspace.activeProjectId);
   const vdtId = useVdtStudioStore(state => state.workspace.activeVdtId);
   const rootKpi = useVdtStudioStore(state => skillContextRootKpi(state.project, state.brief.rootKpi));
   const generating = useVdtStudioStore(state => state.isGenerating);
-  const runSelection = useVdtStudioStore(state => state.agentRun?.selectedSkills.map(skill => skill.id).join(",") ?? "");
+  // Selecting another version or changing the reason can keep the same skill ID.
+  const runSelection = useVdtStudioStore(state => JSON.stringify(state.agentRun?.selectedSkills.map(
+    ({ id, version, source, reason }) => [id, version, source, reason]
+  )));
   const [skills, setSkills] = useState<SkillCard[]>([]), [context, setContext] = useState<VdtSkillContext>();
   const [error, setError] = useState<string>(), [busy, setBusy] = useState(false), [refresh, setRefresh] = useState(0);
-  const [workflowScope, setWorkflowScope] = useState<string>();
-  const workflowTrigger = useRef<HTMLButtonElement>(null);
   const scope = `${projectId ?? ""}/${vdtId ?? ""}`, scopeRef = useRef(scope); scopeRef.current = scope;
-  useEffect(() => { setWorkflowScope(undefined); }, [scope]);
   useEffect(() => { const changed = () => setRefresh(value => value + 1); window.addEventListener("vdt:skills-changed", changed); return () => window.removeEventListener("vdt:skills-changed", changed); }, []);
   useEffect(() => {
     let current = true;
@@ -48,6 +48,38 @@ export function SkillContextControl({ onManage }: { onManage: () => void }) {
     } catch (failure) { if (scopeRef.current === owner) setError(failure instanceof Error ? failure.message : "Skill could not be selected."); }
     finally { if (scopeRef.current === owner) setBusy(false); }
   };
+  return { projectId, vdtId, scope, context, skills, busy, generating, error, change, retry: () => setRefresh(value => value + 1) };
+}
+
+type SkillContextState = ReturnType<typeof useSkillContext>;
+
+export function SkillContextSummary({ context, error }: Pick<SkillContextState, "context" | "error">) {
+  // A recovery response may contain a different, currently available card.
+  // It cannot stand in for the pinned version.
+  if (context?.needsReselection || (error && !context)) {
+    return <span className={styles.skillWarning} data-testid="vdt-skill-summary">
+      {context?.needsReselection ? "Choose a current skill" : "Could not load the skill"}
+    </span>;
+  }
+  const skill = context?.skill;
+  if (!skill) return null;
+  const origin = skill.source === "auto" ? "Suggested by Root KPI" : skill.source === "user" ? "Selected by you" : "Selected by agent";
+  return (
+    <span className={styles.skillSummary} data-testid="vdt-skill-summary" data-source={skill.source}>
+      <BookOpen size={13} aria-hidden="true" />
+      <span className={styles.skillName}>Skill · {skill.title}</span>
+      <span>v{skill.version}</span>
+      <span className={styles.skillReason}>
+        <strong>{origin}</strong>{skill.source !== "user" && skill.reason ? ` · ${skill.reason}` : null}
+      </span>
+    </span>
+  );
+}
+
+export function SkillContextControl({ state, onManage }: { state: SkillContextState; onManage: () => void }) {
+  const { projectId, vdtId, scope, context, skills, busy, generating, error, change, retry } = state;
+  const [workflowScope, setWorkflowScope] = useState<string>();
+  const workflowTrigger = useRef<HTMLButtonElement>(null);
   const selectedKey = context?.skill && !context.needsReselection ? `${context.skill.id}@${context.skill.version}` : "";
   return <div className={styles.contextControl} data-testid="vdt-skill-context">
     <div className={styles.contextHeading}><label htmlFor="vdt-context-skill">Skill</label><button type="button" onClick={onManage} className={styles.manageLink}><BookOpen size={12} /> Skills</button></div>
@@ -59,9 +91,8 @@ export function SkillContextControl({ onManage }: { onManage: () => void }) {
         {skills.map(skill => <option key={skill.id} value={`${skill.id}@${skill.version}`}>{skill.title} · v{skill.version}</option>)}
       </select>{busy ? <LoaderCircle className="animate-spin" size={13} /> : null}
     </div>
-    {context?.skill ? <p className={styles.contextNote} title={context.skill.reason}>{context.skill.source === "auto" ? "Suggested by Root KPI" : context.skill.source === "user" ? "Selected by you" : "Selected by agent"} · v{context.skill.version}</p> : null}
     {context?.needsReselection ? <p role="alert" className={styles.error}>{context.message ?? context.skill?.reason}</p> : null}
-    {error ? <p role="alert" className={styles.error}>{error} <button type="button" onClick={() => setRefresh(value => value + 1)}>Retry</button></p> : null}
+    {error ? <p role="alert" className={styles.error}>{error} <button type="button" onClick={retry}>Retry</button></p> : null}
     <Button type="button" ref={workflowTrigger} size="sm" className={workflowStyles.trigger} icon={<Sparkles size={13} />} disabled={!projectId || !vdtId || generating} aria-haspopup="dialog" aria-expanded={workflowScope === scope} data-testid="work-with-skills" onClick={() => setWorkflowScope(scope)}>Work with skills</Button>
     <SkillWorkflowDialog key={scope} open={workflowScope === scope} onOpenChange={next => setWorkflowScope(next ? scope : undefined)} context={context} triggerRef={workflowTrigger} onOpenLibrary={onManage} />
   </div>;

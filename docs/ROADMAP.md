@@ -172,6 +172,12 @@ Arbitrary model quality, restart recovery and native qualification remain open.
 
 ## Local skill library (2026-10-25)
 
+The first [skill workflow improvement](implementation/VDT_SKILLS_TASK_2026-12-17.md)
+exposes current Context recommendations and explicit choices in the collapsed
+Context disclosure. Chat displays a recorded selection or gap for the matching run.
+Improving discovery, applying a general method when appropriate and starting
+a reviewed update directly from a chat request remain open.
+
 Waiting-budget follow-up 2026-11-03: Skill Author local/CLI preparation now uses
 the existing five-minute runtime allowance, with elapsed time and Cancel in the
 dedicated dialog. API preparation remains 90 seconds. Deadline errors are

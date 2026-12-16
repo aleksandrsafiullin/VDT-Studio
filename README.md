@@ -169,7 +169,13 @@ preparation can take up to five minutes; remote APIs retain a 90-second budget.
 See [the workflow contract](docs/adr/ADR-014-tree-to-skill-review-and-updates.md)
 and [implementation/review evidence](docs/implementation/SKILL_WORKFLOW_2026-11-03.md).
 
-The left panel's **Context → Skill** selects from this same library. A Root KPI
+The left panel’s **Context** summary shows the current skill, version and
+whether the root KPI suggested it, you chose it or the agent selected it.
+Expand **Context** to read a long explanation or choose a different skill
+from the library. For a request with a recorded skill decision, the chat shows
+that request’s choice or explains that no skill matched.
+
+**Context → Skill** selects from this same library. A Root KPI
 receives a provisional matching skill or the available universal skill. If the
 default was removed, the user can choose another file. For a new tree without a
 user pin, the main agent considers the whole request, reads a candidate and

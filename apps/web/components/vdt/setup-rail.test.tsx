@@ -7,6 +7,7 @@ import { GenerateActivityPanel } from "./generate-activity-panel";
 import { StructuralOutcome } from "./structural-outcome";
 import { WebSearchControl, researchModeTooltip } from "./web-search-control";
 import type { VdtStudioState } from "./vdt-store";
+import type { VdtSkillContext } from "@/lib/skills-client";
 
 const dialogueFixture = vi.hoisted(() => ({ phase: undefined as "idle" | "listening" | undefined, savedKey: false }));
 vi.mock("./api-key-storage", async (importOriginal) => {
@@ -56,8 +57,54 @@ const localStorageMock = (() => {
 vi.stubGlobal("localStorage", localStorageMock);
 
 const { ExecutionReadinessDot, SelectedKpiContext, SetupRail, agentActivityScrollClassName, describeComposerReadiness } = await import("./setup-rail");
+const skillControl = await import("./skill-context-control");
 const { ComposerModelPicker } = await import("./composer-model-picker");
 const { useVdtStudioStore } = await import("./vdt-store");
+
+describe("Skill in collapsed Context", () => {
+  const skill = { id: "mining.excavation", title: "Excavation", version: 18, source: "agent" as const,
+    folder: "mining", domain: "Mining", contentHash: "sha256:pin", description: "Method", reason: "Запрос про экскавацию." };
+
+  function renderedSummary(context: VdtSkillContext | undefined, error?: string) {
+    const hook = vi.spyOn(skillControl, "useSkillContext").mockReturnValue({
+      projectId: "project", vdtId: "tree", scope: "project/tree", context, error,
+      skills: [], busy: false, generating: false, change: vi.fn(), retry: vi.fn()
+    });
+    try {
+      const html = renderToStaticMarkup(<SetupRail />);
+      const summary = html.match(/<details[^>]*data-testid="agent-model-context"[^>]*><summary[^>]*>(.*?)<\/summary>/s)?.[1];
+      expect(summary).toBeDefined();
+      return summary!;
+    } finally { hook.mockRestore(); }
+  }
+
+  it("shows the saved agent choice and reason as text in the closed disclosure", () => {
+    const html = renderedSummary({ skill });
+    expect(html).toContain("Skill · Excavation");
+    expect(html).toContain(">v18<");
+    expect(html).toContain("Selected by agent");
+    expect(html).toContain("Запрос про экскавацию.");
+    expect(html).not.toContain('title="Запрос про экскавацию."');
+  });
+
+  it("distinguishes provisional suggestions and manual pins from agent choices", () => {
+    const provisional = renderedSummary({ skill: { ...skill, source: "auto", reason: "Root KPI match." } });
+    expect(provisional).toContain("Suggested by Root KPI");
+    expect(provisional).not.toContain("Selected by");
+    const manual = renderedSummary({ skill: { ...skill, source: "user", reason: "Selected by you in Context." } });
+    expect(manual).toContain("Selected by you");
+    expect(manual).not.toContain("Selected by agent");
+  });
+
+  it("never labels a recovery candidate as selected when a pin is unavailable", () => {
+    const html = renderedSummary({ skill, needsReselection: true });
+    expect(html).toContain("Choose a current skill");
+    expect(html).not.toContain("Excavation");
+    expect(html).not.toContain("Selected by");
+    expect(renderedSummary(undefined, "Read failed")).toContain("Could not load the skill");
+    expect(renderedSummary(undefined)).not.toContain("vdt-skill-summary");
+  });
+});
 
 describe("SetupRail agent composer", () => {
   beforeEach(() => {

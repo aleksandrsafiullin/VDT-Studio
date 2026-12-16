@@ -221,6 +221,16 @@ without a manual pin, the main agent can explicitly select a skill from the
 whole request or continue from the brief after recording that none fits. The
 selector is disabled during an active run.
 
+The collapsed Context summary shows the current skill title, version, source
+and a preview of the selection reason. Expand the disclosure for the full text.
+A missing pin prompts reselection even if the host supplies a recovery candidate.
+The standard chat displays the request’s recorded decision from its matching
+runtime snapshot. An explicit selection shows the saved method, version and
+reason. A recorded gap is shown even if Context still suggests a default.
+The gap reason is included when its event remains in the public snapshot.
+No selection is inferred from provisional candidates or a pending approval.
+A choice alone does not establish that the tree followed every instruction.
+
 This local V1 workflow amends the earlier read-only supplied-skill and
 no-universal-preselection rules. V2 grants/read receipts/CAS, Smart Suggested
 binding, native packaging and non-macOS launch qualification remain separate.
