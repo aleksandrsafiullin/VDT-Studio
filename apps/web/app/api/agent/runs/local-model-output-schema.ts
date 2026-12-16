@@ -127,7 +127,7 @@ export const LOCAL_MODEL_UPFRONT_TOOLS = new Set([
   ...workspaceTools, PROPOSE_OUTCOME, "project.get_current", "vdt.probe_factor", "vdt.read_decomposition_assumptions", "vdt.record_decomposition_assumption",
   "tools.describe", "data.list_sources", "data.inspect", "data.read_rows", "data.aggregate", "data.write_inputs", "run.request_finish", "vdt.create_draft", "vdt.update_node", "vdt.set_formula",
   "vdt.update_input_values_batch", "vdt.fill_input_values_batch", "vdt.add_driver", "vdt.add_drivers_batch", "vdt.validate", "vdt.calculate",
-  "skill.list", "skill.search", "skill.read", "skill.select", "skill.report_gap", "skill.compile_recipe", "skill.seed_draft_from_recipe", "skill.seed_topology", "excavation.seed_topology"
+  "skill.open_review", "skill.list", "skill.search", "skill.read", "skill.select", "skill.report_gap", "skill.compile_recipe", "skill.seed_draft_from_recipe", "skill.seed_topology", "excavation.seed_topology"
   ,"vdt.set_decomposition_plan", "vdt.inspect_hierarchy", "vdt.reparent_branch"
 ]);
 const singletonTools = new Set([
@@ -243,6 +243,7 @@ export class LocalModelOutputSchema {
       if (this.finishReceiptId) return false;
       if (observation?.outcomeAdmissionPending === true) return name === PROPOSE_OUTCOME;
       if (name === PROPOSE_OUTCOME) return false;
+      if (name === "skill.open_review") return observation?.readinessPurpose === "answer";
       if (observation?.readinessPurpose === "answer"
         && (this.mutatingNames.has(name) || ["approval.request", "user.request_approval"].includes(name))) return false;
       if (name === "vdt.update_input_values_batch") return observation?.groupedBaselineEdit === "pending";

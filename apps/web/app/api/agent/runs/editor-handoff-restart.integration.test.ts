@@ -45,8 +45,8 @@ describe("scoped editor handoff offers and existing revision receipts across pro
     const directory = mkdtempSync(path.join(tmpdir(), "vdt-editor-handoff-restart-"));
     try {
       const issued = acrossProcess<IssueEvidence>(directory, "issue");
-      expect(issued.artifacts).toHaveLength(4);
-      expect(issued.receipts).toHaveLength(4);
+      expect(issued.artifacts).toHaveLength(5);
+      expect(issued.receipts).toHaveLength(5);
       const offers = issued.artifacts.map((artifact) => {
         expect(artifact).toMatchObject({ runId: issued.runId, type: "editor_handoff" });
         const handoff = editorHandoffSchema.parse(artifact.payload);
@@ -57,6 +57,8 @@ describe("scoped editor handoff offers and existing revision receipts across pro
             payload: { projectChanged: false, output: { status: "user_action_available", controlId: artifact.id } } } });
         return { runId: issued.runId, id: artifact.id, handoff };
       });
+      const skill = offers.find(({ handoff }) => handoff.action === "skill_review")!;
+      expect(skill.handoff).toMatchObject({ instructionId: issued.runId + ":chat:1", selectionRevision: null, createNew: true });
       const smart = offers.find(({ handoff }) => handoff.action === "suggested_kpis")!;
       const { projectId, vdtId, revisionId } = smart.handoff;
       const origin = { projectId, vdtId, revisionId, draftGeneration: 1 };
@@ -66,6 +68,11 @@ describe("scoped editor handoff offers and existing revision receipts across pro
         expect(current.start(offer, origin)).toBeDefined();
         expect(current.state(offer.runId, offer.id)).toBe("pending");
       }
+      expect(current.start(skill, { ...origin, revisionId: "stale" })).toBeUndefined();
+      const review = current.start(skill, origin)!;
+      expect(review.complete(origin, origin, { kind: "portable_download", format: "md" })).toBe(false);
+      expect(review.complete(origin, { ...origin, draftGeneration: 2 }, { kind: "skill_saved", skillId: "new", version: 1 })).toBe(false);
+      expect(review.complete(origin, origin, { kind: "skill_saved", skillId: "new", version: 1 })).toBe(true);
       expect(current.start(smart, { ...origin, projectId: "other-project" })).toBeUndefined();
       expect(current.start(smart, { ...origin, vdtId: "other-vdt" })).toBeUndefined();
       const cancelled = current.start(smart, origin)!;

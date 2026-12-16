@@ -9,6 +9,7 @@ export const TARGET_MODEL_AGENT_TOOLS = [
   "tools.describe",
   PROPOSE_OUTCOME,
   ...WORKSPACE_OPERATION_TOOL_NAMES,
+  "skill.open_review",
   "skill.list",
   "skill.search",
   "skill.read",

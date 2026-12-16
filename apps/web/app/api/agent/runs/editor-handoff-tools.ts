@@ -1,5 +1,6 @@
 import { AgentToolError, type AgentToolContext, type ToolRegistry, type VdtAgentRunSnapshot, type AgentToolOperationReceiptV2 } from "@vdt-studio/vdt-agent-runtime";
 import { z } from "zod";
+import { LocalSkillRepository } from "@vdt-studio/storage/skills";
 import { editorHandoffInstructions, editorHandoffSchema, type EditorHandoff } from "@/lib/editor-handoff";
 import { smartKpiTargetIds } from "@/lib/smart-kpi-targets";
 import { openVdtStorageDatabase } from "../../vdt/storage-database";
@@ -7,6 +8,8 @@ import { toProviderJsonSchema } from "./provider-json-schema";
 
 const nodeId = z.string().min(1).max(160);
 const definitions = [
+  { name: "skill.open_review", action: "skill_review", schema: z.object({ createNew: z.boolean().optional() }).strict(),
+    description: "Review Skill changes from the current tree. Set createNew for a distinct Skill. The user chooses what to save." },
   { name: "vdt.open_suggested_kpis", action: "suggested_kpis", schema: z.object({ nodeId }).strict(),
     description: "Open Suggested KPI review for an input. The user selects and applies the layer." },
   { name: "data.open_file_import", action: "file_import", schema: z.object({ nodeId: nodeId.optional() }).strict(),
@@ -22,22 +25,22 @@ export const EDITOR_HANDOFF_TOOL_NAMES = definitions.map(({ name }) => name);
 export function registerEditorHandoffTools(registry: ToolRegistry, openDatabase = () => openVdtStorageDatabase(process.cwd())) {
   for (const entry of definitions) {
     if (registry.has(entry.name)) continue;
-    registry.register<{ nodeId?: string | undefined }, { action: EditorHandoff["action"]; status: "user_action_available"; controlId: string; nextAction: string }>({
+    registry.register<{ nodeId?: string | undefined; createNew?: boolean | undefined }, { action: EditorHandoff["action"]; status: "user_action_available"; controlId: string; nextAction: string }>({
       name: entry.name,
       description: entry.description,
       inputSchema: entry.schema,
       inputJsonSchema: toProviderJsonSchema(entry.schema),
-      outputSchema: z.object({ action: z.enum(["suggested_kpis", "file_import", "vdt_export", "project_workspace"]), status: z.literal("user_action_available"), controlId: z.string(), nextAction: z.string() }),
+      outputSchema: z.object({ action: z.enum(["skill_review", "suggested_kpis", "file_import", "vdt_export", "project_workspace"]), status: z.literal("user_action_available"), controlId: z.string(), nextAction: z.string() }),
       requiresDraftProject: true,
       run(context, args) {
         const input = "nodeId" in args ? args.nodeId : undefined;
-        return presentEditorHandoff(context, entry.action, input, openDatabase);
+        return presentEditorHandoff(context, entry.action, input, openDatabase, args.createNew);
       }
     });
   }
 }
 
-function presentEditorHandoff(context: AgentToolContext, action: EditorHandoff["action"], nodeId: string | undefined, openDatabase: () => ReturnType<typeof openVdtStorageDatabase>) {
+function presentEditorHandoff(context: AgentToolContext, action: EditorHandoff["action"], nodeId: string | undefined, openDatabase: () => ReturnType<typeof openVdtStorageDatabase>, createNew = false) {
   const run = context.getRun();
   const scope = run.request.workspace;
   if (!scope?.vdtId || !context.builder || !context.invocation) {
@@ -71,8 +74,24 @@ function presentEditorHandoff(context: AgentToolContext, action: EditorHandoff["
     || project.graph.edges.some(edge => edge.sourceNodeId === target.id))) {
     throw new AgentToolError("FILE_IMPORT_NOT_AVAILABLE", "Choose a KPI without a formula or incoming KPIs before reviewing file data.");
   }
+  let review;
+  if (action === "skill_review") {
+    const instruction = run.chatMessages?.filter(message =>
+      message.runId === run.runId && message.role === "user" && message.kind === "instruction").at(-1);
+    if (run.request.outcome !== "answer" || run.request.artifactIntent || !instruction?.text?.trim()) {
+      throw new AgentToolError("SKILL_REVIEW_UNAVAILABLE", "Request a read-only Skill review in the saved tree's chat.");
+    }
+    // Only a host-owned message reference enters the durable offer. The model
+    // cannot supply notes, pick a different tree/Skill or write Markdown.
+    const selection = new LocalSkillRepository().getSelection(scope.projectId, scope.vdtId);
+    const pin = context.store.getState(context.runId).request.input.skillSelection;
+    if (pin && (selection?.skillId !== pin.id || selection.version !== pin.version || selection.contentHash !== pin.contentHash)) {
+      throw new AgentToolError("SKILL_REVIEW_STALE", "The selected Skill changed. Ask again with the current selection.");
+    }
+    review = { instructionId: instruction.id, selectionRevision: selection?.revision ?? null, createNew: createNew || !selection };
+  }
   const payload = editorHandoffSchema.parse({
-    action, projectId: scope.projectId, vdtId: scope.vdtId, revisionId, ...(targetNodeId ? { nodeId: targetNodeId } : {})
+    action, ...review, projectId: scope.projectId, vdtId: scope.vdtId, revisionId, ...(targetNodeId ? { nodeId: targetNodeId } : {})
   });
   const { operationId: id, reservedAt: createdAt } = context.invocation;
   const artifacts = run.artifacts ?? [];
@@ -88,6 +107,7 @@ function presentEditorHandoff(context: AgentToolContext, action: EditorHandoff["
 
 
 const russianNextActions: Record<EditorHandoff["action"], string> = {
+  skill_review: "Откройте проверку скилла по этому дереву и выберите изменения для сохранения в библиотеке.",
   suggested_kpis: "Откройте рекомендации для этого показателя, выберите набор и нажмите «Применить».",
   file_import: "Выберите источник, проверьте сопоставление данных и примените подготовленные изменения в редакторе.",
   vdt_export: "Откройте форматы экспорта и выберите JSON или Markdown, чтобы начать скачивание.",

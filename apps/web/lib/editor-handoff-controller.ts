@@ -12,6 +12,7 @@ export interface EditorHandoffView {
 type HandoffEffect =
   | { kind: "smart"; nodeId: string; durability: "stored" | "draft" }
   | { kind: "file"; nodeId: string; changeSetId: string }
+  | { kind: "skill_saved"; skillId: string; version: number }
   | { kind: "portable_download"; format: "json" | "md" }
   | { kind: "workspace_opened"; projectId: string };
 
@@ -63,6 +64,7 @@ const effectMatches = (handoff: EditorHandoff, effect: HandoffEffect) => {
   switch (handoff.action) {
     case "suggested_kpis": return effect.kind === "smart" && effect.nodeId === handoff.nodeId;
     case "file_import": return effect.kind === "file" && effect.nodeId === handoff.nodeId && Boolean(effect.changeSetId);
+    case "skill_review": return effect.kind === "skill_saved" && Boolean(effect.skillId) && Number.isInteger(effect.version) && effect.version > 0;
     case "vdt_export": return effect.kind === "portable_download";
     case "project_workspace": return effect.kind === "workspace_opened" && effect.projectId === handoff.projectId;
   }
@@ -120,7 +122,7 @@ export class EditorHandoffController {
         }
         if (effect.kind === "smart" && effect.durability === "stored"
           && (!after.revisionId || after.revisionId === origin.revisionId || after.draftGeneration <= origin.draftGeneration)) return false;
-        if (effect.kind === "portable_download" && !matchesOrigin(after)) return false;
+        if ((effect.kind === "portable_download" || effect.kind === "skill_saved") && !matchesOrigin(after)) return false;
         set(effect);
         return true;
       }

@@ -74,6 +74,7 @@ async function issueOffers() {
         expectedGenerationVersion: runtime.generationVersion
       } }
     });
+    store.appendChatMessage(run.runId, { role: "user", kind: "instruction", text: "Обнови скилл по этому дереву." });
     store.updateRun(run.runId, { status: "running", builder, draftProject: builder.getProject() });
     const hash = `sha256:${"a".repeat(64)}` as const;
     const capability: AgentCapabilityProfile = {

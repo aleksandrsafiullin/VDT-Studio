@@ -21,7 +21,7 @@ const nativeTools = new Set([
   "vdt.fill_input_values_batch", "vdt.update_node", "vdt.set_formula", "vdt.inspect_hierarchy",
   "vdt.reparent_branch", "vdt.delete_node",
   "vdt.validate", "vdt.calculate", "project.get_node", "project.get_current", "project.read_current",
-  "skill.list", "skill.read", "skill.search", "skill.select", "skill.report_gap",
+  "skill.open_review", "skill.list", "skill.read", "skill.search", "skill.select", "skill.report_gap",
   "tools.describe", "run.request_finish", PROPOSE_OUTCOME,
   "scenario.list", "scenario.save", "scenario.compare", "version.list", "version.edit", "export.excel",
   "vdt.probe_factor", "vdt.read_decomposition_assumptions"
@@ -233,6 +233,7 @@ export function buildOpenAiModelTurn(
   for (const tool of catalog) {
     if (!record(tool) || typeof tool.name !== "string") continue;
     const name = tool.name;
+    if (name === "skill.open_review" && observation?.readinessPurpose !== "answer") continue;
     if (name === "user.ask" || (!resolution && name === "skill.report_gap")) continue;
     if (observation?.constructingTree === true && record(observation.skillResolution) && observation.skillResolution.outcome
       && observation.skillResolution.selectedSkillId !== "mining.excavation" && name.startsWith("excavation.")) continue;

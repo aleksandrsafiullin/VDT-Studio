@@ -770,6 +770,38 @@ describe("Automatic outcome through the public Supervisor", { timeout: 60_000 },
       expect(handoffState.finalReport).toContain(locale === "ru" ? "Выберите источник" : "Choose a source");
       expect(handoffState.finalReport).not.toContain("The file mapping was applied.");
       expect(database.getAgentRun(handoffId)?.publicSnapshot?.finalReport).toBe(handoffState.finalReport);
+
+      const { editorHandoffSchema, skillReviewInstruction } = await import("@/lib/editor-handoff");
+      const { LocalSkillRepository } = await import("@vdt-studio/storage/skills");
+      const { setVdtSkill } = await import("../../skills/service");
+      const { selection } = await setVdtSkill({ projectId, vdtId, skillId: "mining.excavation",
+        expectedRevision: new LocalSkillRepository().getSelection(projectId, vdtId)?.revision ?? 0 });
+      const reviewPrompt = locale === "ru" ? "Посмотри, стоит ли дописать этот случай в используемый скилл. Учти ППР внутри плановых простоев."
+        : "Review the Skill used for this tree. Include planned maintenance under planned downtime if needed.";
+      installModelFixture(({ exchangeId, delta }) => {
+        if (delta.type === "initial_context") return call(exchangeId, "run.propose_outcome", {
+          outcome: "answer", artifact: null, evidenceQuote: reviewPrompt
+        });
+        const result = delta.results?.at(-1);
+        if (result?.toolName === "run.propose_outcome") return call(exchangeId, "skill.open_review");
+        if (result?.toolName === "skill.open_review") {
+          expect(result).toMatchObject({ status: "succeeded", payload: { projectChanged: false,
+            output: { action: "skill_review", status: "user_action_available" } } });
+          return call(exchangeId, "run.request_finish");
+        }
+        return { ...final(exchangeId, result?.payload.receiptId), text: "I updated the Skill." };
+      });
+      const reviewId = await startSaved(reviewPrompt);
+      await vi.waitFor(() => expect(runtime.agentRuntime.store.getState(reviewId).status).toBe("succeeded"), { timeout: 15_000 });
+      const reviewed = runtime.agentRuntime.store.getSnapshot(reviewId);
+      expect(reviewed.finalReport).toContain(locale === "ru" ? "проверку скилла" : "Review this request");
+      expect(reviewed.finalReport).not.toContain("I updated the Skill.");
+      const offer = editorHandoffSchema.parse(reviewed.artifacts?.find(item => item.type === "editor_handoff")?.payload);
+      expect(offer).toMatchObject({ action: "skill_review", projectId, vdtId, revisionId: seeded.revision.id, selectionRevision: selection?.revision });
+      if (offer.action !== "skill_review") throw new Error("Expected a Skill review");
+      expect(skillReviewInstruction(reviewed, offer)).toBe(reviewPrompt);
+      expect(skillReviewInstruction({ ...reviewed, runId: "other" }, offer)).toBeUndefined();
+      expect(new LocalSkillRepository().getSelection(projectId, vdtId)).toEqual(selection);
       expect(database.getVdtRevisionHead(vdtId)?.activeRevisionId).toBe(seeded.revision.id);
     } finally {
       database.close();
