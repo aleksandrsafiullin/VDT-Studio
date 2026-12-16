@@ -1,5 +1,5 @@
-import type { VdtProject } from "@vdt-studio/vdt-core";
-import { skillNarrative, sourceArtifact } from "./skill-author-privacy";
+import { extractFormulaReferences, type VdtProject } from "@vdt-studio/vdt-core";
+import { fileBackedNode, skillNarrative, sourceArtifact, sourceTitle } from "./skill-author-privacy";
 
 /** Browser-safe contract shared by authoring, review and explicit persistence. */
 export interface SkillUpdateTarget {
@@ -61,20 +61,31 @@ export function skillAuthorSource(project: VdtProject) {
   if (project.graph.edges.length > 320) throw new Error("This VDT has too many relationships for Skill Author.");
   const root = project.graph.nodes.find(node => node.id === project.rootNodeId);
   if (!root?.formula) throw new Error("The VDT needs a root formula before it can become a reusable skill.");
+  const ids = new Set(project.graph.nodes.map(node => node.id));
   const source = {
     rootNodeId: project.rootNodeId,
-    rootKpi: sourceArtifact(root.name) ? "[source path omitted]" : narrative(root.name, 160, "Root KPI"),
+    rootKpi: sourceTitle(root) ? "[source path omitted]" : narrative(root.name, 160, "Root KPI"),
     industry: narrative(project.industry, 160, "Industry"),
     unit: boundedText(root.unit, 80, "Unit"),
     nodes: project.graph.nodes.map(node => {
       if ((node.assumptions?.length ?? 0) > 12) throw new Error("A node has too many assumptions for Skill Author.");
-      const mapped = Boolean(node.dataMapping || node.type === "data_mapped" || node.valueSource?.sourceTier === "file");
-      if (sourceArtifact(node.id) || sourceArtifact(node.unit ?? "") || (node.formula && sourceArtifact(node.formula, true))) {
-        throw new Error("Remove file references from KPI identifiers, units and formulas before preparing a skill.");
+      const mapped = fileBackedNode(node);
+      if (sourceArtifact(node.id) || sourceArtifact(node.unit ?? "")) {
+        throw new Error("Remove file references from KPI identifiers and units before preparing a skill.");
+      }
+      // Use the real expression grammar rather than exempting formulas from
+      // row detection. Valid calls such as min(a, b, c) retain their commas.
+      const formula = boundedText(node.formula, 4000, "Formula");
+      if (formula?.trim()) {
+        try {
+          if (extractFormulaReferences(formula).some(id => !ids.has(id))) throw new Error();
+        } catch {
+          throw new Error("Check that each formula uses only this tree's KPIs and valid expressions before preparing a skill.");
+        }
       }
       return {
-        id: boundedText(node.id, 160, "Node ID"), name: sourceArtifact(node.name) ? "[source path omitted]" : narrative(node.name, 160, "Node name"),
-        unit: boundedText(node.unit, 80, "Unit"), formula: boundedText(node.formula, 4000, "Formula"), type: node.type,
+        id: boundedText(node.id, 160, "Node ID"), name: sourceTitle(node) ? "[source path omitted]" : narrative(node.name, 160, "Node name"),
+        unit: boundedText(node.unit, 80, "Unit"), formula, type: node.type,
         ...(!mapped && node.description ? { description: narrative(node.description, 2400, "Description") } : {}),
         ...(!mapped && node.assumptions?.length ? { assumptions: node.assumptions.map(value => narrative(value, 800, "Assumption")) } : {})
       };

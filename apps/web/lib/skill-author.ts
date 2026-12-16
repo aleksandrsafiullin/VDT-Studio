@@ -5,7 +5,7 @@ import { agentDecisionSchema } from "@vdt-studio/vdt-agent-runtime";
 import type { AiProvider } from "@vdt-studio/ai-harness";
 import { z } from "zod";
 import type { TaskProviderPolicy } from "../app/api/agent/runs/managed-ai-provider";
-import { assertReusableSkillProse, skillNarrative, sourceArtifact } from "./skill-author-privacy";
+import { assertReusableSkillProse, fileBackedNode, skillNarrative, sourceArtifact, sourceTitle } from "./skill-author-privacy";
 import { applySkillChanges, skillAuthorSource, skillTopologyBlocks, type SkillUpdateChange, type SkillUpdateProposal, type SkillUpdateTarget } from "./skill-workflow";
 
 export { skillAuthorSource } from "./skill-workflow";
@@ -86,11 +86,11 @@ function reusableTopology(project: VdtProject): { block?: string; warnings: stri
   }
   // This is exact host-owned period metadata, not redacted provider prose.
   // Redacting '12 months' to an omission marker would corrupt executable scope.
-  const timePeriod = root.assumptions?.find(value => value.startsWith("Time period: "))?.slice(13).trim() || "Project-specific period";
+  const timePeriod = !fileBackedNode(root) && root.assumptions?.find(value => value.startsWith("Time period: "))?.slice(13).trim() || "Project-specific period";
   if (timePeriod.length > 80 || sourceArtifact(timePeriod) || /[\r\n]|\[(?:site value|source path) omitted\]|file:\/\/|\/(?:Users|Volumes|private|tmp|home|var)\/|[A-Za-z]:\\/.test(timePeriod)) {
     return { warnings: ["Guidance draft created. The tree's time period is not suitable for reusable executable metadata; provide a bounded period without source paths before including topology."] };
   }
-  if (project.graph.nodes.some(node => skillNarrative(node.name) !== node.name)) {
+  if (project.graph.nodes.some(node => sourceTitle(node) || skillNarrative(node.name) !== node.name)) {
     return { warnings: ["Formula template omitted. Remove measurements and filenames from KPI names to reuse this structure."] };
   }
   const topology = { schemaVersion: "vdt_skill_topology.v1", rootUnit: root.unit ?? "unit", rootFormula: root.formula,
@@ -110,7 +110,8 @@ export async function authorSkillUpdateFromVdt(provider: AiProvider, project: Vd
     role: "vdt_skill_update_author", task: "Propose reusable improvements from this VDT, comparing the pinned skill and latest working skill.",
     source, baseSkill: { version: context.target.baseVersion, raw: context.baseRaw },
     latestSkill: { version: context.target.version, raw: context.raw }, ...(feedback ? { feedback: skillNarrative(feedback) } : {}),
-    outputContract: { ...authorOutputContract("skill.author_update", ["summary", "changes"]), changeFields: ["id", "title", "reason", "nodeIds", "before", "after", "kind"] }
+    outputContract: { ...authorOutputContract("skill.author_update", ["summary", "changes"]), optionalFields: ["evidenceNodeIds"],
+      changeFields: ["id", "title", "reason", "nodeIds", "before", "after", "kind"] }
   };
   const userPrompt = authorPrompt(input, SKILL_UPDATE_SYSTEM_PROMPT);
   signal.throwIfAborted();

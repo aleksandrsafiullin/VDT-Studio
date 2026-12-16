@@ -217,3 +217,58 @@ describe("chat notes and report privacy in reusable guidance", () => {
       .rejects.toThrow(/unsupported source node/);
   });
 });
+
+describe("file evidence and no-change authoring contract", () => {
+  it("protects every supported upload suffix, raw text columns, durations and NDJSON in both requests", async () => {
+    const { DATA_FILE_ACCEPT } = await import("./project-files-client");
+    const feedback = [
+      "Проверь правило об осмотрах.",
+      ...DATA_FILE_ACCEPT.split(",").map(suffix => "Файл «Сводка шахты" + suffix.toUpperCase() + "»"),
+      "E1;ТОО Клиент;ППР;45 мин", "Цех;Смена;Оператор", "ТОО Клиент,Оператор,Перерыв", "ТОО Клиент | Цех | Остаток",
+      '{"company":"ТОО Клиент","reason":"Осмотр"}', "Время 825мин"
+    ].join("\n");
+    const project = fixture(), node = project.graph.nodes.find(item => item.id === "units")!;
+    node.valueSource = { sourceTier: "uploaded_data", note: JSON.stringify({ fileName: "Операции.ndjson", group: ["ТОО Клиент"] }) };
+    node.name = "Выручка ТОО Клиент";
+    node.description = "Остаток по договору";
+    node.assumptions = ["Оператор из строки клиента"];
+    const updateModel = updateProvider({ summary: "Правило есть в методике.", changes: [], evidenceNodeIds: ["units"] });
+    const proposal = await authorSkillUpdateFromVdt(updateModel, project, { baseRaw: working, raw: working, target },
+      new AbortController().signal, feedback);
+    const createModel = provider({ type: "call_tool", toolName: "skill.author_draft", args: draft, statusMessage: "Prepared." });
+    const created = await authorSkillFromVdt(createModel, project, new AbortController().signal, feedback);
+    for (const model of [updateModel, createModel]) {
+      const request = vi.mocked(model.completeStructured).mock.calls[0]![0];
+      expect(request.userPrompt).toContain("Проверь правило об осмотрах.");
+      expect(request.userPrompt).toContain("units * price");
+      expect(JSON.stringify(request.input)).not.toMatch(/Сводка шахты|NDJSON|ТОО Клиент|Операции|Оператор|Остаток|825|E1|45 мин/i);
+    }
+    expect(vi.mocked(updateModel.completeStructured).mock.calls[0]![0].input).toMatchObject({
+      outputContract: { fields: ["summary", "changes"], optionalFields: ["evidenceNodeIds"] }
+    });
+    expect(proposal.evidenceNodeIds).toEqual(["units"]);
+    expect(proposal.changes).toEqual([]);
+    expect(created.raw).not.toMatch(/ТОО Клиент|Операции|Оператор|Остаток|vdt-topology/);
+  });
+
+  it.each(["E1;ТОО Клиент;ППР;45 мин", "Secret.ndjson", "units + private_cell"])
+    ("stops unsafe formula input before authoring (%s)", async formula => {
+      const model = updateProvider(update), project = fixture();
+      project.graph.nodes.find(node => node.id === project.rootNodeId)!.formula = formula;
+      await expect(authorSkillUpdateFromVdt(model, project, { baseRaw: working, raw: working, target },
+        new AbortController().signal)).rejects.toThrow(/formula/);
+      expect(model.completeStructured).not.toHaveBeenCalled();
+    });
+
+  it("preserves comma-separated function arguments and omits file-backed root metadata from executable templates", async () => {
+    const project = fixture(), root = project.graph.nodes.find(node => node.id === project.rootNodeId)!;
+    root.formula = "max(units, price, 0)";
+    root.assumptions = ["Time period: Secret depot"];
+    root.valueSource = { sourceTier: "uploaded_data" };
+    expect(skillAuthorSource(project).nodes.find(node => node.id === root.id)?.formula).toBe(root.formula);
+    const createModel = provider({ type: "call_tool", toolName: "skill.author_draft", args: draft, statusMessage: "Prepared." });
+    const result = await authorSkillFromVdt(createModel, project, new AbortController().signal);
+    expect(result.raw).not.toContain("Secret depot");
+    expect(vi.mocked(createModel.completeStructured).mock.calls[0]![0].userPrompt).not.toContain("Secret depot");
+  });
+});
