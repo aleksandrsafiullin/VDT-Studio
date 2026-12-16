@@ -9,6 +9,7 @@ import {
 } from "@vdt-studio/vdt-core";
 import { DERIVED_ROOT_REQUIREMENT, hasDerivedRoot } from "./model-acceptance-contract";
 import { AgentToolError, type AgentToolContext } from "./tool-registry";
+import { assertRunSkillSelectionCurrent } from "./tools/run-skill-library";
 import { summarizeCalculation, summarizeValidation } from "./summaries";
 import { inspectMutationPreview, matchesPresentedChanges, type MutationPreviewCheck, type MutationPreviewRisk } from "./mutation-preview";
 export type { MutationPreviewCheck, MutationPreviewChange, MutationPreviewDecision, MutationPreviewRisk } from "./mutation-preview";
@@ -397,6 +398,9 @@ function applyProposalToBuilder(
   if (context.signal.aborted || builder.getRevision() !== beforeRevision) {
     throw new AgentToolError("STALE_REVISION", "The run stopped or changed before the selected changes could be applied.");
   }
+  // A manual Context change can race an async tool, host review or approval.
+  // Recheck on the shared apply path after all previews, just before writing.
+  assertRunSkillSelectionCurrent(context);
   const result = builder.applyChangeSet(proposal.changeSet, new Set(selectedChangeIds));
   const afterRevision = builder.getRevision();
 

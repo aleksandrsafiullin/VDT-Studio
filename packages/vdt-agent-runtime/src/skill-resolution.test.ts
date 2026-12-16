@@ -5,8 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadAvailableSkillLibrary, pinAvailableSkill } from "@vdt-studio/vdt-agent";
 import { calculateGraph, VdtBuilderSession } from "@vdt-studio/vdt-core";
 import { LocalSkillRepository } from "@vdt-studio/storage";
+import { applyPendingMutationProposal } from "./mutation-pipeline";
 import { AgentRunStore } from "./run-store";
-import { AgentToolError, type AgentToolContext } from "./tool-registry";
+import { AgentToolError, ToolRegistry, type AgentToolContext } from "./tool-registry";
 import { createDefaultToolRegistry } from "./tools";
 import type { VdtAgentStartRequest } from "./types";
 
@@ -36,7 +37,7 @@ function skillRun({ legacy = false, ...options }: Partial<VdtAgentStartRequest> 
   return {
     state: () => store.getState(runId),
     call: (name: string, args: object = {}) => tools.run(name, args, context),
-    store, builder, runId
+    store, builder, runId, context
   };
 }
 
@@ -208,6 +209,44 @@ describe("semantic skill selection on the local tool registry", () => {
       ok: false, error: { code: "SKILL_USER_PINNED" }
     });
     expect(repository.getSelection(workspace.projectId, workspace.vdtId)).toMatchObject({ skillId: haulage, revision: 3, source: "user" });
+  });
+
+  it.each(["approval", "apply preview", "async dispatch"])("rejects a stale Skill at the final write after %s", async stage => {
+    const repository = new LocalSkillRepository(dataDir);
+    const first = await pinAvailableSkill(excavation, "user", "Original", undefined, repository);
+    const replacement = await pinAvailableSkill(haulage, "user", "Replacement", undefined, repository);
+    const choose = (pin: typeof first, revision: number) => repository.select(workspace.projectId, workspace.vdtId,
+      { skillId: pin.id, version: pin.version, contentHash: pin.contentHash, source: pin.source, reason: pin.reason, rootKpi: "Output" }, revision);
+    choose(first, 0);
+    const run = skillRun({ workspace, input: { rootKpi: "Output", skillSelection: first },
+      skillResolution: { selectionRevision: 1 }, options: { autoApplyPatches: stage !== "approval" } });
+    expect(await run.call("skill.read", { skillId: excavation })).toMatchObject({ ok: true });
+    const project = run.builder.getProject();
+    const revision = run.builder.getRevision();
+    if (stage === "apply preview") run.context.checkMutationPreview = preview => {
+      if (preview.phase === "apply") choose(replacement, 1);
+      return "allow";
+    };
+    const args = { parentNodeId: project.rootNodeId, name: "Original method factor" };
+    const registry = new ToolRegistry();
+    const add = createDefaultToolRegistry().list().find(tool => tool.name === "vdt.add_driver")!;
+    registry.register({ ...add, run: async (context, input) => {
+      await Promise.resolve();
+      choose(replacement, 1);
+      return add.run(context, input);
+    } });
+    const result = stage === "async dispatch" ? await registry.run(add.name, args, run.context) : await run.call(add.name, args);
+    if (stage === "approval") {
+      expect(run.state()).toMatchObject({ status: "waiting_approval", pendingMutationProposal: { baseRevision: revision } });
+      choose(replacement, 1);
+      expect(() => applyPendingMutationProposal(run.context)).toThrow(expect.objectContaining({ code: "SKILL_CONFLICT" }));
+    } else {
+      expect(result).toMatchObject({ ok: false, error: { code: "SKILL_CONFLICT" } });
+    }
+    expect(repository.getSelection(workspace.projectId, workspace.vdtId)).toMatchObject({ skillId: haulage, revision: 2 });
+    expect(run.builder.getRevision()).toBe(revision);
+    expect(run.builder.getProject()).toEqual(project);
+    expect(run.state().events.some(event => event.type === "mutation_applied")).toBe(false);
   });
 
   it.each(["en", "ru"])("uses the read non-mining method and its exact receipt (%s)", async (locale) => {
