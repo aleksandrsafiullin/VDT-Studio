@@ -1,6 +1,6 @@
 import { parseRetainedDataset, replayIncomingKpiRows, type DataDiscoveryRunSnapshot } from "@vdt-studio/data-harness";
 import {
-  calculateGraph, createVersionSnapshot, extractFormulaReferences, inspectDecompositionHierarchy, layoutGraph,
+  calculateGraph, createVersionSnapshot, evaluateFormula, extractFormulaReferences, inspectDecompositionHierarchy, layoutGraph,
   previewChangeSet, validateGraph, type VdtNode, type VdtProject
 } from "@vdt-studio/vdt-core";
 import { compatibleFillTargets, isExistingFileBranch, type BranchDecision, type BranchRow, type FileBranchReview } from "@/lib/file-branch-review";
@@ -147,14 +147,41 @@ function zeroRetained(node: VdtNode, at: string) {
  * An inactive divisor or a constant can still fail or contribute a value. Freeze
  * just that calculation at zero and retain its original expression visibly. */
 function settleInactiveFormulas(project: VdtProject, inactive: Set<string>) {
-  const { values } = calculateGraph(project);
+  // Every inactive input, including an intermediate KPI that will be frozen,
+  // must be zero in the final graph. A one-pass calculation of the old formulas
+  // could otherwise retain a parent that only cancels a non-zero child.
+  const zeros = Object.fromEntries(Array.from(inactive, id => [id, 0]));
   for (const node of project.graph.nodes) {
     if (!inactive.has(node.id) || !node.formula) continue;
-    if (values[node.id] === 0 && references(node).every(ref => inactive.has(ref))) continue;
+    const result = evaluateFormula(node.formula, zeros);
+    if (result.value === 0 && result.references.every(ref => inactive.has(ref))) continue;
     node.description = [node.description, `Previous formula: ${node.formula}`].join("\n");
     delete node.formula;
     node.type = "input";
     node.valueStatus = "user_provided_value";
+  }
+}
+
+/** A calculated ancestor's old row set is no longer proof of its subtotal.
+ * Keep its formula and scenario overrides. Siblings retain their own evidence. */
+function clearAncestorMappings(project: VdtProject, targetId: string, at: string) {
+  const parents = new Map<string, VdtNode[]>();
+  for (const node of project.graph.nodes) {
+    for (const ref of references(node)) {
+      const list = parents.get(ref) ?? [];
+      list.push(node);
+      parents.set(ref, list);
+    }
+  }
+  const changed = new Set([targetId]);
+  for (const id of changed) {
+    for (const parent of parents.get(id) ?? []) {
+      if (changed.has(parent.id)) continue;
+      changed.add(parent.id);
+      if (!parent.dataMapping?.incomingKpi) continue;
+      clearMapping(parent);
+      parent.updatedAt = at;
+    }
   }
 }
 
@@ -254,6 +281,7 @@ export function reconcileFileBranch(project: VdtProject, snapshot: DataDiscovery
       if (position) node.position = position;
     }
   }
+  clearAncestorMappings(next, targetNodeId, at);
   for (const scenario of next.scenarios) {
     scenario.overrides = scenario.overrides.filter(item => !touched.has(item.nodeId));
     if (scenario.comments) scenario.comments = scenario.comments.filter(item => !removed.has(item.nodeId));
