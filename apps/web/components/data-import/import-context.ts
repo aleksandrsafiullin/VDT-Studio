@@ -5,6 +5,14 @@ import { resolveExecutionSettings } from "@/lib/execution-mode-resolver";
 import { taskExecutionAssertion } from "@/lib/task-execution-expectation";
 import type { EditorHandoffAttempt } from "@/lib/editor-handoff-controller";
 import type { VdtNode, VdtProject } from "@vdt-studio/vdt-core";
+import type { IncomingKpiOptions } from "@vdt-studio/data-harness";
+import { branchBasis, isExistingFileBranch } from "@/lib/file-branch-review";
+
+export interface FileImportSuggestion {
+  datasetId: string;
+  proposedOptions?: IncomingKpiOptions | undefined;
+  explanation?: string | undefined;
+}
 
 export interface FileImportTargetContext {
   projectId: string;
@@ -12,6 +20,7 @@ export interface FileImportTargetContext {
   graphProjectId: string;
   targetNodeId: string;
   targetFingerprint: string;
+  branchFingerprint?: string | undefined;
 }
 
 interface ImportWorkspace {
@@ -36,14 +45,16 @@ export function captureFileImportTarget(
     vdtId: workspace.activeVdtId,
     graphProjectId: project.id,
     targetNodeId,
-    targetFingerprint: targetFingerprint(node)
+    targetFingerprint: targetFingerprint(node),
+    ...(isExistingFileBranch(project, targetNodeId) ? { branchFingerprint: branchBasis(project) } : {})
   };
 }
 
 export function fileImportContextError(
   context: FileImportTargetContext,
   project: VdtProject,
-  workspace: ImportWorkspace
+  workspace: ImportWorkspace,
+  phase: "ordinary-apply" | "review" = "ordinary-apply"
 ): string | undefined {
   if (workspace.activeProjectId !== context.projectId || workspace.activeVdtId !== context.vdtId || project.id !== context.graphProjectId) {
     return "The active project or VDT changed. Reopen file import for the intended KPI.";
@@ -52,7 +63,9 @@ export function fileImportContextError(
   if (!target || targetFingerprint(target) !== context.targetFingerprint) {
     return "The target KPI changed or was removed. Analyze the file again for the current KPI.";
   }
-  if (target.formula?.trim() || project.graph.edges.some((edge) => edge.sourceNodeId === target.id)) {
+  if (context.branchFingerprint && phase === "review") {
+    if (context.branchFingerprint !== branchBasis(project)) return "The VDT changed. Review the branch and source again.";
+  } else if (isExistingFileBranch(project, target.id)) {
     return "The target KPI already has a formula or incoming KPIs. Choose an undecomposed KPI.";
   }
   return undefined;
@@ -60,8 +73,10 @@ export function fileImportContextError(
 
 export const FILE_IMPORT_REQUEST_EVENT = "vdt:incoming-kpis-from-file";
 
-export function requestIncomingKpisFromFile(targetNodeId: string, source: "node_action" | "agent_composer_attachment" = "node_action", handoff?: EditorHandoffAttempt) {
-  return !window.dispatchEvent(new CustomEvent(FILE_IMPORT_REQUEST_EVENT, { detail: { targetNodeId, source, ...(handoff ? { handoff } : {}) }, cancelable: true }));
+export function requestIncomingKpisFromFile(targetNodeId: string, source: "node_action" | "agent_composer_attachment" = "node_action", handoff?: EditorHandoffAttempt, suggestion?: FileImportSuggestion) {
+  return !window.dispatchEvent(new CustomEvent(FILE_IMPORT_REQUEST_EVENT, {
+    detail: { targetNodeId, source, ...(handoff ? { handoff } : {}), ...(suggestion ? { suggestion } : {}) }, cancelable: true
+  }));
 }
 
 interface AnalysisSelection {

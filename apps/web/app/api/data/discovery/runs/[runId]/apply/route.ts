@@ -15,6 +15,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ run
     const owner = readDataOwner(body, false);
     const originalSnapshot = await readDiscoveryRun(runId, owner);
     if (!originalSnapshot) return jsonError("Discovery run was not found.", 404, "DATA_DISCOVERY_RUN_NOT_FOUND");
+    if ("fileBranch" in originalSnapshot) {
+      return jsonError("Review the existing branch and choose how to apply this file first.", 422, "FILE_BRANCH_DECISION_REQUIRED");
+    }
     return await withRetainedDatasetForAnalysis(originalSnapshot.datasetId, owner, request.signal, async (file) => {
       let snapshot = originalSnapshot;
       if (!file || file.metadata.contentHash !== snapshot.file.contentHash) throw new DataApiError("The retained source does not match this discovery run.", 409, "DATA_SOURCE_INTEGRITY_FAILED");

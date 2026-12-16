@@ -9,6 +9,7 @@ import { agentExecutionBindingRegistry } from "../../../agent/runs/runtime";
 import { createTaskAiProvider, type TaskProviderPolicy, type TaskProviderRequest } from "../../../agent/runs/managed-ai-provider";
 import { assertAppleSavedKpiScope, dataApiErrorResponse, readDataOwner, readIncomingKpiOptions, readProject, requireTarget } from "../../request-context";
 import { checkAnalysisCancellation, DataApiError, withRetainedDatasetForAnalysis, requireDataId, saveDiscoveryRun } from "../../store";
+import { beginBranchReview } from "../../file-branch-review";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -82,8 +83,9 @@ export async function POST(request: Request) {
         }
       }
       if (!appleSelected) providerModel = readProviderModel(body.providerConfig);
+      const branch = beginBranchReview(project, owner, entryContext);
       const snapshot = await runRawDataDiscovery({
-        datasetId, file: file.metadata, bytes: file.bytes, project, signal: request.signal,
+        datasetId, file: file.metadata, bytes: file.bytes, project: branch?.detached ?? project, signal: request.signal,
         ...(entryContext ? { entryContext } : {}),
         ...(incomingKpiOptions ? {
           incomingKpiOptions: appleSelected ? { ...incomingKpiOptions, confirmed: false } : incomingKpiOptions
@@ -92,6 +94,7 @@ export async function POST(request: Request) {
         ...(appleSelected ? { limits: { maxModelCallsPerRun: 1 } } : {}),
         ...(providerModel ? { providerModel } : {})
       });
+      branch?.finish(snapshot);
       if (owner) { snapshot.workspaceProjectId = owner.projectId; snapshot.vdtId = owner.vdtId; }
       checkAnalysisCancellation(request.signal);
       verifyAppleScope?.();
