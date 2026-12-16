@@ -1,5 +1,6 @@
 import type { VdtChangeSet, VdtIncomingKpiLineage, VdtNode, VdtSemanticDatasetModel } from "@vdt-studio/vdt-core";
 import { z } from "zod";
+import { incomingKpiOverlap } from "./incoming-kpi-overlap";
 import type { AnalyzeRawDatasetInput, DataTable } from "./index";
 import {
   categoryPath, compileClassification, dateCandidates, DAY_MS, reportingDateColumn, selectIncomingRows, suggestClassification,
@@ -291,6 +292,11 @@ export function buildIncomingKpiBreakdown(
   if (invalidRows > 0) blockingReasons.push(`${invalidRows} of ${rows.length} rows have missing, invalid, negative or ambiguous duration values. Correct the file or mapping; no rows are silently excluded.`);
   if (outsidePeriodRows > 0) blockingReasons.push(`${outsidePeriodRows} events fall outside the confirmed extract period in the source's local calendar time. Choose the matching period or correct the extract. Events crossing the period boundary cannot be clipped automatically.`);
   if (table.rows.length === 0) blockingReasons.push("The selected table contains no data rows.");
+  if (!blockingReasons.length && selected) {
+    const overlap = incomingKpiOverlap(input.project, table,
+      { targetNodeId, contentHash: input.file.contentHash, duration: options.duration }, selected.indexes, replayIncomingKpiRows);
+    if (overlap) blockingReasons.push(overlap);
+  }
 
   const outputUnit = resolveOutputUnit(target, options.normalization?.mode, options.duration.mode === "column" && options.duration.unit === "target");
   if (!outputUnit) ask("normalization", "The target KPI unit is incompatible with this additive calculation. Use the target base unit for numeric values or a compatible duration unit. Ratios, percentages and non-day rates require a separate calculation definition.");

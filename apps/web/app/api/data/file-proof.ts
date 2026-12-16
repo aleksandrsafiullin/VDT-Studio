@@ -126,7 +126,28 @@ export function buildFileProof(file: StoredDatasetFile, tables: DataTable[], pro
   const originals = calculateGraph(project).values;
   const sources = new Map(project.dataSources.map(s => [s.id, s.file]));
   const nodes = new Map(project.graph.nodes.map(n => [n.id, n]));
-  const mappedTargets = new Set(project.graph.nodes.flatMap(n => n.dataMapping?.incomingKpi ? [n.dataMapping.incomingKpi.targetNodeId] : []));
+  // Older revisions may carry an original aggregate recipe after a nested
+  // re-import. Every ancestor of that revised target must follow its current
+  // formula. Keep the unaffected siblings' direct row evidence.
+  const mappedTargets = new Set<string>();
+  const references = new Map<string, string[]>();
+  const consumers = new Map<string, string[]>();
+  for (const node of nodes.values()) {
+    if (node.tags?.includes("file_inactive") || node.status === "rejected") continue;
+    const plan = node.dataMapping?.incomingKpi;
+    if (plan) mappedTargets.add(plan.targetNodeId);
+    if (!node.formula) continue;
+    let refs: string[];
+    try { refs = extractFormulaReferences(node.formula); } catch { continue; }
+    references.set(node.id, refs);
+    for (const ref of refs) {
+      const ids = consumers.get(ref) ?? [];
+      ids.push(node.id);
+      consumers.set(ref, ids);
+    }
+  }
+  const computed = new Set(mappedTargets);
+  for (const id of computed) for (const parent of consumers.get(id) ?? []) computed.add(parent);
   const proofs = new Map<string, FileProofKpi>();
   const overrides: Record<string, number> = Object.create(null);
   // Do not retain up to 200 copies of each excluded row object on wide trees.
@@ -139,7 +160,7 @@ export function buildFileProof(file: StoredDatasetFile, tables: DataTable[], pro
     const mapping = node.dataMapping;
     const source = mapping && sources.get(mapping.sourceId);
     const agent = node.valueSource?.sourceTier === "uploaded_data" && node.valueSource.catalogRef?.startsWith(`${file.datasetId}:`);
-    if ((node.formula && mappedTargets.has(node.id)) ||
+    if (node.status === "rejected" || (node.formula && computed.has(node.id)) ||
         (!agent && source?.storageRef !== file.datasetId && mapping?.incomingKpi?.datasetId !== file.datasetId)) continue;
     const savedValue = originals[node.id] ?? null;
     const base = { nodeId: node.id, name: node.name, unit: node.unit ?? "", savedValue, kind: node.formula ? "subtotal" as const : "source" as const };
@@ -163,10 +184,9 @@ export function buildFileProof(file: StoredDatasetFile, tables: DataTable[], pro
   function dependent(id: string): FileProofKpi | undefined {
     if (proofs.has(id)) return proofs.get(id);
     const node = nodes.get(id);
-    if (!node?.formula || node.tags?.includes("file_inactive") || visited.has(id)) return;
+    const refs = references.get(id);
+    if (!node?.formula || !refs || visited.has(id)) return;
     visited.add(id);
-    let refs: string[];
-    try { refs = extractFormulaReferences(node.formula); } catch { return; }
     const inputs = refs.map(dependent).filter((p): p is FileProofKpi => !!p);
     if (!inputs.length) return;
     const tableId = inputs.every(p => p.tableId === inputs[0]!.tableId) ? inputs[0]!.tableId : "";
@@ -176,7 +196,8 @@ export function buildFileProof(file: StoredDatasetFile, tables: DataTable[], pro
     const savedValue = originals[id] ?? null;
     const calculatedValue = inputs.some(p => p.issue) ? null : replay[id] ?? null;
     const proof: FileProofKpi = {
-      nodeId: id, name: node.name, unit: node.unit ?? "", calculation: node.formula, kind: mappedTargets.has(id) ? "subtotal" : "dependent",
+      nodeId: id, name: node.name, unit: node.unit ?? "", calculation: node.formula,
+      kind: mappedTargets.has(id) || node.tags?.includes("incoming_kpi_breakdown") ? "subtotal" : "dependent",
       tableId, rowIndexes, excludedRows, savedValue, calculatedValue, difference: difference(savedValue, calculatedValue),
       ...(calculatedValue === null ? { issue: "This formula is missing a verified input." } : {})
     };
