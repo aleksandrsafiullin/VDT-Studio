@@ -26,6 +26,22 @@ function render(snapshot = snapshotFixture(), extra: { mappingChanged?: boolean;
 }
 
 describe("incoming KPI mapping review", () => {
+  it("shows the reviewed row subset and requires a value before confirmation", () => {
+    const snapshot = snapshotFixture();
+    const review = snapshot.incomingKpi!;
+    expect(render(snapshot)).toContain('value="" selected="">All rows');
+    review.options.rowFilter = { column: "Group", value: "Unplanned" };
+    review.coverage = { ...review.coverage, includedRows: 5, excludedRows: 7 };
+    const html = render(snapshot);
+    expect(html).toContain('value="Group" selected="">Only where Group equals');
+    expect(html).toContain('value="Unplanned"');
+    expect(html).toContain("5 of 12 rows included · 7 excluded");
+    expect(html).toContain("all matching rows covered");
+    expect(html).not.toContain("complete source coverage");
+    const incomplete = render(snapshot, { options: { ...review.options, rowFilter: { column: "Group", value: " " } }, mappingChanged: true });
+    expect(incomplete).toContain("Enter an exact value");
+    expect(incomplete).toMatch(/<input[^>]*disabled=""[^>]*data-testid="data-import-confirm-mapping"/);
+  });
   it("offers explicit numeric unit choices for an unresolved Apple mapping", () => {
     const snapshot = snapshotFixture();
     snapshot.incomingKpi!.requiresExplicitDuration = true;

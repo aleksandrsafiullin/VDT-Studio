@@ -7,6 +7,8 @@ export const INCOMING_KPI_LIMITS = { maxDepth: 4, maxNodes: 200 } as const;
 export interface IncomingKpiOptions {
   tableId?: string | undefined;
   categoryColumns?: string[] | undefined;
+  /** A reviewed exact match. Explicit null clears the previous selection on replay. */
+  rowFilter?: { column: string; value: string } | null | undefined;
   eventIdColumn?: string | null | undefined;
   duration?:
     | { mode: "column"; column: string; unit: "seconds" | "minutes" | "hours" | "days" | "target" }
@@ -23,7 +25,7 @@ export interface IncomingKpiOptions {
   confirmed?: boolean | undefined;
 }
 
-export const incomingKpiOptionsSchema: z.ZodType<IncomingKpiOptions> = z.object({
+export const incomingKpiSuggestionSchema = z.object({
   tableId: z.string().min(1).max(200).optional(),
   categoryColumns: z.array(z.string().min(1).max(500)).max(80).optional(),
   eventIdColumn: z.string().min(1).max(500).nullable().optional(),
@@ -40,6 +42,11 @@ export const incomingKpiOptionsSchema: z.ZodType<IncomingKpiOptions> = z.object(
   missingCategoryPolicy: z.literal("include_unknown").optional(),
   clarificationAnswers: z.record(z.string(), z.string().max(4000)).optional(),
   confirmed: z.boolean().optional()
+});
+
+// Only the local review can narrow the input. Keep the provider contract unchanged.
+export const incomingKpiOptionsSchema: z.ZodType<IncomingKpiOptions> = incomingKpiSuggestionSchema.extend({
+  rowFilter: z.object({ column: z.string().min(1).max(500), value: z.string().trim().min(1).max(2000) }).strict().nullable().optional()
 });
 
 export interface IncomingKpiQuestion {
@@ -131,12 +138,27 @@ export function buildIncomingKpiBreakdown(
   if (target && (target.formula?.trim() || input.project.graph.edges.some((edge) => edge.sourceNodeId === targetNodeId))) {
     blockingReasons.push("The selected KPI already has a formula or incoming KPIs. Choose an undecomposed KPI; the existing decomposition will be preserved.");
   }
+  // Keep the full retained table for identity checks, profiling and provenance.
+  // The partition and its arithmetic must always use the same reviewed rows.
+  const filter = options.rowFilter;
+  let rows = table?.rows ?? [];
+  if (table && filter) {
+    if (!table.columns.includes(filter.column)) blockingReasons.push("The row filter column does not exist in the selected table.");
+    else if (!filter.value.trim()) blockingReasons.push("Enter a nonblank row filter value or select all rows.");
+    else {
+      const value = filter.value.trim();
+      options.rowFilter = { column: filter.column, value };
+      rows = table.rows.filter(row => (row[filter.column] ?? "").trim() === value);
+      review.coverage.excludedRows = table.rows.length - rows.length;
+      if (!rows.length) blockingReasons.push("No rows match this filter. Check the value and letter case or select all rows.");
+    }
+  }
   const categoryColumns = options.categoryColumns ?? [];
   if (categoryColumns.length === 0) ask("categoryColumns", "Choose one or more category columns in parent-to-child order.");
   if (categoryColumns.length > INCOMING_KPI_LIMITS.maxDepth) blockingReasons.push(`The breakdown exceeds ${INCOMING_KPI_LIMITS.maxDepth} category levels. Choose fewer category columns; no partial hierarchy will be created.`);
   if (new Set(categoryColumns).size !== categoryColumns.length) blockingReasons.push("Each category column must appear only once in the hierarchy.");
   if (table && categoryColumns.some((column) => !table.columns.includes(column))) blockingReasons.push("A selected category column does not exist in the chosen table.");
-  if (table && categoryColumns.some((column) => table.rows.some((row) => (row[column] ?? "").length > 2000))) blockingReasons.push("A category value exceeds 2,000 characters. Use concise category labels in the source extract; no categories will be shortened or omitted.");
+  if (categoryColumns.some((column) => rows.some((row) => (row[column] ?? "").length > 2000))) blockingReasons.push("A category value exceeds 2,000 characters. Use concise category labels in the source extract; no categories will be shortened or omitted.");
   if (!options.duration) ask("duration", input.requireExplicitIncomingDuration
     ? "Select an explicit duration mapping to calculate the breakdown."
     : "Choose an additive numeric value column in the KPI's base unit, a duration column and unit, or start and end timestamp columns.");
@@ -170,7 +192,7 @@ export function buildIncomingKpiBreakdown(
   if (options.period && (!validCalendarDate(options.period.start) || !validCalendarDate(options.period.end) || options.period.start > options.period.end)) {
     if (!questions.some((question) => question.field === "period")) ask("period", "The reporting period must contain valid inclusive YYYY-MM-DD dates in chronological order.");
   }
-  if (table && categoryColumns.some((column) => table.rows.some((row) => !(row[column] ?? "").trim())) && options.missingCategoryPolicy !== "include_unknown") {
+  if (categoryColumns.some((column) => rows.some((row) => !(row[column] ?? "").trim())) && options.missingCategoryPolicy !== "include_unknown") {
     ask("missingCategoryPolicy", "Some category cells are blank. Confirm that these rows belong in an explicit Unspecified category.");
   }
   if (!options.confirmed) ask("confirmed", "Review and confirm the table, hierarchy order, event ID, calculation and reporting period before staging.");
@@ -187,7 +209,7 @@ export function buildIncomingKpiBreakdown(
   let ambiguousNumbers = false;
   let ambiguousTimestamps = false;
   let outsidePeriodRows = 0;
-  for (const row of table.rows) {
+  for (const row of rows) {
     let hours: number | undefined;
     if (options.duration.mode === "column") {
       const parsed = parseDatasetNumber(row[options.duration.column] ?? "", table.numericColumns?.includes(options.duration.column) ? "decimal_dot" : options.numberFormat);
@@ -209,12 +231,12 @@ export function buildIncomingKpiBreakdown(
     values.push(hours ?? NaN);
   }
   if (eventIdIssues.length === 0) {
-    review.coverage.includedRows = table.rows.length - invalidRows;
-    review.coverage.excludedRows = invalidRows;
+    review.coverage.includedRows = rows.length - invalidRows;
+    review.coverage.excludedRows = table.rows.length - review.coverage.includedRows;
   }
   if (ambiguousNumbers) ask("numberFormat", "Confirm decimal-dot or decimal-comma number format. Thousands separators and mixed numeric formats are not inferred.");
   if (ambiguousTimestamps) ask("timestampFormat", "Confirm the date format and timezone offset for timestamps without an explicit offset. Invalid dates and overnight rollover are not inferred.");
-  if (invalidRows > 0) blockingReasons.push(`${invalidRows} of ${table.rows.length} rows have missing, invalid, negative or ambiguous duration values. Correct the file or mapping; no rows are silently excluded.`);
+  if (invalidRows > 0) blockingReasons.push(`${invalidRows} of ${rows.length} rows have missing, invalid, negative or ambiguous duration values. Correct the file or mapping; no rows are silently excluded.`);
   if (outsidePeriodRows > 0) blockingReasons.push(`${outsidePeriodRows} events fall outside the confirmed extract period in the source's local calendar time. Choose the matching period or correct the extract. Reporting dates do not filter or clip source rows.`);
   if (table.rows.length === 0) blockingReasons.push("The selected table contains no data rows.");
 
@@ -226,14 +248,17 @@ export function buildIncomingKpiBreakdown(
       ? `SUM(${options.duration.column} [${target.unit?.split("/")[0]?.trim() || "target KPI base unit"}]); no unit conversion`
       : `SUM(${options.duration.column} [${options.duration.unit}]) converted to ${outputUnit?.label ?? "hours"} (factor ${DURATION_HOURS[options.duration.unit] * factor})`
     : `SUM((${options.duration.endColumn} - ${options.duration.startColumn}) / 3600000) hours converted to ${outputUnit?.label ?? "hours"} (factor ${factor}); timestamp format ${options.duration.format ?? "unconfirmed"}${options.duration.format === "excel_serial" ? `; Excel ${table.excelDateSystem ?? "1900"} date system` : ""}${options.duration.timezoneOffsetMinutes !== undefined ? `; UTC offset ${options.duration.timezoneOffsetMinutes} minutes` : ""}`;
-  review.calculation = `${durationText}${perDay ? ` / ${denominator} ${perDay.basis}` : " (period total)"}${excelEncoding === "excel_duration_days" ? "; Excel duration encoding: serialized days across all relevant cells" : ""}; all source rows, reporting dates do not filter rows${options.eventIdColumn && eventIdIssues.length === 0 ? `; unique event IDs checked in ${options.eventIdColumn}` : ""}`;
+  const scope = options.rowFilter
+    ? `${options.rowFilter.column} = ${JSON.stringify(options.rowFilter.value)} (case-sensitive, trimmed), ${rows.length} of ${table.rows.length} rows`
+    : "all source rows";
+  review.calculation = `${durationText}${perDay ? ` / ${denominator} ${perDay.basis}` : " (period total)"}${excelEncoding === "excel_duration_days" ? "; Excel duration encoding: serialized days across all relevant cells" : ""}; ${scope}, reporting dates do not filter rows${options.eventIdColumn && eventIdIssues.length === 0 ? `; unique event IDs checked in ${options.eventIdColumn}` : ""}`;
   if (blockingReasons.length > 0 || !outputUnit || !options.normalization) return result;
   const paths = new Map<string, { path: Array<{ column: string; value: string }>; rows: number[]; parentKey: string }>();
-  for (let rowIndex = 0; rowIndex < table.rows.length; rowIndex += 1) {
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
     const path: Array<{ column: string; value: string }> = [];
     let parentKey = "";
     for (const column of categoryColumns) {
-      path.push({ column, value: (table.rows[rowIndex]?.[column] ?? "").trim() });
+      path.push({ column, value: (rows[rowIndex]?.[column] ?? "").trim() });
       const key = JSON.stringify(path);
       if (!paths.has(key)) paths.set(key, { path: [...path], rows: [], parentKey });
       paths.get(key)!.rows.push(rowIndex);
@@ -265,6 +290,9 @@ export function buildIncomingKpiBreakdown(
     const childIds = [...paths].filter(([, child]) => child.parentKey === key).map(([childKey]) => idByKey.get(childKey)!);
     const baselineValue = preciseSum(branch.rows.map((index) => values[index]!)) * factor / denominator;
     const filters = branch.path.map((part) => ({ column: part.column, operator: "equals" as const, value: part.value }));
+    if (options.rowFilter && !filters.some(item => item.column === options.rowFilter?.column)) {
+      filters.unshift({ column: options.rowFilter.column, value: options.rowFilter.value, operator: "equals" });
+    }
     const description = describeSource(input, table, branch.path, review.calculation, options, branch.rows.length, table.rows.length);
     const parentNodeId = idByKey.get(branch.parentKey) ?? targetNodeId;
     result.additions.push({

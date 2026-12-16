@@ -35,6 +35,11 @@ export function IncomingKpiMappingReview({ snapshot, options, running, mappingCh
   const table = snapshot.tables.find((entry) => entry.tableId === options.tableId);
   const columns = table?.columns ?? [];
   const categoryColumns = options.categoryColumns ?? [];
+  const filter = options.rowFilter;
+  const filterValues = filter ? snapshot.semanticModel?.taxonomies.find(item =>
+    item.sourceTableId === table?.tableId && item.sourceColumns.length === 1 && item.sourceColumns[0] === filter.column
+  )?.categories.map(category => category.name) : undefined;
+  const filterIncomplete = Boolean(filter && !filter.value.trim());
   const duration = options.duration;
   const normalization = options.normalization;
   const perDay = normalization?.mode === "per_day" ? normalization : undefined;
@@ -71,7 +76,22 @@ export function IncomingKpiMappingReview({ snapshot, options, running, mappingCh
         <h3 className="text-sm font-semibold text-ink">Source and mapping</h3>
         <p className="mt-1 break-all text-xs leading-5 text-muted">{snapshot.file.fileName} · {snapshot.file.sizeBytes.toLocaleString()} bytes · {snapshot.file.contentHash}</p>
         {review.calculation?.includes("Excel duration encoding:") ? <p className="mt-2 rounded-md border border-blue-200 bg-blue-50 p-2 text-xs leading-5 text-blue-950">Excel stores formatted durations as fractions of a day. The Days unit follows the original cell encoding, before conversion to the KPI unit.</p> : null}
-        <Field label="Source table"><select aria-label="Source table" className={INPUT} value={options.tableId ?? ""} disabled={running} onChange={(event) => patch({ tableId: event.target.value, categoryColumns: [], duration: undefined, eventIdColumn: undefined })}><option value="">Select a source table</option>{snapshot.tables.map((entry) => <option key={entry.tableId} value={entry.tableId}>{entry.name} · {entry.rowCount} rows · {entry.columnCount} columns{entry.truncated ? " · TRUNCATED" : ""}</option>)}</select></Field>
+        <Field label="Source table"><select aria-label="Source table" className={INPUT} value={options.tableId ?? ""} disabled={running} onChange={(event) => patch({ tableId: event.target.value, categoryColumns: [], duration: undefined, eventIdColumn: undefined, rowFilter: null })}><option value="">Select a source table</option>{snapshot.tables.map((entry) => <option key={entry.tableId} value={entry.tableId}>{entry.name} · {entry.rowCount} rows · {entry.columnCount} columns{entry.truncated ? " · TRUNCATED" : ""}</option>)}</select></Field>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          <Field label="Rows to include">
+            <select aria-label="Rows to include" className={INPUT} disabled={running || !table} value={filter?.column ?? ""}
+              onChange={event => patch({ rowFilter: event.target.value ? { column: event.target.value, value: "" } : null })}>
+              <option value="">All rows</option>
+              {columns.map(column => <option key={column} value={column}>Only where {column} equals</option>)}
+            </select>
+          </Field>
+          {filter ? <Field label="Exact value">
+            <input aria-label="Exact value" className={INPUT} value={filter.value} maxLength={2000} disabled={running}
+              list="file-row-filter-values" onChange={event => patch({ rowFilter: { ...filter, value: event.target.value } })} />
+            <datalist id="file-row-filter-values">{filterValues?.map(value => <option key={value} value={value} />)}</datalist>
+          </Field> : null}
+        </div>
+        {filter ? <p className="mt-1 text-xs leading-5 text-muted">Match the source value exactly, including letter case. Leading and trailing spaces are ignored. Only matching rows contribute to this KPI.</p> : null}
         <div className="mt-3">
           <Field label="Unique event ID">
             <select aria-label="Unique event ID" className={INPUT} disabled={running || !table} value={options.eventIdColumn === null ? "none" : options.eventIdColumn === undefined ? "" : `column:${options.eventIdColumn}`} onChange={(event) => patch({ eventIdColumn: event.target.value === "none" ? null : event.target.value.slice("column:".length) })}>
@@ -84,7 +104,8 @@ export function IncomingKpiMappingReview({ snapshot, options, running, mappingCh
         </div>
         <div className="mt-3">
           <div className="text-xs font-semibold text-ink">Category levels, from parent to child</div>
-          <p className="mt-1 text-xs leading-5 text-muted">Choose up to four columns. Every distinct category will be included; more than 200 resulting KPIs requires a smaller or simpler extract.</p>
+          <p className="mt-1 text-xs leading-5 text-muted">Choose up to four columns. Every distinct category in the selected rows will be included. The limit is 200 KPIs.</p>
+          {filter && categoryColumns.includes(filter.column) ? <p className="mt-1 text-xs leading-5 text-amber-800">The filter already selects one value of {filter.column}. Remove that level below to avoid repeating it in this branch.</p> : null}
           <div className="mt-2 space-y-2">
             {categoryColumns.map((column, index) => (
               <div key={index} className="flex items-end gap-1.5">
@@ -144,15 +165,16 @@ export function IncomingKpiMappingReview({ snapshot, options, running, mappingCh
       {clarificationQuestions.length ? <section className="space-y-3 rounded-md border border-line p-3"><p className="text-xs leading-5 text-muted">Record your decisions below. Update the mapping controls above if an answer changes the calculation.</p>{clarificationQuestions.map((question) => { const key = question.field.slice("clarificationAnswers.".length); return <Field key={question.id} label={question.message}><textarea aria-label={question.message} className={INPUT} rows={2} value={options.clarificationAnswers?.[key] ?? ""} disabled={running} onChange={(event) => patch({ clarificationAnswers: { ...options.clarificationAnswers, [key]: event.target.value } })} /></Field>; })}</section> : null}
 
       <div className="rounded-md border border-line p-3">
-        <label className="flex items-start gap-2 text-xs font-semibold leading-5 text-ink"><input type="checkbox" className="mt-1" checked={options.confirmed === true} disabled={running} data-testid="data-import-confirm-mapping" onChange={(event) => onOptionsChange({ ...options, confirmed: event.target.checked })} />I confirm the category order, event ID, calculation, units and reporting period / denominator.</label>
-        <Button type="button" size="sm" variant="primary" className="mt-3" icon={running ? <Loader2 className="h-4 w-4 animate-spin" /> : undefined} disabled={running || !options.confirmed} data-testid="data-import-calculate-preview" onClick={onCalculate}>{running ? "Calculating…" : "Calculate preview"}</Button>
+        {filterIncomplete ? <p className="mb-2 text-xs text-amber-800">Enter an exact value or select All rows before confirming.</p> : null}
+        <label className="flex items-start gap-2 text-xs font-semibold leading-5 text-ink"><input type="checkbox" className="mt-1" checked={options.confirmed === true} disabled={running || filterIncomplete} data-testid="data-import-confirm-mapping" onChange={(event) => onOptionsChange({ ...options, confirmed: event.target.checked })} />I confirm the selected rows, category order, event ID, calculation, units and reporting period / denominator.</label>
+        <Button type="button" size="sm" variant="primary" className="mt-3" icon={running ? <Loader2 className="h-4 w-4 animate-spin" /> : undefined} disabled={running || !options.confirmed || filterIncomplete} data-testid="data-import-calculate-preview" onClick={onCalculate}>{running ? "Calculating…" : "Calculate preview"}</Button>
         {mappingChanged ? <p className="mt-2 text-xs text-amber-800" data-testid="data-import-mapping-dirty">Mapping changed. Calculate the preview before staging.</p> : null}
       </div>
 
       <section className="rounded-md border border-line p-3">
         <div className="flex items-baseline justify-between gap-3"><h3 className="text-sm font-semibold text-ink">Complete hierarchy preview</h3><span className="text-xs text-muted">{review.hierarchy.length} KPIs</span></div>
         {mappingChanged || !review.options.confirmed ? <p className="mt-2 text-xs font-semibold text-amber-800">Values below are unconfirmed. Confirm the mapping and calculate the preview before staging.</p> : null}
-        <p className="mt-2 text-xs leading-5 text-muted" data-testid="data-import-coverage">{review.coverage.includedRows} of {review.coverage.totalRows} rows included · {review.coverage.excludedRows} excluded · {review.coverage.categoryCount} categories · {review.coverage.complete ? "complete source coverage" : "coverage not confirmed"}</p>
+        <p className="mt-2 text-xs leading-5 text-muted" data-testid="data-import-coverage">{review.coverage.includedRows} of {review.coverage.totalRows} rows included · {review.coverage.excludedRows} excluded · {review.coverage.categoryCount} categories · {review.coverage.complete ? (review.options.rowFilter ? "all matching rows covered" : "complete source coverage") : "coverage not confirmed"}</p>
         {review.calculation ? <p className="mt-1 text-xs leading-5 text-muted">{review.calculation}</p> : null}
         {review.hierarchy.length ? <div className="mt-3 space-y-1.5" data-testid="data-import-hierarchy">{review.hierarchy.map((node) => <div key={node.nodeId} className="rounded-md border border-line bg-slate-50 px-3 py-2" style={{ marginLeft: Math.max(0, node.depth - 1) * 16 }} data-testid="data-import-hierarchy-row"><div className="flex items-start justify-between gap-3 text-xs"><span className="font-semibold text-ink">{node.name}</span><span className="shrink-0 font-semibold text-ink">{node.baselineValue === undefined ? "Uncalculated" : new Intl.NumberFormat("en-US", { maximumFractionDigits: 6 }).format(node.baselineValue)} {node.unit}</span></div><p className="mt-1 break-words text-xs text-muted">{node.path.map((part) => `${part.column}: ${part.value}`).join(" → ")}</p><details className="mt-1 text-xs leading-5 text-muted"><summary className="cursor-pointer font-medium text-accent">Source and calculation</summary><p className="mt-1 whitespace-pre-wrap break-words">{node.description}</p></details></div>)}</div> : <p className="mt-2 text-xs text-muted">A complete confirmed mapping is required before KPI values can be staged.</p>}
       </section>

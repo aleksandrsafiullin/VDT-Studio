@@ -51,6 +51,87 @@ function workbookInput(rows: Array<Array<string | number>>, options: IncomingKpi
 }
 
 describe("complete incoming KPI file breakdown", () => {
+  it("partitions only the requested downtime type even when reasons repeat across types", async () => {
+    const input = inputFor("event_id,Type,Reason,Minutes\nE1,Planned,Repair,120\nE2,Unplanned,Repair,75\nE3,Unplanned,Electrical,45\nE4,Planned,Inspection,60");
+    const full = await runRawDataDiscovery(input);
+    const rowFilter = { column: "Type", value: "Unplanned" };
+    const dirty = await reanalyzeDiscoveryWithUserEdits(input, full, { incomingKpiOptions: { rowFilter: { ...rowFilter, value: " Unplanned " } } });
+    expect(dirty.incomingKpi?.options.rowFilter).toEqual(rowFilter);
+    expect(dirty.status).toBe("needs_user_input");
+    expect(validateDiscoveryApply(dirty).some(item => item.status === "error")).toBe(true);
+    const confirmed = await reanalyzeDiscoveryWithUserEdits(input, dirty, { incomingKpiOptions: { confirmed: true } });
+    expect(confirmed.status).toBe("waiting_review");
+    expect(confirmed.incomingKpi?.coverage).toEqual({ totalRows: 4, includedRows: 2, excludedRows: 2, categoryCount: 2, complete: true });
+    expect(confirmed.incomingKpi?.hierarchy.map(item => [item.name, item.baselineValue])).toEqual([["Repair", 1.25], ["Electrical", 0.75]]);
+    const staged = await reanalyzeDiscoveryWithUserEdits(input, confirmed, {});
+    const applied = applyChangeSet(input.project, staged.changeSetPreview!, allIds(staged.changeSetPreview!));
+    expect(applied.success).toBe(true);
+    expect(calculateGraph(applied.project).rootValue).toBe(2);
+    for (const item of applied.project.graph.nodes.filter(node => node.id !== input.project.rootNodeId)) {
+      expect(item.dataMapping?.filters).toEqual([{ ...rowFilter, operator: "equals" }, { column: "Reason", value: item.name, operator: "equals" }]);
+      expect(item.description).toContain('Type = "Unplanned"');
+      expect(item.description).toContain("2 of 4 rows");
+      expect(item.description).not.toContain("all source rows");
+    }
+    const changed = await reanalyzeDiscoveryWithUserEdits(input, confirmed, { incomingKpiOptions: { rowFilter: { column: "Type", value: "Planned" }, confirmed: true } });
+    expect(changed.incomingKpi?.hierarchy.map(item => [item.name, item.baselineValue])).toEqual([["Repair", 2], ["Inspection", 1]]);
+    const cleared = await reanalyzeDiscoveryWithUserEdits(input, changed, { incomingKpiOptions: { rowFilter: null, confirmed: true } });
+    expect(cleared.incomingKpi?.hierarchy).toEqual(full.incomingKpi?.hierarchy);
+  });
+
+  it("calculates the six-row ledger from the four selected sales and returns only", async () => {
+    const input = workbookInput([
+      ["Статья", "Сумма", "Сегмент"], ["Выручка", 120, "A"], ["Расход", -70, "Офис"], ["Выручка", 80, "B"],
+      ["Выручка", -20, "A"], ["Прочий доход", 40, "Офис"], ["Выручка", 50, "A"]
+    ], { categoryColumns: ["Сегмент"], duration: { mode: "column", column: "Сумма", unit: "target" }, rowFilter: { column: "Статья", value: "Выручка" } });
+    Object.assign(input.project.graph.nodes[0]!, { name: "Выручка", unit: "₸" });
+    const snapshot = await runRawDataDiscovery(input);
+    expect(snapshot.incomingKpi?.coverage).toMatchObject({ totalRows: 6, includedRows: 4, excludedRows: 2, complete: true });
+    expect(snapshot.changeSetPreview?.additions.map(item => item.baselineValue)).toEqual([150, 80]);
+    const applied = applyChangeSet(input.project, snapshot.changeSetPreview!, allIds(snapshot.changeSetPreview!));
+    expect(applied.success).toBe(true);
+    expect(calculateGraph(applied.project).rootValue).toBe(230);
+  });
+
+  it.each([
+    [{ column: "Absent", value: "Repair" }, /filter column/i],
+    [{ column: "Reason", value: "repair" }, /no rows/i],
+    [{ column: "Reason", value: " " }, /filter value/i]
+  ] as const)("blocks an unusable row filter %o without falling back to all rows", async (rowFilter, message) => {
+    const snapshot = await runRawDataDiscovery(inputFor("Reason,Minutes\nRepair,60", { rowFilter }));
+    expect(snapshot.incomingKpi?.blockingReasons).toContainEqual(expect.stringMatching(message));
+    expect(snapshot.incomingKpi?.coverage.complete).toBe(false);
+    if (rowFilter.value === "repair") expect(snapshot.incomingKpi?.coverage.excludedRows).toBe(1);
+    expect(snapshot.changeSetPreview).toMatchObject({ additions: [], updates: [] });
+    expect(validateDiscoveryApply(snapshot).some(result => result.status === "error")).toBe(true);
+  });
+
+  it("checks unique event IDs across the entire source, including rows outside the filter", async () => {
+    const snapshot = await runRawDataDiscovery(inputFor("event_id,Type,Reason,Minutes\nE1,Planned,Repair,60\nE1,Unplanned,Repair,90",
+      { rowFilter: { column: "Type", value: "Unplanned" } }));
+    expect(snapshot.incomingKpi?.blockingReasons).toContainEqual(expect.stringMatching(/Duplicate event IDs/));
+    expect(snapshot.changeSetPreview).toMatchObject({ additions: [], updates: [] });
+  });
+
+  it("resets an old row filter on a switch to a different worksheet", async () => {
+    const input = inputFor("", { tableId: "sheet_1", rowFilter: { column: "Kind", value: "Unplanned" } });
+    const workbook = XLSX.utils.book_new();
+    for (const name of ["January", "February"]) {
+      XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
+        ["Kind", "Reason", "Minutes"], ["Unplanned", "Repair", 60], ["Planned", "Inspection", 30]
+      ]), name);
+    }
+    input.bytes = new Uint8Array(XLSX.write(workbook, { type: "array", bookType: "xlsx" }) as ArrayBuffer);
+    input.text = undefined;
+    input.file = { ...input.file, fileName: "months.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", sizeBytes: input.bytes.byteLength };
+    const first = await runRawDataDiscovery(input);
+    expect(first.incomingKpi?.coverage.includedRows).toBe(1);
+    const second = await reanalyzeDiscoveryWithUserEdits(input, first, { incomingKpiOptions: { tableId: "sheet_2" } });
+    expect(second.incomingKpi?.options.rowFilter).toBeUndefined();
+    expect(second.incomingKpi?.coverage.includedRows).toBe(2);
+    expect(second.status).toBe("needs_user_input");
+  });
+
   it("blocks a repeated event_id before and after confirmation without staging a partial calculation", async () => {
     const input = inputFor("event_id,Reason,Minutes\nDT-01,Repair,60\nDT-02,Waiting,45\nDT-02,Waiting,45", { confirmed: false });
     const initial = await runRawDataDiscovery(input);
@@ -529,7 +610,7 @@ describe("complete incoming KPI file breakdown", () => {
         return {
           datasetId: input.datasetId,
           summary: { rowCount: 2, tableCount: 1, likelyDatasetKind: "downtime", confidence: 0.9, description: "Duration by category." },
-          incomingKpiOptions: { tableId: "table_1", categoryColumns: ["类别"], duration: { mode: "column", column: "时长", unit: "minutes" }, normalization: { mode: "period_total" }, confirmed: true },
+          incomingKpiOptions: { tableId: "table_1", categoryColumns: ["类别"], duration: { mode: "column", column: "时长", unit: "minutes" }, normalization: { mode: "period_total" }, rowFilter: { column: "类别", value: "天气" }, confirmed: true },
           columns: [], metricCandidates: [], assumptions: [], questionsForUser: [], warnings: []
         } as never;
       }
@@ -537,6 +618,7 @@ describe("complete incoming KPI file breakdown", () => {
     input.provider = provider;
     const initial = await runRawDataDiscovery(input);
     expect(initial.incomingKpi?.options.categoryColumns).toEqual(["类别"]);
+    expect(initial.incomingKpi?.options.rowFilter).toBeUndefined();
     expect(initial.incomingKpi?.options.confirmed).not.toBe(true);
     const providerQuestion = initial.incomingKpi!.questions.find((question) => question.field.startsWith("clarificationAnswers."))!;
     expect(providerQuestion).toBeDefined();

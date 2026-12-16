@@ -559,6 +559,59 @@ describe("data discovery run API lifecycle", () => {
     expect(staged.status).toBe(200);
   });
 
+  it("replays the reviewed downtime filter from the retained file and saves only matching causes", async () => {
+    const project = structuredClone(testProject);
+    // The import measures period totals. Give the entire fixture that basis.
+    for (const node of project.graph.nodes) node.unit = node.unit?.replace(/\/month$/, "");
+    const before = structuredClone(project);
+    const source = "Type,Reason,Minutes\nPlanned,Repair,120\nUnplanned,Repair,75\nPlanned,Inspection,60\nUnplanned,Electrical,45";
+    const { datasetId } = await readJson<{ datasetId: string }>(await uploadFile(uploadRequest(new File([source], "mixed.csv"))));
+    const { runId } = await readJson<{ runId: string }>(await createRun(jsonRequest("http://localhost:3000/api/data/discovery/runs", {
+      datasetId, project, entryContext: { purpose: "incoming_kpis", targetNodeId: "unplanned_downtime" }
+    })));
+    const params = { params: Promise.resolve({ runId }) };
+    const rowFilter = { column: "Type", value: "Unplanned" };
+    const incomingKpiOptions: IncomingKpiOptions = {
+      tableId: "table_1", categoryColumns: ["Reason"], duration: { mode: "column", column: "Minutes", unit: "minutes" },
+      normalization: { mode: "period_total" }, rowFilter, confirmed: true
+    };
+    const reviewed = await saveUserInput(jsonRequest("http://localhost:3000/edit", { project, edits: { incomingKpiOptions } }), params);
+    expect(reviewed.status).toBe(200);
+    expect(await reviewed.json()).toMatchObject({ snapshot: { incomingKpi: {
+      options: { rowFilter }, coverage: { totalRows: 4, includedRows: 2, excludedRows: 2, complete: true }
+    } } });
+    clearStoreCache();
+    const staged = await applyRun(jsonRequest("http://localhost:3000/apply", { project }), params);
+    expect(staged.status).toBe(200);
+    const { changeSet } = await readJson<{ changeSet: VdtChangeSet }>(staged);
+    const applied = applyReviewedChanges(project, changeSet);
+    expect(applied.success).toBe(true);
+    expect(project).toEqual(before);
+
+    const db = openVdtDatabase(tempDir!, { dataDir: tempDir! });
+    const expectedHead = revisionCasFromHead(db.getVdtRevisionHead(vdtId)!);
+    const expectedRuntime = runtimeCasFromState(db.getProjectRuntimeState(projectId)!);
+    db.close();
+    const url = `http://localhost:3000/api/vdt/vdts/${vdtId}`;
+    const vdtParams = { params: Promise.resolve({ vdtId }) };
+    const saved = await commitRevision(new Request(url + "/revisions", {
+      method: "POST", body: JSON.stringify({ schemaVersion: "manual_vdt_revision_commit_request.v1", expectedHead, expectedRuntime,
+        idempotencyKey: "manual-save:unplanned-filter", summary: "Import only unplanned causes", project: applied.project })
+    }), vdtParams);
+    expect(saved.status).toBe(201);
+    const { activeProject } = await readJson<{ activeProject: VdtProject }>(await loadVdt(new Request(url), vdtParams));
+    expect(calculateGraph(activeProject).values).toMatchObject({
+      unplanned_downtime: 2, planned_downtime: 40, effective_working_time: 678,
+      average_productivity: calculateGraph(before).values.average_productivity
+    });
+    const causes = activeProject.graph.nodes.filter(node => node.dataMapping?.field === "Minutes");
+    expect(causes.map(node => node.name).sort()).toEqual(["Electrical", "Repair"]);
+    for (const cause of causes) {
+      expect(cause.dataMapping?.filters).toContainEqual({ ...rowFilter, operator: "equals" });
+      expect(cause.valueSource?.note).toContain('Type = "Unplanned"');
+    }
+  });
+
   it("keeps provider clarification questions mandatory through metadata edits and direct staging", async () => {
     const project = incomingProject();
     const { datasetId } = await readJson<{ datasetId: string }>(await uploadFile(uploadRequest(new File(["Reason,Minutes\nA,60"], "questions.csv"))));

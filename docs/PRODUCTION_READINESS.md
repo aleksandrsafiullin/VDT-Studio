@@ -1513,6 +1513,8 @@ This is not release evidence: the checks ran on local Node 26 outside the suppor
 
 ## Working-Tree File-Based Incoming KPI Workflow
 
+The local review accepts one exact-value filter on an undecomposed KPI. The preview reports how many rows match and how many it excludes. Event ID validation covers the original table. Replacing existing branches, retaining them at zero and choosing file-specific overrides during initial agent construction remain open. A reporting period alone does not filter numeric duration rows.
+
 The local experimental file workflow retains immutable project/VDT-owned originals, supports exact-byte download/reanalysis after cache reset, validates strict ownership/path/hash boundaries and rejects hosted data access. It adds complete multi-level additive numeric/duration partitions, explicit compatible-unit, timestamp and per-day decisions, required mapping/provider questions, server-side full-byte review/stage reruns and provenance in every generated KPI Description. Hierarchies are capped at four category levels and 200 nodes; invalid/truncated rows and incomplete coverage block staging rather than producing partial children. Card movement is excluded from semantic stale-target checks.
 
 This is an implementation boundary, not new release certification. Focused API/storage/domain/UI checks are required after independent code review. General executable mappings, automatic refresh/joins, adapter-wide source/sample counts, isolated parsing, ingress budgets, lifecycle/encryption and authenticated hosted authorization remain open. Legacy global discovery data is preserved for trusted-local compatibility.

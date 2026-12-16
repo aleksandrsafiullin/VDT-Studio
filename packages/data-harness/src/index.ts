@@ -2,7 +2,7 @@ import { parseDatasetIsolated as parseDataset } from "./parser-isolation";
 import { textFromInput, isNumberLike, isDateLike, extensionOf, safeId, shortHash, warning } from "./parser-primitives";
 import { reconcileIncomingKpiPlan } from "@vdt-studio/vdt-core";
 import { z } from "zod";
-import { buildIncomingKpiBreakdown as buildCompleteIncomingKpiBreakdown, incomingKpiOptionsSchema, parseDatasetNumber, type IncomingKpiOptions, type IncomingKpiReview } from "./incoming-kpi-breakdown";
+import { buildIncomingKpiBreakdown as buildCompleteIncomingKpiBreakdown, incomingKpiSuggestionSchema, parseDatasetNumber, type IncomingKpiOptions, type IncomingKpiReview } from "./incoming-kpi-breakdown";
 export { declaredDurationUnitFromHeader, eventIdColumnCandidates, INCOMING_KPI_LIMITS, incomingKpiOptionsSchema } from "./incoming-kpi-breakdown";
 export type { IncomingKpiOptions, IncomingKpiReview, IncomingKpiQuestion } from "./incoming-kpi-breakdown";
 import type {
@@ -589,6 +589,7 @@ export async function reanalyzeDiscoveryWithUserEdits(
   const mergedEdits = mergeUserEdits(previous.userEdits, edits);
   const options = { ...previous.incomingKpi.options, ...edits.incomingKpiOptions };
   if (options.tableId !== previous.incomingKpi.options.tableId && edits.incomingKpiOptions?.eventIdColumn === undefined) delete options.eventIdColumn;
+  if (options.tableId !== previous.incomingKpi.options.tableId && edits.incomingKpiOptions?.rowFilter === undefined) delete options.rowFilter;
   if (edits.incomingKpiOptions && edits.incomingKpiOptions.confirmed !== true) options.confirmed = false;
   const next = await runRawDataDiscovery({
     ...input, entryContext: previous.entryContext ?? input.entryContext, incomingKpiOptions: options,
@@ -1701,7 +1702,7 @@ async function runProviderIndependentAgentLoop(
 
 const rawDatasetAnalysisResultSchema = z.object({
   datasetId: z.string().min(1),
-  incomingKpiOptions: incomingKpiOptionsSchema.optional(),
+  incomingKpiOptions: incomingKpiSuggestionSchema.optional(),
   summary: z.object({
     rowCount: z.number().int().nonnegative(),
     tableCount: z.number().int().nonnegative(),

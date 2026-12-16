@@ -469,7 +469,7 @@ Implemented at alpha level:
 - real agent decision/tool/feedback loop with local skill retrieval;
 - guarded one-click incoming-KPI decomposition that stops after the selected node's immediate child layer;
 - 20 registered task schemas, 19 exposed product tasks and phase-gate drift checks;
-- experimental local file-based incoming-KPI discovery, with immutable project source reuse/download, provider-assisted mapping, required decisions, full-byte additive numeric/duration hierarchy calculations (four levels/200 nodes) and Description provenance;
+- experimental local file-based incoming-KPI discovery, with immutable project source reuse/download, provider-assisted mapping, required decisions, a reviewed single-column equality filter, full-byte additive numeric/duration hierarchy calculations (four levels/200 nodes) and Description provenance. Applying a new file hierarchy to an existing decomposition remains planned.
 - alpha packaging, checksum/SBOM and provider-certification metadata.
 
 This foundation is not production-ready. Current blockers are recorded in `PRODUCTION_READINESS.md`.
