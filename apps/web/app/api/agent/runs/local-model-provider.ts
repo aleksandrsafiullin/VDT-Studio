@@ -221,7 +221,7 @@ export function createLocalModelAgentProvider(
           ? rejectedPlanResult(params.userPrompt, precedingPlan.call.externalCallId) : undefined;
         let localSchema = nativeSchema.forPrompt(schema, params.userPrompt, workingContext, rejection ? "plan_correction" : undefined);
         let discoveryOnly = false;
-        if (readQuickEdit) {
+        if (readQuickEdit && !brief?.fileRequest) {
           const next = await quickEdit.next({
             prompt: params.userPrompt, read: readQuickEdit, schema: nativeSchema,
             ready: observation?.projectReadyForFinish === true, pendingAdmission: admissionPending,
@@ -246,7 +246,7 @@ export function createLocalModelAgentProvider(
             definition.modelId, definition.modelEngineAdapter.maxTokens, definition.modelEngineAdapter.temperature,
             unconfirmedAssistantOptions) as TOutput;
         }
-        const relationship = brief?.outcome === "structural_model"
+        const relationship = !brief?.fileRequest && brief?.outcome === "structural_model"
           ? localStructuralRelationshipContext(params.userPrompt, workingContext, brief) : undefined;
         if (relationship) {
           const { exchangeId, ...context } = relationship;
@@ -311,13 +311,13 @@ export function createLocalModelAgentProvider(
           delete confirmedKnowledge.readSkills;
           delete confirmedKnowledge.readSkillsOmitted;
         }
-        const selectedPlan = initialStructuralRootId && selectedRead && brief && working?.constructingTree === true
+        const selectedPlan = initialStructuralRootId && selectedRead && brief && !brief.fileRequest && working?.constructingTree === true
           && !working.requestedWorkbookScenario && !working.pendingSkillMethod && !confirmedKnowledge.conversation
           && nativeSchema.availableToolNames().includes("vdt.set_decomposition_plan")
           ? initialSelectedPlanContext(params.userPrompt, brief, selectedRead, confirmedKnowledge) : undefined;
         if (selectedPlan) localSchema = nativeSchema.forPrompt(schema, params.userPrompt, workingContext, "first_selected_plan");
         const callableTools = nativeSchema.availableToolNames();
-        const planningWithoutSpecialist = Boolean(initialStructuralRootId && skillResolution?.gapReported
+        const planningWithoutSpecialist = Boolean(!brief?.fileRequest && initialStructuralRootId && skillResolution?.gapReported
           && callableTools.includes("vdt.set_decomposition_plan"));
         const verification = nativeSchema.verificationProgress();
         const observedContext = workingContext && typeof workingContext === "object" && "constructingTree" in workingContext
@@ -377,7 +377,9 @@ export function createLocalModelAgentProvider(
           temperature: definition.modelEngineAdapter.temperature,
           userPrompt: skillPrompt ?? selectedPlanPrompt ?? withWorkingContext(compactLocalModelPrompt(params.userPrompt, focusedPrompt ? new Set(callableTools) : undefined),
             focused ?? observedContext, callableTools, confirmedKnowledge, brief, unconfirmedAssistantOptions),
-          systemPrompt: focused
+          systemPrompt: brief?.fileRequest && !resolvingStructuralSkill
+            ? "Follow originalBrief.fileBranchGuidance for this source. Use only exact tool fields. " + OLLAMA_FOCUSED_TURN
+            : focused
             ? "Check the explicit baseline edit in the original request against hostObservation.focusedBaselineEdit. Use vdt.update_node with patch.baselineValue in the input unit. Ask if ambiguous or units differ. Once the requested value is present, request finish. " + OLLAMA_FOCUSED_TURN
             : selectedPlan ? OLLAMA_FIRST_SELECTED_PLAN : resolvingStructuralSkill ? OLLAMA_STRUCTURAL_SKILL_PROMPT
             : planningWithoutSpecialist ? OLLAMA_FIRST_STRUCTURAL_PLAN : focusedPrompt ?? OLLAMA_MODEL_AGENT_SYSTEM_PROMPT
@@ -588,8 +590,13 @@ class OllamaAutomaticAdmission {
     const recentAnswers = [...this.answers.values()].flat().slice(-8);
     const evidence = allowProposal ? ollamaOutcomeEvidence([this.request ?? "", ...recentAnswers]) : {};
     const draftSchema = ollamaOutcomeDraftSchema(Object.keys(evidence), allowQuestion);
+    const comparing = z.object({ intent: z.literal("build"), targetState: z.literal("occupied") }).safeParse(originalBrief?.fileRequest).success;
     const context = {
       workspaceOperation: originalBrief?.mode,
+      ...(originalBrief?.fileRequest ? {
+        fileRequest: originalBrief.fileRequest,
+        fileAdmission: "A user-selected build for an empty target needs a writable structural_model or calculated_baseline. An occupied target needs an answer with an editor comparison before changing it. If targetState is resolve, use a writable outcome or ask which KPI. The source is input, not a request to export."
+      } : {}),
       submittedRequest: this.request,
       submittedAnswers: recentAnswers,
       unconfirmedAssistantOptions: this.steered ? undefined : unconfirmedAssistantOptions,
@@ -652,7 +659,7 @@ class OllamaAutomaticAdmission {
         this.draftCorrectionUsed = true;
         draft = await complete(draftSchema, { instruction: "Your output did not match the format. Choose one typed decision, use only an offered evidence ID, and return all required fields." });
       }
-      if (!this.draftCorrectionUsed && draft.decision === "propose_outcome" && draft.outcome === "answer") {
+      if (!comparing && !this.draftCorrectionUsed && draft.decision === "propose_outcome" && draft.outcome === "answer") {
         this.draftCorrectionUsed = true;
         preserveConfirmation = draft.confirmSkillMethod;
         draft = await complete(draftSchema, {
@@ -822,7 +829,7 @@ function withWorkingContext(prompt: string, workingContext: unknown, toolSchemas
     unconfirmedAssistantOptions: (input as { delta?: { type?: string } })?.delta?.type === "initial_context" ? undefined : unconfirmedAssistantOptions,
     // Automatic admission and the optional edit plan use separate providers.
     // The workspace provider can start with only a receipt and a cursor.
-    ...(originalBrief && (originalBrief.outcome === "structural_model"
+    ...(originalBrief && (originalBrief.fileRequest || originalBrief.retainedFileBranches || originalBrief.outcome === "structural_model"
       || (originalBrief.mode === "continue_project" && originalBrief.outcomeSelection === "automatic")
       || (workingContext && typeof workingContext === "object" && "focusedBaselineEdit" in workingContext))
       ? { originalBrief: originalBrief.prompt === originalBrief.businessContext

@@ -22,6 +22,9 @@ const strings = array({ type: "string", maxLength: 12_000 }, 250);
 const incomingKpiProposal = object({
   tableId: id,
   categoryColumns: array(column, 4, 1),
+  classification: object({
+    column, entries: array(object({ value: text(2000), group: { type: "string", maxLength: 200 } }), 200)
+  }),
   duration: { anyOf: [
     object({ mode: { const: "column", type: "string" }, column, unit: choice("seconds", "minutes", "hours", "days", "target") }),
     object({ mode: { const: "timestamps", type: "string" }, startColumn: column, endColumn: column, format: choice("iso", "excel_serial", "dmy", "mdy"), timezoneOffsetMinutes: integer(-840, 840) }, ["mode", "startColumn", "endColumn"])

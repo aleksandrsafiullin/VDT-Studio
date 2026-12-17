@@ -542,9 +542,22 @@ The project workspace has a **Files** tab. Upload client data before creating a 
 
 **From file** and the composer paperclip can choose supported sources from the entire project. A computer upload is retained immediately on selection, before analysis, and an existing source is attached to the selected tree when chosen. Closing the review does not undo that retention or attachment. Explicitly attached structured files are also available to the existing owner-scoped `data.*` agent tools.
 
+Choose whether to ask a question about a file or build from it. From **Project →
+Files** you can start a tree with an attached report. To use a company method
+with a journal, name the KPI that the journal should supply. For example, use
+the excavation method for production and the journal for unplanned downtime.
+An existing breakdown requires a decision in chat. Replace its children, keep
+them at zero, fill matching inputs, or cancel.
+
+**Open file** links the original rows, saved KPI summary and activity. Select
+a row count to inspect the contributing or excluded events. For a supported
+XLSX, download the [verification copy](docs/implementation/VDT_FILE_VERIFICATION_2026-12-17.md).
+Change a source value there to compare the recalculated sheet with the saved
+tree. The original stays in the project.
+
 The general discovery API calculates reviewed scalar file mappings from complete retained tables and saves their source evidence with the Baseline. [Mapping contract](docs/DATA_INGESTION.md#general-scalar-mappings)
 
-Choose **From file** for the selected KPI, or use the VDT Agent composer paperclip, to upload a supported extract or reopen a retained project source. **Analyze file locally** parses the source and opens manual mapping without an AI provider or internet connection. **Analyze with AI** explicitly uses the configured provider to suggest its table, category hierarchy and additive value mapping, including duration columns or start/end timestamps. Missing credentials or a failed provider connection leave the source available for local analysis. Confirm required units, formats, reporting period and any per-day denominator before deterministic code sums all rows and builds up to four category levels and 200 nodes. The normal change-set preview includes Baselines and source provenance in every generated KPI Description. Original bytes remain available in the project source list for download and repeat analysis after reload or discard. Unresolved questions, invalid/truncated data, stale target definitions and incomplete coverage block staging. The reporting period describes the full supplied extract and normalization denominator; it does not silently filter event rows. This remains a local experimental workflow; general ratios, refresh, joins and production-trusted calculations are not implemented.
+Choose **From file** for the selected KPI, or use the VDT Agent composer paperclip, to upload a supported extract or reopen a retained project source. **Analyze file locally** parses the source and opens manual mapping without an AI provider or internet connection. **Analyze with AI** explicitly uses the configured provider to suggest its table, category hierarchy and additive value mapping, including duration columns or start/end timestamps. Missing credentials or a failed provider connection leave the source available for local analysis. In **Rows to include**, leave **All rows** or select one column and an exact value. For example, choose **Type** equal to **Unplanned** and group by **Reason**. Check the included and excluded counts. Confirm units, formats, reporting period and any per-day denominator before the local calculation sums the selected rows and builds up to four category levels and 200 nodes. The normal change-set preview includes Baselines and source provenance in every generated KPI Description. Original bytes remain available in the project source list for download and repeat analysis after reload or discard. Unresolved questions, invalid/truncated data, stale target definitions and incomplete coverage block staging. When a source has a date column, review the inclusive date filter before dividing by the agreed number of days. This remains a local experimental workflow; general ratios, refresh, joins and production-trusted calculations are not implemented.
 
 ## AI Task Surface
 

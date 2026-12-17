@@ -1,5 +1,6 @@
 import type { VdtAgentRunSnapshot } from "./agent-client";
 import { z } from "zod";
+import { fileSuggestionSchema } from "./agent-file-branch";
 
 const safeId = z.string().min(1).max(160).regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/);
 const scope = z.object({ projectId: safeId, vdtId: safeId, revisionId: safeId.nullable().optional() }).strict();
@@ -9,7 +10,7 @@ export const editorHandoffSchema = z.discriminatedUnion("action", [
   scope.extend({ action: z.literal("skill_review"), instructionId: z.string().min(1).max(256),
     selectionRevision: z.number().int().positive().nullable(), createNew: z.boolean() }),
   scope.extend({ action: z.literal("suggested_kpis"), nodeId }),
-  scope.extend({ action: z.literal("file_import"), nodeId: nodeId.optional() }),
+  scope.extend({ action: z.literal("file_import"), nodeId: nodeId.optional(), suggestion: fileSuggestionSchema.optional() }),
   scope.extend({ action: z.literal("vdt_export") }),
   scope.extend({ action: z.literal("project_workspace") })
 ]);

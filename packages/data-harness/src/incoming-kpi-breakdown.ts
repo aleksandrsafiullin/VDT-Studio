@@ -1,29 +1,38 @@
-import type { VdtChangeSet, VdtNode, VdtSemanticDatasetModel } from "@vdt-studio/vdt-core";
+import type { VdtChangeSet, VdtIncomingKpiLineage, VdtNode, VdtSemanticDatasetModel } from "@vdt-studio/vdt-core";
 import { z } from "zod";
+import { incomingKpiOverlap } from "./incoming-kpi-overlap";
 import type { AnalyzeRawDatasetInput, DataTable } from "./index";
+import {
+  categoryPath, compileClassification, dateCandidates, DAY_MS, reportingDateColumn, selectIncomingRows, suggestClassification,
+  suggestScope, transactionColumns, validCalendarDate, validPeriod, type IncomingRowExclusion
+} from "./incoming-kpi-scope";
 
 export const INCOMING_KPI_LIMITS = { maxDepth: 4, maxNodes: 200 } as const;
 
 export interface IncomingKpiOptions {
   tableId?: string | undefined;
   categoryColumns?: string[] | undefined;
+  /** A reviewed exact match. Explicit null clears the previous selection on replay. */
+  rowFilter?: { column: string; value: string } | null | undefined;
+  /** Used for an inclusive calendar filter on a dated extract. */
+  dateColumn?: string | null | undefined;
+  dateFormat?: VdtIncomingKpiLineage["dateFormat"];
+  classification?: VdtIncomingKpiLineage["classification"] | null;
   eventIdColumn?: string | null | undefined;
-  duration?:
-    | { mode: "column"; column: string; unit: "seconds" | "minutes" | "hours" | "days" | "target" }
-    | { mode: "timestamps"; startColumn: string; endColumn: string; format?: "iso" | "excel_serial" | "dmy" | "mdy" | undefined; timezoneOffsetMinutes?: number | undefined }
-    | undefined;
-  numberFormat?: "decimal_dot" | "decimal_comma" | undefined;
-  normalization?:
-    | { mode: "period_total" }
-    | { mode: "per_day"; basis: "calendar_days" | "operating_days" | "entity_days"; denominator?: number | undefined }
-    | undefined;
-  period?: { start: string; end: string } | undefined;
+  duration?: VdtIncomingKpiLineage["duration"] | undefined;
+  numberFormat?: VdtIncomingKpiLineage["numberFormat"];
+  normalization?: VdtIncomingKpiLineage["normalization"] | undefined;
+  period?: VdtIncomingKpiLineage["period"] | null;
   missingCategoryPolicy?: "include_unknown" | undefined;
   clarificationAnswers?: Record<string, string> | undefined;
   confirmed?: boolean | undefined;
 }
 
-export const incomingKpiOptionsSchema: z.ZodType<IncomingKpiOptions> = z.object({
+export const incomingKpiSuggestionSchema = z.object({
+  classification: z.object({
+    column: z.string().min(1).max(500),
+    entries: z.array(z.object({ value: z.string().trim().min(1).max(2000), group: z.string().trim().max(200) }).strict()).max(INCOMING_KPI_LIMITS.maxNodes)
+  }).strict().optional(),
   tableId: z.string().min(1).max(200).optional(),
   categoryColumns: z.array(z.string().min(1).max(500)).max(80).optional(),
   eventIdColumn: z.string().min(1).max(500).nullable().optional(),
@@ -41,6 +50,37 @@ export const incomingKpiOptionsSchema: z.ZodType<IncomingKpiOptions> = z.object(
   clarificationAnswers: z.record(z.string(), z.string().max(4000)).optional(),
   confirmed: z.boolean().optional()
 });
+
+// A group proposal partitions the rows. Only a local review can approve the scope or narrow the subset.
+const reviewedOptionsSchema = incomingKpiSuggestionSchema.extend({
+  period: incomingKpiSuggestionSchema.shape.period.unwrap().nullable().optional(),
+  dateColumn: z.string().min(1).max(500).nullable().optional(),
+  dateFormat: z.enum(["iso", "excel_serial", "dmy", "mdy"]).optional(),
+  classification: incomingKpiSuggestionSchema.shape.classification.unwrap().nullable().optional(),
+  rowFilter: z.object({ column: z.string().min(1).max(500), value: z.string().trim().min(1).max(2000) }).strict().nullable().optional()
+});
+
+export const incomingKpiOptionsSchema: z.ZodType<IncomingKpiOptions> = reviewedOptionsSchema;
+
+const lineageSchema = reviewedOptionsSchema.omit({
+  categoryColumns: true, clarificationAnswers: true, confirmed: true
+}).extend({
+  schemaVersion: z.literal("incoming_kpi_lineage.v1"),
+  excelDateSystem: z.enum(["1900", "1904"]).optional(),
+  period: incomingKpiSuggestionSchema.shape.period,
+  datasetId: z.string().min(1),
+  contentHash: z.string().min(1),
+  targetNodeId: z.string().min(1),
+  tableId: z.string().min(1),
+  path: z.array(z.object({ column: z.string().min(1), value: z.string() })).max(INCOMING_KPI_LIMITS.maxDepth),
+  duration: reviewedOptionsSchema.shape.duration.unwrap(),
+  normalization: reviewedOptionsSchema.shape.normalization.unwrap(),
+  factor: z.number().finite().positive(),
+  denominator: z.number().finite().positive(),
+  unit: z.string().min(1),
+  rowCount: z.number().int().positive(),
+  totalRows: z.number().int().positive()
+}).strict();
 
 export interface IncomingKpiQuestion {
   id: string;
@@ -65,6 +105,14 @@ export interface IncomingKpiReview {
   }>;
   coverage: { totalRows: number; includedRows: number; excludedRows: number; categoryCount: number; complete: boolean };
   calculation?: string | undefined;
+  requiresScopeChoice?: true;
+  suggestedRowFilter?: { column: string; value: string } | undefined;
+  suggestedClassification?: VdtIncomingKpiLineage["classification"];
+  dateCandidates?: string[] | undefined;
+  spreadsheetDateColumns?: string[] | undefined;
+  excludedPreview?: Array<{ dataRow: number; reason: "period" | "filter"; column: string; value: string; event?: string | undefined; operation?: string | undefined; amount?: string | undefined }> | undefined;
+  negativePreview?: Array<{ dataRow: number; amount: number; operation?: string | undefined }> | undefined;
+  summary?: { total: number; unit: string; negativeRows: number; negativeTotal: number } | undefined;
   blockingReasons: string[];
   requiresExplicitDuration?: true;
   clarifications?: Array<{ id: string; question: string; answer?: string | undefined }> | undefined;
@@ -77,7 +125,7 @@ export interface IncomingKpiBreakdown {
 }
 
 const DURATION_HOURS = { seconds: 1 / 3600, minutes: 1 / 60, hours: 1, days: 24, target: 1 };
-const DAY_MS = 86_400_000;
+
 
 /** Recognize exact event identity labels and refuse to preselect normalized duplicates. */
 export function eventIdColumnCandidates(columns: readonly string[]): string[] {
@@ -97,7 +145,7 @@ export function buildIncomingKpiBreakdown(
   const supplied = input.incomingKpiOptions ?? {};
   const inferred = inferIncomingOptions(tables, model, target);
   if (input.requireExplicitIncomingDuration) delete inferred.duration;
-  const options: IncomingKpiOptions = { ...inferred, ...supplied };
+  const options: IncomingKpiOptions = structuredClone({ ...inferred, ...supplied });
   const questions: IncomingKpiQuestion[] = [];
   const blockingReasons: string[] = [];
   const ask = (field: string, message: string) => {
@@ -131,12 +179,63 @@ export function buildIncomingKpiBreakdown(
   if (target && (target.formula?.trim() || input.project.graph.edges.some((edge) => edge.sourceNodeId === targetNodeId))) {
     blockingReasons.push("The selected KPI already has a formula or incoming KPIs. Choose an undecomposed KPI; the existing decomposition will be preserved.");
   }
+  // Keep the full retained table for identity checks, profiling and provenance.
+  // The partition and its arithmetic must always use the same reviewed rows.
+  const transactions = table && options.duration?.mode === "column" && options.duration.unit === "target" ? transactionColumns(table) : undefined;
+  if (options.classification && !options.categoryColumns) options.categoryColumns = [options.classification.column];
+  if (transactions?.mixed && transactions.segment && !options.categoryColumns) options.categoryColumns = [transactions.segment];
   const categoryColumns = options.categoryColumns ?? [];
+  const classification = table ? compileClassification(table, options.classification) : {};
+  if (classification.error) blockingReasons.push(classification.error);
+  if (options.classification && options.classification.column !== categoryColumns[0]) {
+    blockingReasons.push("The first category must be the source column whose values you grouped. Review the category order.");
+  }
+  if (table) {
+    if (options.rowFilter) options.rowFilter = { column: options.rowFilter.column, value: options.rowFilter.value.trim() };
+    if (target && options.duration?.mode === "column" && options.duration.unit === "target") {
+      review.suggestedRowFilter = suggestScope(table, target.name);
+      if (review.suggestedRowFilter || transactions?.mixed) {
+        review.requiresScopeChoice = true;
+        if (options.rowFilter === undefined) ask("rowFilter", "This file contains different kinds of transactions. Confirm which to include, or explicitly choose all rows.");
+      }
+    }
+    review.suggestedClassification = suggestClassification(table, options);
+    review.dateCandidates = dateCandidates(table);
+    review.spreadsheetDateColumns = review.dateCandidates.filter(column => table.columnEncodings?.[column] === "excel_datetime");
+    if (options.duration?.mode === "column" && options.dateColumn === undefined) {
+      const inferredDate = reportingDateColumn(table, review.dateCandidates, options);
+      if (inferredDate) options.dateColumn = inferredDate;
+    }
+    if (options.dateColumn && !options.dateFormat) {
+      options.dateFormat = review.spreadsheetDateColumns.includes(options.dateColumn) ? "excel_serial" : "iso";
+    }
+    if (validPeriod(options.period) && options.duration?.mode === "column" && !options.dateColumn && review.dateCandidates.length) {
+      ask("dateColumn", "Choose which date column determines the reporting period before calculating this KPI.");
+    }
+  }
+  const selected = table ? selectIncomingRows(table, options) : undefined;
+  const rows = selected?.indexes.map(index => table!.rows[index]!) ?? [];
+  if (selected && table) {
+    blockingReasons.push(...selected.errors);
+    review.coverage.excludedRows = selected.excludedRows.length;
+    review.excludedPreview = selected.excludedRows.slice(0, 50).map(({ index, reason }) => {
+      const excludedByDate = reason === "period";
+      const column = excludedByDate ? options.dateColumn! : options.rowFilter!.column;
+      const row = table.rows[index]!;
+      return {
+        dataRow: index + 1, reason: excludedByDate ? "period" : "filter", column,
+        value: (row[column] ?? "").slice(0, 200),
+        event: options.eventIdColumn ? row[options.eventIdColumn]?.slice(0, 100) : undefined,
+        operation: transactions?.operation ? row[transactions.operation]?.slice(0, 100) : undefined,
+        amount: options.duration?.mode === "column" ? row[options.duration.column]?.slice(0, 100) : undefined
+      };
+    });
+  }
   if (categoryColumns.length === 0) ask("categoryColumns", "Choose one or more category columns in parent-to-child order.");
-  if (categoryColumns.length > INCOMING_KPI_LIMITS.maxDepth) blockingReasons.push(`The breakdown exceeds ${INCOMING_KPI_LIMITS.maxDepth} category levels. Choose fewer category columns; no partial hierarchy will be created.`);
+  if (categoryColumns.length + (options.classification ? 1 : 0) > INCOMING_KPI_LIMITS.maxDepth) blockingReasons.push(`The breakdown exceeds ${INCOMING_KPI_LIMITS.maxDepth} category levels. Choose fewer category columns; no partial hierarchy will be created.`);
   if (new Set(categoryColumns).size !== categoryColumns.length) blockingReasons.push("Each category column must appear only once in the hierarchy.");
   if (table && categoryColumns.some((column) => !table.columns.includes(column))) blockingReasons.push("A selected category column does not exist in the chosen table.");
-  if (table && categoryColumns.some((column) => table.rows.some((row) => (row[column] ?? "").length > 2000))) blockingReasons.push("A category value exceeds 2,000 characters. Use concise category labels in the source extract; no categories will be shortened or omitted.");
+  if (categoryColumns.some((column) => rows.some((row) => (row[column] ?? "").length > 2000))) blockingReasons.push("A category value exceeds 2,000 characters. Use concise category labels in the source extract; no categories will be shortened or omitted.");
   if (!options.duration) ask("duration", input.requireExplicitIncomingDuration
     ? "Select an explicit duration mapping to calculate the breakdown."
     : "Choose an additive numeric value column in the KPI's base unit, a duration column and unit, or start and end timestamp columns.");
@@ -154,23 +253,23 @@ export function buildIncomingKpiBreakdown(
   const perDay = options.normalization?.mode === "per_day" ? options.normalization : undefined;
   let denominator = 1;
   if (perDay) {
-    if (!options.period || !validCalendarDate(options.period.start) || !validCalendarDate(options.period.end) || options.period.start > options.period.end) {
+    if (!validPeriod(options.period)) {
       ask("period", "Confirm the inclusive start and end dates of the reporting period (YYYY-MM-DD).");
     }
     if (!Number.isFinite(perDay.denominator) || (perDay.denominator ?? 0) <= 0) {
       ask("denominator", "Confirm a positive denominator, including zero-event days. Choose calendar days, operating days, or entity-days explicitly.");
     } else {
       denominator = perDay.denominator!;
-      if (perDay.basis === "calendar_days" && options.period && validCalendarDate(options.period.start) && validCalendarDate(options.period.end)) {
+      if (perDay.basis === "calendar_days" && validPeriod(options.period)) {
         const calendarDays = (Date.parse(options.period.end) - Date.parse(options.period.start)) / DAY_MS + 1;
         if (denominator !== calendarDays) ask("denominator", `The inclusive calendar period contains ${calendarDays} days. Confirm that denominator or choose a different denominator basis.`);
       }
     }
   }
-  if (options.period && (!validCalendarDate(options.period.start) || !validCalendarDate(options.period.end) || options.period.start > options.period.end)) {
-    if (!questions.some((question) => question.field === "period")) ask("period", "The reporting period must contain valid inclusive YYYY-MM-DD dates in chronological order.");
+  if (options.period && !validPeriod(options.period)) {
+    ask("period", "The reporting period must contain valid inclusive YYYY-MM-DD dates in chronological order.");
   }
-  if (table && categoryColumns.some((column) => table.rows.some((row) => !(row[column] ?? "").trim())) && options.missingCategoryPolicy !== "include_unknown") {
+  if (categoryColumns.some((column) => rows.some((row) => !(row[column] ?? "").trim())) && options.missingCategoryPolicy !== "include_unknown") {
     ask("missingCategoryPolicy", "Some category cells are blank. Confirm that these rows belong in an explicit Unspecified category.");
   }
   if (!options.confirmed) ask("confirmed", "Review and confirm the table, hierarchy order, event ID, calculation and reporting period before staging.");
@@ -179,44 +278,25 @@ export function buildIncomingKpiBreakdown(
     ? checkEventIds(table, options.eventIdColumn)
     : [];
   blockingReasons.push(...eventIdIssues);
-  if (!target || !table || !validMapping || categoryColumns.length === 0 || !options.duration
+  if (!target || !table || !validMapping || categoryColumns.length === 0 || !options.duration || questions.some(q => ["dateColumn", "rowFilter", "period", "denominator"].includes(q.field))
     || (input.requireExplicitIncomingDuration && questions.length > 0)) return result;
 
-  const values: number[] = [];
-  let invalidRows = 0;
-  let ambiguousNumbers = false;
-  let ambiguousTimestamps = false;
-  let outsidePeriodRows = 0;
-  for (const row of table.rows) {
-    let hours: number | undefined;
-    if (options.duration.mode === "column") {
-      const parsed = parseDatasetNumber(row[options.duration.column] ?? "", table.numericColumns?.includes(options.duration.column) ? "decimal_dot" : options.numberFormat);
-      ambiguousNumbers ||= parsed.ambiguous;
-      hours = parsed.value === undefined ? undefined : parsed.value * DURATION_HOURS[options.duration.unit];
-    } else {
-      const start = parseTimestamp(row[options.duration.startColumn] ?? "", options.duration, table.excelDateSystem);
-      const end = parseTimestamp(row[options.duration.endColumn] ?? "", options.duration, table.excelDateSystem);
-      ambiguousTimestamps ||= start.ambiguous || end.ambiguous;
-      if (start.value !== undefined && end.value !== undefined && end.value >= start.value) hours = (end.value - start.value) / 3_600_000;
-      if (options.period && validCalendarDate(options.period.start) && validCalendarDate(options.period.end) && start.value !== undefined && end.value !== undefined) {
-        const startLocal = timestampLocalTime(start.value, row[options.duration.startColumn] ?? "", options.duration);
-        const endLocal = timestampLocalTime(end.value, row[options.duration.endColumn] ?? "", options.duration);
-        if (startLocal < Date.parse(options.period.start) || endLocal > Date.parse(options.period.end) + DAY_MS) outsidePeriodRows += 1;
-      }
-    }
-    const additiveNumeric = options.duration.mode === "column" && options.duration.unit === "target" && !durationUnit(target.unit?.split("/")[0]?.trim() ?? "");
-    if (hours === undefined || !Number.isFinite(hours) || hours < 0 && !additiveNumeric) invalidRows += 1;
-    values.push(hours ?? NaN);
-  }
+  const { values, invalidRows, ambiguousNumbers, ambiguousTimestamps, outsidePeriodRows } =
+    measureSourceRows(table, rows, { ...options, duration: options.duration }, target.unit);
   if (eventIdIssues.length === 0) {
-    review.coverage.includedRows = table.rows.length - invalidRows;
-    review.coverage.excludedRows = invalidRows;
+    review.coverage.includedRows = rows.length - invalidRows;
+    review.coverage.excludedRows = table.rows.length - review.coverage.includedRows;
   }
   if (ambiguousNumbers) ask("numberFormat", "Confirm decimal-dot or decimal-comma number format. Thousands separators and mixed numeric formats are not inferred.");
   if (ambiguousTimestamps) ask("timestampFormat", "Confirm the date format and timezone offset for timestamps without an explicit offset. Invalid dates and overnight rollover are not inferred.");
-  if (invalidRows > 0) blockingReasons.push(`${invalidRows} of ${table.rows.length} rows have missing, invalid, negative or ambiguous duration values. Correct the file or mapping; no rows are silently excluded.`);
-  if (outsidePeriodRows > 0) blockingReasons.push(`${outsidePeriodRows} events fall outside the confirmed extract period in the source's local calendar time. Choose the matching period or correct the extract. Reporting dates do not filter or clip source rows.`);
+  if (invalidRows > 0) blockingReasons.push(`${invalidRows} of ${rows.length} rows have missing, invalid, negative or ambiguous duration values. Correct the file or mapping; no rows are silently excluded.`);
+  if (outsidePeriodRows > 0) blockingReasons.push(`${outsidePeriodRows} events fall outside the confirmed extract period in the source's local calendar time. Choose the matching period or correct the extract. Events crossing the period boundary cannot be clipped automatically.`);
   if (table.rows.length === 0) blockingReasons.push("The selected table contains no data rows.");
+  if (!blockingReasons.length && selected) {
+    const overlap = incomingKpiOverlap(input.project, table,
+      { targetNodeId, contentHash: input.file.contentHash, duration: options.duration }, selected.indexes, replayIncomingKpiRows);
+    if (overlap) blockingReasons.push(overlap);
+  }
 
   const outputUnit = resolveOutputUnit(target, options.normalization?.mode, options.duration.mode === "column" && options.duration.unit === "target");
   if (!outputUnit) ask("normalization", "The target KPI unit is incompatible with this additive calculation. Use the target base unit for numeric values or a compatible duration unit. Ratios, percentages and non-day rates require a separate calculation definition.");
@@ -226,16 +306,30 @@ export function buildIncomingKpiBreakdown(
       ? `SUM(${options.duration.column} [${target.unit?.split("/")[0]?.trim() || "target KPI base unit"}]); no unit conversion`
       : `SUM(${options.duration.column} [${options.duration.unit}]) converted to ${outputUnit?.label ?? "hours"} (factor ${DURATION_HOURS[options.duration.unit] * factor})`
     : `SUM((${options.duration.endColumn} - ${options.duration.startColumn}) / 3600000) hours converted to ${outputUnit?.label ?? "hours"} (factor ${factor}); timestamp format ${options.duration.format ?? "unconfirmed"}${options.duration.format === "excel_serial" ? `; Excel ${table.excelDateSystem ?? "1900"} date system` : ""}${options.duration.timezoneOffsetMinutes !== undefined ? `; UTC offset ${options.duration.timezoneOffsetMinutes} minutes` : ""}`;
-  review.calculation = `${durationText}${perDay ? ` / ${denominator} ${perDay.basis}` : " (period total)"}${excelEncoding === "excel_duration_days" ? "; Excel duration encoding: serialized days across all relevant cells" : ""}; all source rows, reporting dates do not filter rows${options.eventIdColumn && eventIdIssues.length === 0 ? `; unique event IDs checked in ${options.eventIdColumn}` : ""}`;
+  const scopes: string[] = [];
+  if (options.rowFilter) scopes.push(`${options.rowFilter.column} = ${JSON.stringify(options.rowFilter.value)} (case-sensitive, trimmed)`);
+  if (options.dateColumn && validPeriod(options.period)) {
+    scopes.push(`${options.dateColumn} from ${options.period.start} to ${options.period.end} inclusive (${options.dateFormat})`);
+  }
+  const scope = scopes.length ? scopes.join(" and ") + ", " + rows.length + " of " + table.rows.length + " rows" : "all source rows";
+  const dateNote = options.period && !options.dateColumn
+    ? options.duration.mode === "column" ? ", no date column so the extract must already cover this period" : ", timestamp endpoints checked against the reporting period"
+    : "";
+  review.calculation = `${durationText}${perDay ? " / " + denominator + " " + perDay.basis : " (period total)"}${excelEncoding === "excel_duration_days" ? "; Excel duration encoding: serialized days across all relevant cells" : ""}; ${scope}${dateNote}${options.eventIdColumn && eventIdIssues.length === 0 ? "; unique event IDs checked in " + options.eventIdColumn : ""}`;
   if (blockingReasons.length > 0 || !outputUnit || !options.normalization) return result;
-  const paths = new Map<string, { path: Array<{ column: string; value: string }>; rows: number[]; parentKey: string }>();
-  for (let rowIndex = 0; rowIndex < table.rows.length; rowIndex += 1) {
-    const path: Array<{ column: string; value: string }> = [];
+  const paths = new Map<string, { path: VdtIncomingKpiLineage["path"]; rows: number[]; parentKey: string }>();
+  const children = new Map<string, string[]>();
+  for (const [rowIndex, row] of rows.entries()) {
+    const path: VdtIncomingKpiLineage["path"] = [];
     let parentKey = "";
-    for (const column of categoryColumns) {
-      path.push({ column, value: (table.rows[rowIndex]?.[column] ?? "").trim() });
+    for (const part of categoryPath(row, categoryColumns, classification.mapped)) {
+      path.push(part);
       const key = JSON.stringify(path);
-      if (!paths.has(key)) paths.set(key, { path: [...path], rows: [], parentKey });
+      if (!paths.has(key)) {
+        paths.set(key, { path: [...path], rows: [], parentKey });
+        if (!children.has(parentKey)) children.set(parentKey, []);
+        children.get(parentKey)!.push(key);
+      }
       paths.get(key)!.rows.push(rowIndex);
       parentKey = key;
     }
@@ -249,6 +343,39 @@ export function buildIncomingKpiBreakdown(
     blockingReasons.push("The complete duration total exceeds the supported numeric range. Correct the source units or values; no partial hierarchy will be created.");
     return result;
   }
+  const negative = values.filter(v => v < 0);
+  review.summary = {
+    total: round(preciseSum(values) * factor / denominator), unit: outputUnit.label,
+    negativeRows: negative.length, negativeTotal: round(preciseSum(negative) * factor / denominator)
+  };
+  if (negative.length && selected) {
+    review.negativePreview = [];
+    for (const [i, value] of values.entries()) {
+      if (value >= 0) continue;
+      review.negativePreview.push({
+        dataRow: selected.indexes[i]! + 1, amount: round(value * factor / denominator),
+        operation: transactions?.operation ? rows[i]![transactions.operation]?.slice(0, 100) : undefined
+      });
+      if (review.negativePreview.length === 50) break;
+    }
+  }
+  const lineage = {
+    schemaVersion: "incoming_kpi_lineage.v1", datasetId: input.datasetId, contentHash: input.file.contentHash,
+    targetNodeId, tableId: table.tableId, totalRows: table.rows.length,
+    ...(options.eventIdColumn ? { eventIdColumn: options.eventIdColumn } : {}),
+    ...(options.rowFilter ? { rowFilter: options.rowFilter } : {}),
+    ...(options.dateColumn && options.period ? { dateColumn: options.dateColumn, dateFormat: options.dateFormat } : {}),
+    ...(options.period ? { period: options.period } : {}),
+    ...(options.missingCategoryPolicy ? { missingCategoryPolicy: options.missingCategoryPolicy } : {}),
+    ...((options.dateColumn && options.period && options.dateFormat === "excel_serial"
+      || options.duration.mode === "timestamps" && options.duration.format === "excel_serial")
+      ? { excelDateSystem: table.excelDateSystem ?? "1900" } : {}),
+    ...(options.classification ? { classification: options.classification } : {}),
+    ...(options.duration.mode === "column" && table.numericColumns?.includes(options.duration.column)
+      ? { numberFormat: "decimal_dot" } : options.numberFormat ? { numberFormat: options.numberFormat } : {}),
+    duration: options.duration, normalization: options.normalization, denominator, unit: outputUnit.label,
+    factor: options.duration.mode === "column" ? DURATION_HOURS[options.duration.unit] * factor : factor
+  } satisfies Omit<VdtIncomingKpiLineage, "rowCount" | "path">;
   const usedIds = new Set(input.project.graph.nodes.map((node) => node.id));
   const idByKey = new Map<string, string>();
   for (const [key] of paths) {
@@ -259,12 +386,18 @@ export function buildIncomingKpiBreakdown(
     usedIds.add(nodeId);
     idByKey.set(key, nodeId);
   }
-  for (const [key, branch] of paths) {
+  // A new cause may first occur after an event of another type. Keep each family together.
+  const family = (parentKey: string): string[] => (children.get(parentKey) ?? []).flatMap(key => [key, ...family(key)]);
+  for (const key of family("")) {
+    const branch = paths.get(key)!;
     const nodeId = idByKey.get(key)!;
     const name = branch.path.at(-1)?.value || "Unspecified (blank)";
-    const childIds = [...paths].filter(([, child]) => child.parentKey === key).map(([childKey]) => idByKey.get(childKey)!);
+    const childIds = (children.get(key) ?? []).map(childKey => idByKey.get(childKey)!);
     const baselineValue = preciseSum(branch.rows.map((index) => values[index]!)) * factor / denominator;
-    const filters = branch.path.map((part) => ({ column: part.column, operator: "equals" as const, value: part.value }));
+    const filters = branch.path.slice(options.classification ? 1 : 0).map((part) => ({ column: part.column, operator: "equals" as const, value: part.value }));
+    if (options.rowFilter && !filters.some(item => item.column === options.rowFilter?.column)) {
+      filters.unshift({ column: options.rowFilter.column, value: options.rowFilter.value, operator: "equals" });
+    }
     const description = describeSource(input, table, branch.path, review.calculation, options, branch.rows.length, table.rows.length);
     const parentNodeId = idByKey.get(branch.parentKey) ?? targetNodeId;
     result.additions.push({
@@ -277,6 +410,7 @@ export function buildIncomingKpiBreakdown(
       aiRationale: `Complete, mutually exclusive partition by ${branch.path.map((part) => part.column).join(" > ")}.`,
       tags: ["data_discovery", "incoming_kpi", "incoming_kpi_breakdown"],
       dataMapping: {
+        incomingKpi: { ...lineage, path: branch.path, rowCount: branch.rows.length },
         sourceId, tableId: table.tableId,
         field: options.duration.mode === "column" ? options.duration.column : options.duration.startColumn,
         aggregation: "sum", unit: outputUnit.label, transform: review.calculation,
@@ -294,6 +428,98 @@ export function buildIncomingKpiBreakdown(
     patch: { type: targetNodeId === input.project.rootNodeId ? "root_kpi" : "calculated", formula: rootChildren.map((addition) => addition.nodeId).join(" + "), ...(target.unit !== outputUnit.label ? { unit: outputUnit.label } : {}), aiRationale: `Complete file breakdown from ${input.file.fileName}.` }
   });
   return result;
+}
+
+function measureSourceRows(
+  table: DataTable, rows: DataTable["rows"], options: IncomingKpiOptions & { duration: VdtIncomingKpiLineage["duration"] },
+  targetUnit: string | undefined
+) {
+  const values: number[] = [];
+  let invalidRows = 0;
+  let ambiguousNumbers = false;
+  let ambiguousTimestamps = false;
+  let outsidePeriodRows = 0;
+  for (const row of rows) {
+    let hours: number | undefined;
+    if (options.duration.mode === "column") {
+      const parsed = parseDatasetNumber(row[options.duration.column] ?? "", table.numericColumns?.includes(options.duration.column) ? "decimal_dot" : options.numberFormat);
+      ambiguousNumbers ||= parsed.ambiguous;
+      hours = parsed.value === undefined ? undefined : parsed.value * DURATION_HOURS[options.duration.unit];
+    } else {
+      const start = parseTimestamp(row[options.duration.startColumn] ?? "", options.duration, table.excelDateSystem);
+      const end = parseTimestamp(row[options.duration.endColumn] ?? "", options.duration, table.excelDateSystem);
+      ambiguousTimestamps ||= start.ambiguous || end.ambiguous;
+      if (start.value !== undefined && end.value !== undefined && end.value >= start.value) hours = (end.value - start.value) / 3_600_000;
+      if (validPeriod(options.period) && start.value !== undefined && end.value !== undefined) {
+        const startLocal = timestampLocalTime(start.value, row[options.duration.startColumn] ?? "", options.duration);
+        const endLocal = timestampLocalTime(end.value, row[options.duration.endColumn] ?? "", options.duration);
+        if (startLocal < Date.parse(options.period.start) || endLocal > Date.parse(options.period.end) + DAY_MS) outsidePeriodRows += 1;
+      }
+    }
+    const additiveNumeric = options.duration.mode === "column" && options.duration.unit === "target" && !durationUnit(targetUnit?.split("/")[0]?.trim() ?? "");
+    if (hours === undefined || !Number.isFinite(hours) || hours < 0 && !additiveNumeric) invalidRows += 1;
+    values.push(hours ?? NaN);
+  }
+  return { values, invalidRows, ambiguousNumbers, ambiguousTimestamps, outsidePeriodRows };
+}
+
+/**
+ * Replay on the complete parsed table. The caller checks the dataset owner, content hash and source
+ * identity before opening this table. Do not infer a filter or unit from a node description here.
+ */
+export function replayIncomingKpiRows(table: DataTable, lineage: VdtIncomingKpiLineage) {
+  const parsed = lineageSchema.safeParse(lineage);
+  if (!parsed.success || table.truncated || table.layoutIssue || table.tableId !== lineage.tableId || table.rows.length !== lineage.totalRows) {
+    throw new Error("The saved mapping or source table has changed. Review the file again.");
+  }
+  const plan = parsed.data;
+  const { duration, normalization, period, denominator } = plan;
+  const columns = plan.path.slice(plan.classification ? 1 : 0).map(part => part.column);
+  const measures = duration.mode === "column" ? [duration.column] : [duration.startColumn, duration.endColumn];
+  if (![...columns, ...measures].every(column => table.columns.includes(column)) || new Set(columns).size !== columns.length
+    || measures.some(column => columns.includes(column) || column === plan.eventIdColumn)
+    || (plan.eventIdColumn && checkEventIds(table, plan.eventIdColumn).length)) {
+    throw new Error("The saved measurement, classification or event identity no longer matches this table.");
+  }
+  if (plan.excelDateSystem && plan.excelDateSystem !== (table.excelDateSystem ?? "1900")) {
+    throw new Error("The source calendar differs from the saved Excel date system.");
+  }
+  if ((period && !validPeriod(period)) || (plan.dateColumn && (!period || !plan.dateFormat))
+    || (normalization.mode === "period_total" ? denominator !== 1
+      : !period || normalization.denominator !== denominator || (normalization.basis === "calendar_days"
+        && denominator !== (Date.parse(period.end) - Date.parse(period.start)) / DAY_MS + 1))) {
+    throw new Error("The saved period and denominator do not agree.");
+  }
+  const unit = resolveOutputUnit({ unit: plan.unit }, normalization.mode, duration.mode === "column" && duration.unit === "target");
+  const rawScale = duration.mode === "column" ? DURATION_HOURS[duration.unit] : 1;
+  if (!unit || unit.label !== plan.unit || plan.factor !== rawScale * unit.factor) {
+    throw new Error("The saved unit conversion is inconsistent.");
+  }
+  if ((plan.classification && columns.length && columns[0] !== plan.classification.column)
+    || (duration.mode === "timestamps" && (duration.startColumn === duration.endColumn || !duration.format))) {
+    throw new Error("The saved measurement or classification order is invalid.");
+  }
+  const classification = compileClassification(table, plan.classification);
+  if (classification.error) throw new Error(classification.error);
+  const selected = selectIncomingRows(table, plan);
+  if (selected.errors.length) throw new Error(selected.errors.join(" "));
+  const rowIndexes: number[] = [];
+  const excludedRows: IncomingRowExclusion[] = [...selected.excludedRows];
+  for (const index of selected.indexes) {
+    const path = categoryPath(table.rows[index]!, columns, classification.mapped);
+    if (plan.path.every((part, i) => part.column === path[i]?.column && part.value === path[i]?.value)) rowIndexes.push(index);
+    else excludedRows.push({ index, reason: "category" });
+  }
+  if (rowIndexes.length !== plan.rowCount) throw new Error("Source row coverage does not match the saved calculation.");
+  const measured = measureSourceRows(table, rowIndexes.map(i => table.rows[i]!), plan, plan.unit);
+  const total = preciseSum(measured.values) * unit.factor / denominator;
+  if (measured.invalidRows || measured.outsidePeriodRows || !Number.isFinite(total)) {
+    throw new Error("Source values no longer support a complete calculation.");
+  }
+  return {
+    rowIndexes, values: measured.values.map(value => value * unit.factor / denominator),
+    total: round(total), excludedRows: excludedRows.sort((a, b) => a.index - b.index)
+  };
 }
 
 function checkEventIds(table: DataTable, column: string): string[] {
@@ -428,7 +654,7 @@ function durationUnitFromHeader(header: string): "seconds" | "minutes" | "hours"
   return undefined;
 }
 
-function resolveOutputUnit(target: VdtNode, normalization: string | undefined, numericInTargetUnit: boolean): { label: string; factor: number } | undefined {
+function resolveOutputUnit(target: Pick<VdtNode, "unit">, normalization: string | undefined, numericInTargetUnit: boolean): { label: string; factor: number } | undefined {
   const label = target.unit?.trim();
   if (!label && numericInTargetUnit) return undefined;
   if (!label) return normalization === "per_day" ? { label: "h/day", factor: 1 } : { label: "hour", factor: 1 };
@@ -437,7 +663,7 @@ function resolveOutputUnit(target: VdtNode, normalization: string | undefined, n
   if (!unit && !numericInTargetUnit) return undefined;
   if (numericInTargetUnit && /%|percent|ratio|fraction|процент|доля/i.test(label)) return undefined;
   const hasRate = label.includes("/");
-  if (hasRate && !/\/\s*(day|days|d|сутки|суток|день|дней)\s*$/i.test(label)) return undefined;
+  if (hasRate && !/\/\s*(day|days|d|сут|сутки|суток|день|дней)\s*$/i.test(label)) return undefined;
   if (hasRate && normalization !== "per_day") return undefined;
   return { label: normalization === "per_day" ? (hasRate ? label : `${label}/day`) : label, factor: numericInTargetUnit ? 1 : 1 / DURATION_HOURS[unit!] };
 }
@@ -477,10 +703,6 @@ function parseTimestamp(value: string, options: Extract<NonNullable<IncomingKpiO
   const normalized = iso.replace(" ", "T");
   const milliseconds = Date.parse(match[6] ? normalized : `${normalized}Z`) - (match[6] ? 0 : options.timezoneOffsetMinutes! * 60_000);
   return Number.isFinite(milliseconds) ? { value: milliseconds, ambiguous: false } : { ambiguous: false };
-}
-
-function validCalendarDate(date: string): boolean {
-  return /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date;
 }
 
 function timestampLocalTime(milliseconds: number, original: string, options: Extract<NonNullable<IncomingKpiOptions["duration"]>, { mode: "timestamps" }>): number {

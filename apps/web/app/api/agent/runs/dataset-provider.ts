@@ -8,9 +8,20 @@ function owner(context:AgentToolContext) {
   return readDataOwner({projectId:workspace?.projectId,vdtId:workspace?.vdtId})!;
 }
 export const retainedDatasetProvider:AgentDatasetProvider={
-  async list(context) { return (await listDatasetFiles(owner(context))).map(f=>({datasetId:f.datasetId,fileName:f.metadata.fileName,contentHash:f.metadata.contentHash})); },
+  async list(context) {
+    const requested = context.getRun().request.input?.fileRequest;
+    return (await listDatasetFiles(owner(context)))
+      .filter(file => !requested || file.datasetId === requested.datasetId)
+      .map(file => ({ datasetId: file.datasetId, fileName: file.metadata.fileName, contentHash: file.metadata.contentHash }));
+  },
   async read(context,datasetId) {
-    return withRetainedDatasetForAnalysis(datasetId, owner(context), context.signal, async (file) => {
+    const scope = owner(context);
+    const requested = context.getRun().request.input?.fileRequest;
+    if ((requested && requested.datasetId !== datasetId)
+      || !(await listDatasetFiles(scope)).some(source => source.datasetId === datasetId)) {
+      throw new AgentToolError("DATA_SOURCE_NOT_FOUND", "Choose a currently attached file in this request.");
+    }
+    return withRetainedDatasetForAnalysis(datasetId, scope, context.signal, async (file) => {
       if(!file) throw new AgentToolError("DATA_SOURCE_NOT_FOUND","This source is not owned by the current VDT.");
       const project=context.builder?.getProject()??context.getRun().draftProject??context.getRun().project;
       if(!project) throw new AgentToolError("NO_DRAFT_PROJECT","Save a draft before reading its sources.");

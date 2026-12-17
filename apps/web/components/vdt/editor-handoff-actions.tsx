@@ -18,12 +18,17 @@ export function EditorHandoffActions({ run }: { run?: VdtAgentRunSnapshot | unde
   const vdtId = useVdtStudioStore(state => state.workspace.activeVdtId);
   if (!run || !projectId || !vdtId) return null;
 
-  const actions = run.artifacts?.flatMap(({ id, type, runId, payload }) => {
+  const submittedAt = run.chatMessages?.filter(item => item.runId === run.runId && item.role === "user"
+    && item.kind === "instruction").at(-1)?.createdAt;
+  const offers = run.artifacts?.flatMap(({ id, type, runId, payload, createdAt }) => {
     if (type !== "editor_handoff" || runId !== run.runId) return [];
     const parsed = editorHandoffSchema.safeParse(payload);
     if (!parsed.success || parsed.data.projectId !== projectId || parsed.data.vdtId !== vdtId) return [];
+    if (parsed.data.action === "file_import" && parsed.data.suggestion && submittedAt && createdAt < submittedAt) return [];
     return [{ id, data: parsed.data }];
   });
+  const currentFile = offers?.filter(item => item.data.action === "file_import" && item.data.suggestion).at(-1);
+  const actions = offers?.filter(({ id, data }) => data.action !== "file_import" || !data.suggestion || id === currentFile?.id);
   if (!actions?.length) return null;
 
   return (
@@ -56,6 +61,12 @@ function HandoffAction({ id, runId, handoff, instruction }: { id: string; runId:
     setStale(!attempt);
     return attempt;
   };
+  if (handoff.action === "file_import" && handoff.suggestion?.preview) {
+    return <FileImportHandoffButton nodeId={handoff.nodeId} suggestion={handoff.suggestion} />;
+  }
+  if (status && typeof status !== "string" && status.kind === "file" && status.durability === "stored") {
+    return <p role="status" className="text-xs text-muted">Saved the reviewed file mapping.</p>;
+  }
   if (fileDraftReceipt) return <p role="status" className="text-xs text-muted">The reviewed file mapping was applied to the draft.</p>;
   if (savedSmart && confirmedSmart === savedSmart) return <p role="status" className="text-xs text-muted">Suggested KPIs applied and saved.</p>;
   if (status && typeof status !== "string" && status.kind !== "file"
@@ -68,7 +79,7 @@ function HandoffAction({ id, runId, handoff, instruction }: { id: string; runId:
   }
   return <div className="space-y-1">
     {handoff.action === "suggested_kpis" ? <SuggestedKpiHandoffButton nodeId={handoff.nodeId} startHandoff={start} />
-      : handoff.action === "file_import" ? <FileImportHandoffButton nodeId={handoff.nodeId} startHandoff={start} />
+      : handoff.action === "file_import" ? <FileImportHandoffButton nodeId={handoff.nodeId} suggestion={handoff.suggestion} startHandoff={start} />
       : handoff.action === "vdt_export" ? <Button size="sm" variant="secondary" onClick={() => {
         const attempt = start();
         if (attempt && !openVdtExportMenu(attempt)) attempt.cancel();
@@ -76,6 +87,8 @@ function HandoffAction({ id, runId, handoff, instruction }: { id: string; runId:
       : handoff.action === "skill_review" ? <SkillReviewHandoffButton id={id} handoff={handoff} instruction={instruction} start={start} />
       : <ProjectWorkspaceHandoff projectId={handoff.projectId} vdtId={handoff.vdtId} startHandoff={start} />}
     <p role="status" className="text-xs text-muted">{stale ? "This control targets a different saved revision. Ask again from the current VDT."
-      : status === "cancelled" ? "Cancelled. You can reopen this control." : editorHandoffInstructions[handoff.action]}</p>
+      : status === "cancelled" ? "Cancelled. You can reopen this control."
+        : handoff.action === "file_import" && handoff.suggestion?.mapping.explanation
+          ? handoff.suggestion.mapping.explanation : editorHandoffInstructions[handoff.action]}</p>
   </div>;
 }

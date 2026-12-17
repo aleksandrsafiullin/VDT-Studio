@@ -568,6 +568,7 @@ export interface VdtStudioState {
       outcome?: VdtAgentStartRequest["outcome"];
       outcomeSelection?: VdtAgentStartRequest["outcomeSelection"];
       selectedNodeId?: string | null;
+      fileRequest?: VdtAgentStartRequest["input"]["fileRequest"];
       includeCurrentProject?: boolean;
       researchMode?: ResearchMode | undefined;
       executionBindingId?: string | undefined;
@@ -3986,6 +3987,7 @@ export const useVdtStudioStore = create<VdtStudioState>()(
             ...state.brief,
             personalisation: workspacePersonalisation(state),
             ...(prompt ? { prompt } : {}),
+            ...(options?.fileRequest ? { fileRequest: options.fileRequest } : {}),
             ...(selectedNodeId ? { selectedNodeId } : {}),
             ...(activeScenarioId ? { activeScenarioId } : {}),
             ...(shouldContinue ? { project: state.project } : {})

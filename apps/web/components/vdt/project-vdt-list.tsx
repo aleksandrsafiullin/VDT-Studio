@@ -10,6 +10,8 @@ import type { StoredVdtRecord, StoredVdtStatus } from "@/lib/vdt-storage-client"
 import { NewVdtModal, type NewVdtModalValues } from "./new-vdt-modal";
 import { ProjectComparisonsPanel } from "./project-comparisons-panel";
 import { ProjectFilesPanel } from "./project-files-panel";
+import { attachSourceToNewTree } from "./file-navigation";
+import type { ProjectFileSource } from "@/lib/project-files-client";
 import { VdtJsonImport } from "./vdt-json-import";
 import { useVdtStudioStore } from "./vdt-store";
 import { VdtTreeIcon } from "./vdt-tree-icon";
@@ -67,6 +69,7 @@ function VdtCardSettings({ vdt, disabled }: { vdt: StoredVdtRecord; disabled: bo
 
 export function ProjectVdtList({ onOpenVdt }: { onOpenVdt?: (vdtId: string) => void | Promise<void> }) {
   const [newVdtProjectId, setNewVdtProjectId] = useState<string>();
+  const [newTreeFile, setNewTreeFile] = useState<ProjectFileSource>();
   const [tab, setTab] = useState<"vdts" | "files" | "comparisons">("vdts");
   const workspace = useVdtStudioStore((state) => state.workspace);
   const project = useVdtStudioStore((state) => state.project);
@@ -84,6 +87,7 @@ export function ProjectVdtList({ onOpenVdt }: { onOpenVdt?: (vdtId: string) => v
   const createDisabled = workspace.isMutating || workspace.isLoading || Boolean(workspace.pendingVdtCreate);
 
   const setNewVdtModalOpen = useCallback((open: boolean) => {
+    setNewTreeFile(undefined);
     setNewVdtProjectId(open ? activeSummary?.project.id : undefined);
   }, [activeSummary?.project.id]);
 
@@ -94,7 +98,7 @@ export function ProjectVdtList({ onOpenVdt }: { onOpenVdt?: (vdtId: string) => v
 
   async function handleCreateVdt(values: NewVdtModalValues) {
     if (!newVdtModalOpen || !newVdtProjectId) return false;
-    return createWorkspaceVdt({
+    const created = await createWorkspaceVdt({
       expectedProjectId: newVdtProjectId,
       ...(values.exampleId ? { source: { kind: "example", exampleId: values.exampleId } } : {
         rootKpi: values.rootKpi,
@@ -102,6 +106,8 @@ export function ProjectVdtList({ onOpenVdt }: { onOpenVdt?: (vdtId: string) => v
         ...(values.timePeriod ? { timePeriod: values.timePeriod } : {})
       })
     });
+    if (created && newTreeFile) await attachSourceToNewTree(newVdtProjectId, newTreeFile);
+    return created;
   }
 
   async function handleOpenVdt(vdtId: string) {
@@ -184,7 +190,12 @@ export function ProjectVdtList({ onOpenVdt }: { onOpenVdt?: (vdtId: string) => v
 
           <div className="mt-10 min-h-0 flex-1">
             {tab === "files" && activeSummary ? (
-              <ProjectFilesPanel key={activeSummary.project.id} projectId={activeSummary.project.id} vdts={rows.map((entry) => ({ id: entry.vdt.id, name: entry.vdt.name }))} />
+              <ProjectFilesPanel key={activeSummary.project.id} projectId={activeSummary.project.id}
+                vdts={rows.map((entry) => ({ id: entry.vdt.id, name: entry.vdt.name }))}
+                onNewTree={createDisabled ? undefined : source => {
+                  setNewTreeFile(source);
+                  setNewVdtProjectId(activeSummary.project.id);
+                }} />
             ) : tab === "comparisons" && activeSummary ? (
               <ProjectComparisonsPanel projectId={activeSummary.project.id} vdts={rows.filter((entry) => entry.revisionCount > 0).map(({ vdt }) => ({ id: vdt.id, name: vdt.name }))} />
             ) : activeSummary && rows.length > 0 ? (
@@ -320,6 +331,8 @@ export function ProjectVdtList({ onOpenVdt }: { onOpenVdt?: (vdtId: string) => v
       </div>
 
       <NewVdtModal
+        key={newTreeFile?.datasetId ?? "blank"}
+        sourceName={newTreeFile?.displayName}
         open={newVdtModalOpen}
         onOpenChange={setNewVdtModalOpen}
         onConfirm={handleCreateVdt}

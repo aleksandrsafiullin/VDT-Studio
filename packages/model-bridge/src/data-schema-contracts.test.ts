@@ -30,6 +30,21 @@ describe("canonical data task contracts", () => {
     }
   });
 
+  it("allows a bounded cause proposal, preserving unknowns and keeping source filters out of the provider contract", () => {
+    const entries = [{ value: "ППР", group: "Плановые" }, { value: "Гидравлика", group: "" }];
+    const incomingKpiOptions = { categoryColumns: ["Причина"], classification: { column: "Причина", entries } };
+    for (const schemaId of ["analyze-raw-dataset-v1", "review-dataset-proposal-v1"] as const) {
+      valid(schemaId, { ...raw(), incomingKpiOptions });
+      expect(JSON.stringify(getStrictResponseJsonSchema(schemaId))).toContain('"classification"');
+      const normalized = normalizeRegisteredSchemaOutput(schemaId, { ...raw(), incomingKpiOptions: { classification: null } });
+      expect(normalized).toMatchObject({ incomingKpiOptions: {} });
+    }
+    invalid({ ...raw(), incomingKpiOptions: { ...incomingKpiOptions, rowFilter: { column: "Причина", value: "ППР" } } });
+    for (const bad of [[{ value: "ППР" }], [{ value: "ППР", group: "X", extra: true }], Array(201).fill(entries[0])]) {
+      invalid({ ...raw(), incomingKpiOptions: { classification: { column: "Причина", entries: bad } } });
+    }
+  });
+
   it("normalizes only known optional nulls in the selected mapping branch", () => {
     const input = { ...raw(), incomingKpiOptions: {
       tableId: "table_1", categoryColumns: ["Reason"],

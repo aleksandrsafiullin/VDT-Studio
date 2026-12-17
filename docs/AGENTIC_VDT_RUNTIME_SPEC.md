@@ -1,5 +1,15 @@
 # Agentic VDT Runtime Implementation Spec
 
+## Source-bound construction in the local Supervisor
+
+The host binds the selected dataset to a project and tree. The request
+distinguishes discussion from construction. During a mixed build the method
+remains in force outside the requested file-backed subtree. Use the host's
+mapping and retained-source calculation for that subtree. Do not first create
+disposable method categories there. Keep the file scope visible on continuation.
+An existing breakdown requires an explicit, current comparison and decision.
+A review offer cannot be reported as a saved result. See [data ingestion](DATA_INGESTION.md).
+
 ## Quoted measurement provenance
 
 For `vdt.update_node`, a user-provided measurement must agree across

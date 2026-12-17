@@ -2,6 +2,8 @@ import { AgentToolError, type AgentToolContext, type ToolRegistry, type VdtAgent
 import { z } from "zod";
 import { LocalSkillRepository } from "@vdt-studio/storage/skills";
 import { editorHandoffInstructions, editorHandoffSchema, type EditorHandoff } from "@/lib/editor-handoff";
+import { fileImportToolInput } from "@/lib/agent-file-branch";
+import { prepareFileBranch, registerFileBranchApply } from "./file-branch-tools";
 import { smartKpiTargetIds } from "@/lib/smart-kpi-targets";
 import { openVdtStorageDatabase } from "../../vdt/storage-database";
 import { toProviderJsonSchema } from "./provider-json-schema";
@@ -12,8 +14,13 @@ const definitions = [
     description: "Review Skill changes from the current tree. Set createNew for a distinct Skill. The user chooses what to save." },
   { name: "vdt.open_suggested_kpis", action: "suggested_kpis", schema: z.object({ nodeId }).strict(),
     description: "Open Suggested KPI review for an input. The user selects and applies the layer." },
-  { name: "data.open_file_import", action: "file_import", schema: z.object({ nodeId: nodeId.optional() }).strict(),
-    description: "Open the file chooser and mapping review for a KPI. The user applies the mapping." },
+  { name: "data.open_file_import", action: "file_import", schema: fileImportToolInput,
+    result: z.object({
+      action: z.literal("file_import"), status: z.enum(["user_action_available", "file_preview_ready"]),
+      controlId: z.string(), nextAction: z.string(), datasetId: z.string().optional(), contentHash: z.string().optional(),
+      preview: z.record(z.string(), z.unknown()).optional()
+    }),
+    description: "Preview a scoped file branch or open review. Inspect the source first. For numeric values include datasetId, tableId, nodeId, categoryColumns (ordered), valueColumn, unit, basis and explanation of scope. Use optional rowFilter, classification, period or dateColumn when applicable. Existing branches require an editor decision." },
   { name: "vdt.open_export_formats", action: "vdt_export", schema: z.object({}).strict(),
     description: "Open local JSON and Markdown export controls. The user chooses a format to download the current editor model." },
   { name: "project.open_workspace", action: "project_workspace", schema: z.object({}).strict(),
@@ -32,6 +39,7 @@ function resultFor(entry: { action: EditorHandoff["action"]; result?: z.ZodType<
 export const EDITOR_HANDOFF_TOOL_NAMES = definitions.map(({ name }) => name);
 
 export function registerEditorHandoffTools(registry: ToolRegistry, openDatabase = () => openVdtStorageDatabase(process.cwd())) {
+  registerFileBranchApply(registry);
   for (const entry of definitions) {
     if (registry.has(entry.name)) continue;
     registry.register<EditorInput, Record<string, unknown>>({
@@ -94,16 +102,14 @@ async function presentEditorHandoff(
   if (observedHead !== undefined && observedHead !== revisionId) {
     throw new AgentToolError("EDITOR_HANDOFF_STALE", "Reopen the saved VDT before using this control.");
   }
-  if (!revisionId) {
-    throw new AgentToolError("EDITOR_HANDOFF_UNAVAILABLE", "Save this VDT before opening a chat handoff.");
-  }
-  const targetNodeId = nodeId ?? (action === "file_import" ? run.request.input.selectedNodeId ?? project.rootNodeId : undefined);
+  const targetNodeId = nodeId ?? (action === "file_import" ? run.request.input.fileRequest?.targetNodeId ?? run.request.input.selectedNodeId ?? project.rootNodeId : undefined);
   const target = targetNodeId ? project.graph.nodes.find(candidate => candidate.id === targetNodeId) : undefined;
   if (targetNodeId && !target) throw new AgentToolError("NODE_NOT_FOUND", "Choose a KPI in the current VDT.");
-  if (action === "file_import" && (!target || target.formula?.trim()
-    || project.graph.edges.some(edge => edge.sourceNodeId === target.id))) {
-    throw new AgentToolError("FILE_IMPORT_NOT_AVAILABLE", "Choose a KPI without a formula or incoming KPIs before reviewing file data.");
+  const offer = action === "file_import" && target ? await prepareFileBranch(context, fileImportToolInput.parse(args), target.id) : undefined;
+  if (!revisionId && !offer?.suggestion.preview) {
+    throw new AgentToolError("EDITOR_HANDOFF_UNAVAILABLE", "Save this VDT before opening a chat handoff.");
   }
+  if (offer) details.suggestion = offer.suggestion;
   const payload = editorHandoffSchema.parse({
     action, ...details, projectId: scope.projectId, vdtId: scope.vdtId, revisionId, ...(targetNodeId ? { nodeId: targetNodeId } : {})
   });
@@ -116,7 +122,10 @@ async function presentEditorHandoff(
       { id, runId: context.runId, type: "editor_handoff", summary: "Editor control", payload, createdAt }
     ] });
   }
-  return { action, status: "user_action_available" as const, controlId: id, nextAction: editorHandoffInstructions[action] };
+  const identity = offer ? { datasetId: offer.suggestion.mapping.datasetId, contentHash: offer.suggestion.contentHash } : {};
+  if (offer?.report) return { action, ...identity, status: "file_preview_ready", controlId: id, preview: offer.report,
+    nextAction: "Check the full-source calculation. Use data.apply_file_branch with this controlId only for the requested empty KPI." };
+  return { action, ...identity, status: "user_action_available" as const, controlId: id, nextAction: editorHandoffInstructions[action] };
 }
 
 
@@ -137,6 +146,8 @@ const handoffPreparationTools = new Set([
   "project.get_node", "project.get_subtree", "scenario.list", "version.list", "data.list_sources"
 ]);
 
+const fileReviewReads = new Set(["data.inspect", "data.read_rows", "data.aggregate"]);
+
 export function pendingEditorHandoffFinalText(
   run: Pick<VdtAgentRunSnapshot, "runId" | "request" | "chatMessages" | "artifacts">,
   receipts: readonly AgentToolOperationReceiptV2[], locale: "en" | "ru" | undefined, verifiedAt: string
@@ -145,11 +156,16 @@ export function pendingEditorHandoffFinalText(
   const instruction = run.chatMessages?.filter(message => message.runId === run.runId && message.role === "user" && message.kind === "instruction" && message.createdAt <= verifiedAt).at(-1);
   if (!instruction) return undefined;
   const current = receipts.filter(receipt => receipt.state === "completed" && receipt.startedAt >= instruction.createdAt && receipt.updatedAt <= verifiedAt);
+  const request = run.request.input?.fileRequest;
+  let needsFileOffer = false;
+  let hasFileOffer = false;
   if (current.some(receipt => {
     if (EDITOR_HANDOFF_TOOL_NAMES.some(tool => tool === receipt.toolName)
       || receipt.toolName === "run.propose_outcome" || receipt.toolName === "run.request_finish") return false;
     const payload = receipt.replayResult?.payload;
-    return !handoffPreparationTools.has(receipt.toolName)
+    const previewRead = request?.intent === "build" && fileReviewReads.has(receipt.toolName);
+    if (previewRead) needsFileOffer = true;
+    return (!previewRead && !handoffPreparationTools.has(receipt.toolName))
       || !payload || typeof payload !== "object" || !("projectChanged" in payload) || payload.projectChanged !== false;
   })) return undefined;
   const actions = new Set<EditorHandoff["action"]>();
@@ -162,9 +178,13 @@ export function pendingEditorHandoffFinalText(
           && output && typeof output === "object" && "controlId" in output && output.controlId === entry.id;
       })) continue;
     const parsed = editorHandoffSchema.safeParse(entry.payload);
-    if (parsed.success) actions.add(parsed.data.action);
+    if (!parsed.success) continue;
+    if (parsed.data.action === "file_import" && parsed.data.suggestion?.mapping.datasetId === request?.datasetId) {
+      hasFileOffer = true;
+    }
+    actions.add(parsed.data.action);
   }
-  if (!actions.size) return undefined;
+  if (!actions.size || (needsFileOffer && !hasFileOffer)) return undefined;
   const russian = locale === "ru" || (locale === undefined && /[А-Яа-яЁё]/u.test(instruction.text ?? ""));
   const steps = [...actions].map(action => (russian ? russianNextActions : editorHandoffInstructions)[action]);
   return [russian ? "Действие ждёт вашего подтверждения в редакторе." : "The editor control is ready for your next action.", ...steps].join("\n");

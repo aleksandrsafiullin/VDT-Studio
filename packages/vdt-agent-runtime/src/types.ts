@@ -271,6 +271,8 @@ export interface VdtAgentStartInput {
   levelOfDetail?: "low" | "medium" | "high" | string | undefined;
   project?: VdtProject | undefined;
   selectedNodeId?: string | undefined;
+  /** A request references one source already attached to the open tree. Ownership is checked by the host. */
+  fileRequest?: { datasetId: string; intent: "ask" | "build"; targetNodeId?: string | undefined } | undefined;
   /** Host-resolved immutable content. Public start schema never accepts it. */
   skillSelection?: import("@vdt-studio/vdt-agent").SkillPin | undefined;
 }

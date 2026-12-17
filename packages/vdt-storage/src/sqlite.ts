@@ -671,6 +671,23 @@ export class SqliteVdtDatabase implements VdtDatabase {
     return row ? revisionFromRow(row) : null;
   }
 
+  /** Lookup by the unique (vdt_id, idempotency_key) index. A pending or
+   * rejected attempt cannot serve as evidence that a decision was applied. */
+  getCommittedRevisionByKey(projectId: string, vdtId: string, idempotencyKey: string): VdtRevisionRecord | null {
+    assertSafeId(projectId, "projectId");
+    assertSafeId(vdtId, "vdtId");
+    const row = this.db.prepare(`
+      SELECT r.* FROM revision_commit_attempts a
+      JOIN revision_commit_records c ON c.attempt_id = a.attempt_id AND c.revision_id = a.revision_id
+        AND c.project_id = a.project_id AND c.vdt_id = a.vdt_id AND c.idempotency_key = a.idempotency_key
+      JOIN vdt_revisions r ON r.id = c.revision_id AND r.vdt_id = c.vdt_id AND r.revision_no = c.revision_no
+      JOIN vdts v ON v.id = r.vdt_id AND v.project_id = c.project_id
+      WHERE a.vdt_id = ? AND a.idempotency_key = ? AND a.project_id = ?
+        AND a.operation = 'revision.commit' AND a.state = 'completed' AND c.state = 'committed'
+    `).get(vdtId, idempotencyKey, projectId) as Row | undefined;
+    return row ? revisionFromRow(row) : null;
+  }
+
   listVdtRevisions(vdtId: string): VdtRevisionRecord[] {
     assertSafeId(vdtId, "vdtId");
     return (this.db.prepare("SELECT * FROM vdt_revisions WHERE vdt_id = ? ORDER BY revision_no ASC").all(vdtId) as Row[])
@@ -1103,6 +1120,23 @@ export class SqliteVdtDatabase implements VdtDatabase {
   listAgentEvents(runId: string): AgentEventRecord[] {
     assertSafeId(runId, "agentRunId");
     return (this.db.prepare("SELECT * FROM agent_events WHERE run_id = ? ORDER BY seq ASC").all(runId) as Row[]).map(agentEventFromRow);
+  }
+
+  // Avoid deserializing all of a project's run snapshots or unrelated events.
+  listSourceEvents(projectId: string, vdtId: string, datasetId: string, contentHash: string): AgentEventRecord[] {
+    assertSafeId(projectId, "projectId");
+    assertSafeId(vdtId, "vdtId");
+    assertSafeId(datasetId, "datasetId");
+    const rows = this.db.prepare(`
+      SELECT e.* FROM agent_events e
+      JOIN agent_runs r ON r.id = e.run_id
+      JOIN vdts v ON v.id = r.vdt_id AND v.project_id = r.project_id
+      WHERE r.project_id = ? AND r.vdt_id = ? AND e.type = 'tool_call_completed'
+        AND json_extract(e.metadata_json, '$.fileOperation.datasetId') = ?
+        AND json_extract(e.metadata_json, '$.fileOperation.contentHash') = ?
+      ORDER BY e.created_at DESC, e.seq DESC, e.id DESC LIMIT 101
+    `).all(projectId, vdtId, datasetId, contentHash) as Row[];
+    return rows.map(agentEventFromRow);
   }
 
   createMutationProposal(input: Omit<MutationProposalRecord, "createdAt"> & { createdAt?: string | undefined }): MutationProposalRecord {

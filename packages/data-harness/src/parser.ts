@@ -114,13 +114,16 @@ function parseWorkbookDataset(input: ParserInput, limits: DataDiscoveryLimits): 
       const columnEncodings: NonNullable<DataTable["columnEncodings"]> = {};
       const xlsxDateColumns: NonNullable<DataTable["xlsxDateColumns"]> = [];
       const sourceDataRows = sourceRows.slice(hasHeader ? 1 : 0);
+      const literalTextColumns: string[] = [];
       for (const [columnIndex, column] of columns.entries()) {
         let durationCells = 0;
         let otherCells = 0;
         let dateCells = 0;
         let unambiguousDateCells = 0;
+        let literal = true;
         for (const row of sourceDataRows) {
           const cell = sheet[XLSX.utils.encode_cell({ r: sheetRange.s.r + row.matrixRowIndex, c: sheetRange.s.c + columnIndex })] as XLSX.CellObject | undefined;
+          if (cell && (typeof cell.v !== "string" || cell.v.replace(/ +/g, " ").replace(/^ | $/g, "") !== row.cells[columnIndex])) literal = false;
           if (!cell || cell.v === undefined || cell.v === null || cell.v === "") continue;
           if (!columnFormats[column] && cell.z) columnFormats[column] = String(cell.z);
           const format = String(cell.z ?? "General");
@@ -135,6 +138,7 @@ function parseWorkbookDataset(input: ParserInput, limits: DataDiscoveryLimits): 
             }
           } else otherCells += 1;
         }
+        if (literal) literalTextColumns.push(column);
         if (dateCells > 0) {
           columnEncodings[column] = "excel_datetime";
           if (workbook.bookType === "xlsx") {
@@ -153,6 +157,9 @@ function parseWorkbookDataset(input: ParserInput, limits: DataDiscoveryLimits): 
         tableId: `sheet_${index + 1}`,
         name: sheetName,
         columns,
+        sourceRows: sourceDataRows.slice(0, limits.maxRows).map(({ matrixRowIndex }) => sheetRange.s.r + matrixRowIndex + 1),
+        sourceColumns: columns.map((_, columnIndex) => sheetRange.s.c + columnIndex + 1),
+        literalTextColumns,
         rows: dataRows.slice(0, limits.maxRows).map((row) => rowToRecord(columns, row)),
         truncated: dataRows.length > limits.maxRows || first.length > limits.maxColumns,
         layoutIssue,

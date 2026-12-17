@@ -12,7 +12,7 @@ export interface EditorHandoffView {
 type HandoffEffect =
   | { kind: "skill_saved"; skillId: string; version: number }
   | { kind: "smart"; nodeId: string; durability: "stored" | "draft" }
-  | { kind: "file"; nodeId: string; changeSetId: string }
+  | { kind: "file"; nodeId: string; changeSetId: string; durability?: "stored" }
   | { kind: "portable_download"; format: "json" | "md" }
   | { kind: "workspace_opened"; projectId: string };
 
@@ -117,10 +117,10 @@ export class EditorHandoffController {
         if (!matchesOrigin(before) || !effectMatches(handoff, effect)) return false;
         if (effect.kind === "workspace_opened" ? after.projectId !== handoff.projectId
           : after.projectId !== origin.projectId || after.vdtId !== origin.vdtId) return false;
-        if (effect.kind === "file" || (effect.kind === "smart" && effect.durability === "draft")) {
+        if ((effect.kind === "file" && !effect.durability) || (effect.kind === "smart" && effect.durability === "draft")) {
           if (after.draftGeneration <= origin.draftGeneration || after.revisionId !== origin.revisionId) return false;
         }
-        if (effect.kind === "smart" && effect.durability === "stored"
+        if ((effect.kind === "smart" || effect.kind === "file") && effect.durability === "stored"
           && (!after.revisionId || after.revisionId === origin.revisionId || after.draftGeneration <= origin.draftGeneration)) return false;
         if ((effect.kind === "portable_download" || effect.kind === "skill_saved") && !matchesOrigin(after)) return false;
         set(effect);

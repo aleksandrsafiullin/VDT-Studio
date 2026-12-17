@@ -5,6 +5,10 @@ import { ArrowUp, ArrowUpRight, Check, ChevronDown, CircleAlert, History, Keyboa
 import { clsx } from "clsx";
 import { kpiCanonicalJson, type ChatStarterOutput, type VdtNode } from "@vdt-studio/vdt-core";
 import { Button } from "@/components/ui/button";
+import { Paperclip } from "lucide-react";
+import { ChatFileChooser, ComposerFileChip, useComposerSource } from "@/components/data-import/chat-file-source";
+import { FileBranchPanel, submitFileBranchReply } from "@/components/data-import/file-branch-panel";
+import { clearComposerSource, sourceRequestOptions } from "@/lib/composer-source";
 import { DataImportAttachmentButton } from "@/components/data-import/data-import-attachment-button";
 import { Field, SelectInput, TextArea, TextInput } from "@/components/ui/field";
 import { Panel, PanelCollapseTab, PanelToggleButton } from "@/components/ui/panel";
@@ -391,6 +395,10 @@ export function SetupRail({ starterPrompts, voiceSynthesis = null }: {
   const continueAgentRun = useVdtStudioStore((state) => state.continueAgentRun);
   const sendAgentApproval = useVdtStudioStore((state) => state.sendAgentApproval);
   const sendAgentInstruction = useVdtStudioStore((state) => state.sendAgentInstruction);
+  const [pickerScope, setPickerScope] = useState<string>();
+  const fileSource = useComposerSource(activeProjectId, activeVdtId);
+  const staleFileTarget = !!fileSource?.targetNodeId && fileSource.targetNodeId !== selectedNode?.id;
+  const effectiveOutcome = fileSource?.intent === "ask" ? "answer" : fileSource && chatOutcome === "answer" ? "" : chatOutcome;
   const continueFromSavedCopy = useVdtStudioStore((state) => state.continueFromSavedCopy);
   const hasSavedCopySource = useVdtStudioStore((state) => Boolean(state.workspace.draftRevisionBase?.expectedHead.activeRevisionId));
   const cancelGenerate = useVdtStudioStore((state) => state.cancelGenerate);
@@ -443,7 +451,7 @@ export function SetupRail({ starterPrompts, voiceSynthesis = null }: {
     !startPhase && !stopping && !waitingForCleanup &&
     !voice.active &&
     instructionText.trim().length > 0 &&
-    (reply ? Boolean(reply.payload) : canUseConfiguredRuntime) &&
+    !staleFileTarget && (reply ? Boolean(reply.payload) : canUseConfiguredRuntime) &&
     (!isGenerating || Boolean(generateActivity));
   const canStartNewChat = Boolean(generateActivity) && !startPhase;
   const hasRetryableError = Boolean(generateActivity?.retryableError);
@@ -856,6 +864,8 @@ ${text}` : text),
   }, [researchRunId]);
 
   async function submitAgentInstruction(spoken?: string, spokenContinuation?: boolean): Promise<boolean> {
+    if (spoken === undefined && submitFileBranchReply(instructionText)) { setInstructionText(""); return true; }
+    if (staleFileTarget || (fileSource && (spokenContinuation ?? canContinueCurrentAgentRun))) return false;
     const live = useVdtStudioStore.getState();
     if (live.agentStartPending || stopping || waitingForCleanup || live.workspace.activeProjectId !== activeProjectId
       || live.workspace.activeVdtId !== activeVdtId || live.generateActivity?.runId !== generateActivity?.runId
@@ -870,11 +880,13 @@ ${text}` : text),
       const accepted = await startAgentRun(text, {
         researchMode: applePreview ? "off" : researchMode,
         ...(spoken === undefined && adaptiveRequested ? { adaptiveReasoning: true } : {}),
-        ...(chatOutcome ? { outcome: chatOutcome } : { outcomeSelection: "automatic" }),
-        ...(shouldContinue ? { mode: "continue_project", includeCurrentProject: true } : {}),
+        ...(effectiveOutcome ? { outcome: effectiveOutcome } : { outcomeSelection: "automatic" }),
+        ...(fileSource ? sourceRequestOptions(fileSource) : {}),
+        ...(shouldContinue || fileSource?.targetNodeId || fileSource?.intent === "ask" ? { mode: "continue_project", includeCurrentProject: true } : {}),
         ...(shouldContinue ? { selectedNodeId: selectedNode?.id ?? null } : {})
       });
       if (accepted) {
+        if (fileSource) clearComposerSource(fileSource);
         if (spoken === undefined) setInstructionText(previous => previous.trim() === text ? "" : previous);
         setChatOutcome("");
         setAdaptiveRequested(false);
@@ -1050,6 +1062,7 @@ ${text}` : text),
               <StructuralOutcome verifiedProject={verifiedProject} currentProject={project} onSelectNode={selectMeasurement} />
             )}
 
+            <FileBranchPanel />
             {pendingChangeSet ? (
               <div className={clsx("mt-3 border border-neutral-200 bg-white p-3", styles.actionCard)} data-testid="agent-patch-ready">
                 <div className="text-xs font-semibold uppercase tracking-normal text-neutral-700">Patch ready</div>
@@ -1095,6 +1108,9 @@ ${text}` : text),
           </div>
         </section>
 
+        {pickerScope === draftScope && activeProjectId && activeVdtId && !canContinueCurrentAgentRun
+          ? <ChatFileChooser key={draftScope} projectId={activeProjectId} vdtId={activeVdtId}
+              close={() => { setPickerScope(undefined); instructionInputRef.current?.focus(); }} /> : null}
         <div className={styles.composerDock}>
         <form
           ref={composerRef}
@@ -1105,6 +1121,7 @@ ${text}` : text),
             void submitAgentInstruction();
           }}
         >
+          {fileSource ? <ComposerFileChip source={fileSource} selected={selectedNode} disabled={Boolean(startPhase)} /> : null}
           <SelectedKpiContext node={selectedNode} onClear={() => {
             clearAgentKpiContext();
             instructionInputRef.current?.focus();
@@ -1159,12 +1176,12 @@ ${text}` : text),
           <label className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 px-2 pb-1 text-xs text-muted">
             <span className="shrink-0">Chat outcome</span>
             <SelectInput className="h-8 min-w-[8.5rem] flex-1 !px-1.5 !py-0 !text-xs"
-              disabled={outcomeLocked || isGenerating || Boolean(startPhase)}
-              value={outcomeLocked ? activeRun?.request.outcome ?? "" : chatOutcome}
+              disabled={outcomeLocked || isGenerating || Boolean(startPhase) || fileSource?.intent === "ask"}
+              value={outcomeLocked ? activeRun?.request.outcome ?? "" : effectiveOutcome}
               onChange={(event) => setChatOutcome(event.target.value as ChatOutcome | "")}
               data-testid="agent-chat-outcome">
               <option value="">Automatic</option>
-              <option value="answer">Answer</option>
+              <option value="answer" disabled={fileSource?.intent === "build"}>Answer</option>
               <option value="structural_model">Build structure</option>
               <option value="calculated_baseline">Calculate baseline</option>
             </SelectInput>
@@ -1205,7 +1222,11 @@ ${text}` : text),
                 {contextMenuOpen ? (
                   <div id="agent-context-menu" className={styles.contextPopover} role="group" aria-label="Add context">
                     <p className={styles.sectionLabel}>Add to your conversation</p>
-                    <DataImportAttachmentButton className={clsx(styles.menuItem)} label="Attach a file" onAttach={() => {
+                    <button type="button" className={styles.menuItem} disabled={!activeProjectId || !activeVdtId || canContinueCurrentAgentRun || Boolean(startPhase)}
+                      data-testid="agent-attach-source" onClick={() => { setContextMenuOpen(false); setPickerScope(draftScope); }}>
+                      <Paperclip size={16} aria-hidden="true" />Attach a file to chat
+                    </button>
+                    <DataImportAttachmentButton className={clsx(styles.menuItem)} label="Map a file to a KPI" onAttach={() => {
                       setContextMenuOpen(false);
                       contextMenuButtonRef.current?.focus();
                     }} />

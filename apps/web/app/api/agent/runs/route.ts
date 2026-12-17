@@ -40,6 +40,8 @@ import {
 import { openAgentRunPersistenceDatabase } from "./persistence";
 import { bindStartConversation, presentConversation } from "./conversation-context";
 import { compactPublicAgentSnapshot } from "./public-snapshot";
+import { readDataOwner, requireLocalFileRequest } from "../../data/request-context";
+import { listDatasetFiles } from "../../data/store";
 import { pinAvailableSkill, resolveVdtSkill } from "@vdt-studio/vdt-agent";
 import { preliminarySkillContext, requireStoredVdtScope } from "../../skills/service";
 import { bindUserInstructions } from "./personalisation";
@@ -179,6 +181,21 @@ async function admitStart(request: Request, receipt?: { id: string; runId: strin
       );
     }
     const workspace = resolved.request.workspace;
+    const file = resolved.request.input.fileRequest;
+    if (file) {
+      requireLocalFileRequest(request);
+      if (!workspace?.vdtId || (!resolved.request.outcome && !resolved.request.outcomeSelection)
+        || (file.intent === "ask" && resolved.request.outcome !== "answer")) {
+        return jsonError("Choose a stored VDT and a supported chat mode for this source.", 409, "FILE_REQUEST_SCOPE");
+      }
+      const files = await listDatasetFiles(readDataOwner({ projectId: workspace.projectId, vdtId: workspace.vdtId })!);
+      if (!files.some(source => source.datasetId === file.datasetId)) {
+        return jsonError("The file is no longer attached to this VDT. Choose it again from project files.", 409, "FILE_SOURCE_DETACHED");
+      }
+      if (file.targetNodeId && !resolved.request.input.project?.graph.nodes.some(node => node.id === file.targetNodeId)) {
+        return jsonError("The selected KPI is no longer in this VDT. Confirm the target again.", 409, "FILE_TARGET_CHANGED");
+      }
+    }
     const projectScope = workspace?.vdtId
       ? requireStoredVdtScope(workspace.projectId, workspace.vdtId).project
       : workspace ?? {};

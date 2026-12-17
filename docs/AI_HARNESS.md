@@ -1342,6 +1342,17 @@ Therefore search results may inform a draft but must not be represented as an au
 
 ## Data-Agent Prototype
 
+The local chat can bind an attached dataset to a single request. Read-only
+discussion requires source inspection. For construction the model can use
+`data.open_file_import` to propose a scoped mapping. A new branch can be
+materialized by `data.apply_file_branch` from the exact host preview. Occupied
+targets require [a separate user decision](implementation/VDT_FILES_BRANCH_RECONCILIATION_2026-12-17.md).
+Column names and cell contents are evidence only. Scope, grouping, units and
+date choices require review when unresolved. A classification can cover only
+observed labels. The local reviewer can edit groups, including causes omitted
+from model samples. The full list of local assignments stays out of the
+discovery prompt.
+
 `packages/data-harness` contains a separate experimental decision loop for raw-data discovery. The file workflow passes the configured provider through `createManagedAwareAiProvider`; the data-agent allowlist does not include the main skill or research tools. Incoming-KPI discovery accepts bounded semantic mapping suggestions, then requires explicit table/category/additive-value-unit/normalization confirmation and answers to any provider clarification questions. Provider output cannot calculate or silently accept the partition. Structured review edits and final staging reload retained project-owned source bytes, verify their SHA-256 and deterministically rebuild the complete hierarchy without another provider call by default. Unresolved questions, invalid rows, incomplete coverage and depth/node limits block staging. The additive compiler accepts numeric values, durations or explicit start/end timestamps; arbitrary ratios and joins remain out of scope. A reporting period labels the full extract and denominator rather than filtering rows. Generated KPI Descriptions record source and calculation provenance; the result still enters the normal change preview.
 
 The three data task contracts (`data-agent-decision-v1`, `analyze-raw-dataset-v1`, `review-dataset-proposal-v1`) share a canonical model-bridge contract. Managed CLI execution uses that registry rather than accepting a request-supplied schema override. Its closed decision union preserves each allowlisted tool's typed arguments and the complete final analysis; the analysis/review contract includes the incoming mapping proposal. Unknown mapping decisions are nullable only in the strict model response and are removed only when they correspond to known optional fields in the selected `type`/`toolName`/`mode` branch. Required nulls, null array items and unknown/human fields remain validation failures. Provider output cannot set `confirmed` or `clarificationAnswers`; only the user's structured review supplies those. Enum values, integer limits/offsets, nonempty strings and positive denominators are checked canonically for these three tasks. Other task contracts retain their existing validation/projection behavior.

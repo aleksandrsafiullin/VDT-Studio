@@ -2,6 +2,37 @@
 
 ## Project file library
 
+### Using a source with a method
+
+Choose discussion, tree construction or a specific KPI. A discussion can
+inspect the retained source without editing the tree. For a new tree the
+selected method supplies the surrounding calculation. Reserve the named
+branch for the chosen file. When the user wants only unplanned downtime,
+select that type before grouping by cause. Leave planned time and productivity
+alone. For an accounting statement, agree which entries count as revenue,
+preserve the source signs and show excluded transactions.
+
+For an occupied KPI, an [explicit review](implementation/VDT_FILES_BRANCH_RECONCILIATION_2026-12-17.md)
+compares the current branch with a detached preview. Confirm replacement,
+retention at zero or a mapping to existing inputs. Shared consumers and
+stale decisions block unsafe changes. [Classification and date selection](implementation/VDT_FILE_MAPPING_2026-12-17.md)
+are replayed locally against complete rows. No inferred group authorizes
+publication. Keep the original analysis and a bounded history of recalculations.
+
+The local file API also supports these operations on a retained dataset.
+
+| Endpoint under `/api/data/files/<datasetId>` | Result |
+| --- | --- |
+| `GET inspect` | Source tables, paged rows, associations and optional saved KPI comparison |
+| `GET history` | Bounded review history and recorded operations for the selected revision and tree |
+| `GET verification` | Supported XLSX copy with linked calculation, saved baseline and difference |
+
+See [inspection and navigation](implementation/VDT_FILE_INSPECTION_2026-12-17.md)
+and [Excel verification](implementation/VDT_FILE_VERIFICATION_2026-12-17.md)
+for identity checks, row selection and workbook limits.
+
+### Retention and attachment
+
 Implemented for the trusted local alpha: **Project → Files** accepts multiple uploads before any VDT exists and lists client files with original name, editable library label, size, upload date and attached trees. Search, tree filtering, original download, attach/detach and archive/restore are available. The editor **Files** dialog opens **This VDT** and **Add from project** views. One source can serve multiple trees within its owning project; selecting a source never copies or rewrites its payload. Arbitrary files may be retained, but the incoming-KPI chooser offers only the structured formats listed below. Unsupported files remain download-only.
 
 For a portable model snapshot, **Import JSON** in the project workspace accepts a user-selected VDT file up to 4 MiB. It reviews the model before creating a new VDT. The new model and its named versions retain materialized values and source notes. Imported external bindings and private catalog pointers are detached before saving. Use **Files** to attach sources to the new VDT.
@@ -51,7 +82,7 @@ Raw-data discovery is **experimental and local-only**. It prepares bounded scala
 
 The current checkout parses supported files, profiles rows and accepts provider-assisted table, category and additive value suggestions. The selected KPI's **From file** workflow can build a complete hierarchy from ordered category columns, using additive numeric values in a confirmed KPI-compatible unit, a numeric duration or explicit start/end timestamp columns. Required mapping, format, period, denominator and model clarification decisions block staging. The local deterministic compiler reads the complete retained source, calculates each category Baseline and records its provenance in the generated KPI's Description.
 
-The formula engine reads materialized Baselines. Joins, automatic refresh, reconciliation and recurring calculations remain unimplemented. Truncated tables, invalid numeric/duration rows, incomplete partitions and hierarchies above the configured limits block a partial breakdown.
+The formula engine reads materialized Baselines. Joins, automatic refresh and recurring calculations remain unimplemented. Truncated tables, invalid numeric/duration rows, incomplete partitions and hierarchies above the configured limits block a partial breakdown.
 
 Chat can open the same **Create incoming KPIs from file** review through **Choose source for [KPI]**. The user chooses a local file or a retained project source, reviews the mapping and stages the result for explicit **Apply**. A KPI named in the handoff stays pinned. Without a named KPI, the button uses the current selection or the root. The chooser uses the same scope, validation and provenance as **From file**. Archive and restore remain in project **Files**, and original downloads use the file controls.
 
@@ -59,16 +90,18 @@ Do not use current import results for operational KPI decisions.
 
 ## Current Flow
 
-1. Select an undecomposed KPI, choose **From file**, then upload a supported extract or choose a retained source from the entire project. The composer attachment remains another entry point. Selection saves/attaches the source before analysis.
+1. Select a KPI, choose **From file**, then upload a supported extract or choose a retained source from the entire project. The composer attachment remains another entry point. Selection saves/attaches the source before analysis.
 2. `POST /api/data/files` requires the SQLite workspace `projectId` and accepts an optional actual `vdtId` (the builder supplies it). It verifies the project and any tree relationship, then stores immutable bytes, the original filename and SHA-256 metadata inside the owning project's `files/<datasetId>/` directory. All data routes require an explicitly trusted `desktop` or `development_web` application mode; hosted mode fails closed. File requests reject foreign supplied browser origins and cross-site markers.
 3. `POST /api/data/discovery/runs` verifies the source owner/hash, the original graph snapshot identity against the selected VDT record's stored active revision, and the selected target. Workspace project ID, VDT record ID and graph snapshot ID remain separate; imported graph IDs are preserved. It retains the initial project basis and performs bounded full-byte parsing and profiling. Choose **Analyze file locally** to review deterministic mappings without a provider, credentials or network access. **Analyze with AI** requests semantic review from the configured provider and retains the same explicit mapping confirmation and staging requirements. A missing OpenAI API key or an unreachable provider stops that AI attempt and leaves the retained source available for explicit local analysis.
-4. The review shows the selected table, ordered category columns, additive calculation, complete hierarchy, row coverage and unresolved decisions. Confirm a numeric value column and its compatible KPI unit, a duration column/unit, or start/end columns with an explicit date format and timezone policy. For per-day values, confirm the inclusive reporting period, denominator and calendar-day, operating-day or entity-day basis, including zero-event days. The reporting period labels the entire supplied extract and defines the denominator; it is not an implicit row filter. Supply a period-specific extract; timestamp consistency checks may reject events outside the declared period.
-5. Structured mapping edits reload the immutable full source and rebuild the hierarchy deterministically. Metadata-only edits cannot answer required mapping or model clarification questions. Empty categories require an explicit Unspecified-category decision; invalid or ambiguous numeric values/durations are never silently excluded.
+4. The review shows the selected table, ordered category columns, additive calculation, complete hierarchy, row coverage and unresolved decisions. Confirm a numeric value column and its compatible KPI unit, a duration column/unit, or start/end columns with an explicit date format and timezone policy. For per-day values, confirm the inclusive reporting period, denominator and calendar-day, operating-day or entity-day basis, including zero-event days. When event dates are available, select a date column and format or review the timestamp basis. Filter the source rows to the inclusive period before computing totals. Confirm interpretations that would change event membership.
+5. Use **Rows to include** to narrow a mixed table to one exact value, or leave **All rows** selected. Structured mapping edits reload the immutable full source and rebuild the hierarchy deterministically. Metadata-only edits cannot answer required mapping or model clarification questions. Empty categories require an explicit Unspecified-category decision; invalid or ambiguous values in selected rows block staging.
 6. A complete partition may contain at most four category levels and 200 generated KPI nodes. Limits block the whole proposal instead of omitting extra categories. Each parent sums its immediate children, and the selected target sums the first layer.
 7. Every generated KPI Description records the original file, retained dataset reference/hash, source table/columns, category path, calculation, reporting period and row coverage. Values, mapping evidence and `valueSource` retain the same source lineage.
 8. Staging reloads and checks the source again, validates current semantic target/child state against the analysis basis, re-executes the deterministic incoming breakdown and rejects unresolved questions or incomplete coverage. In the chat's **Patch ready** block, **Apply** updates the editor and **Discard** clears the preview. Return to the project workspace to save the edited tree. Apply failures remain visible in the chat. Staging opens the chat panel without changing the inspector tab. Moving a card does not invalidate the semantic basis.
 
-For event logs, use **Unique event ID** to select the column that the source guarantees is unique for each event. A single header such as `event_id` is suggested for review. The compiler checks every retained row for blank or repeated IDs after trimming surrounding whitespace. The review names repeated IDs and shows representative one-based data row positions. A blank or repeated ID blocks staging, including when rows with the same ID disagree. Resolve those records with the source owner and upload the corrected extract. Imports without a unique event ID continue to aggregate each source row.
+For example, choose **Type** equal to **Unplanned** and **Reason** as the category level. Matching is case-sensitive and trims surrounding whitespace. The value must be nonblank and match at least one row. The preview counts included and excluded rows against the original table. Each generated node retains the filter in its mapping and calculation description. Changing the worksheet clears the filter. Changing the filter requires a new preview. Only the user can apply this filter. A model suggestion cannot narrow the source.
+
+For event logs, use **Unique event ID** to select the column that the source guarantees is unique for each event. A single header such as `event_id` is suggested for review. The compiler checks every retained row for blank or repeated IDs after trimming surrounding whitespace, including rows outside the filter. The review names repeated IDs and shows representative one-based data row positions. A blank or repeated ID blocks staging, including when rows with the same ID disagree. Resolve those records with the source owner and upload the corrected extract. Imports without a unique event ID aggregate each selected row.
 
 Provider-assisted discovery uses the same three canonical data-task contracts in the managed CLI runtime and data harness. Strict response schemas put the decision union inside the root object's decision field, as required by Codex. The transport unwraps it before canonical validation of the chosen tool and its arguments. Incoming mapping proposals can supply observed columns and duration settings. Human review owns event identity, the decision to include blank categories, mapping confirmation and clarification answers. Canonical data validation rejects malformed enum values, fractional timezone offsets/tool limits and nonpositive denominators before the deterministic compiler. Synthetic fake-CLI transport tests establish the contract only.
 

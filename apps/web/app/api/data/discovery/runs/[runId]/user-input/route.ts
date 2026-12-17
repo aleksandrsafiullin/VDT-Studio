@@ -5,7 +5,8 @@ import {
 import type { SemanticLogicalType } from "@vdt-studio/vdt-core";
 import { jsonError, readJsonObject } from "../../../../../vdt/storage-response";
 import { checkAnalysisCancellation, DataApiError, withRetainedDatasetForAnalysis, readDiscoveryRun, requireDataId, saveDiscoveryRun } from "../../../../store";
-import { assertRetainedAppleKpiScope, dataApiErrorResponse, readDataOwner, readIncomingKpiOptions, reviewProject } from "../../../../request-context";
+import { assertRetainedAppleKpiScope, dataApiErrorResponse, readDataOwner, readIncomingKpiOptions, readProject, reviewProject } from "../../../../request-context";
+import { beginBranchReview, publishCurrentBranchReview } from "../../../../file-branch-review";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -36,11 +37,15 @@ export async function POST(request: Request, { params }: { params: Promise<{ run
     return await withRetainedDatasetForAnalysis(snapshot.datasetId, owner, request.signal, async (file) => {
       if (!file || file.metadata.contentHash !== snapshot.file.contentHash) throw new DataApiError("The retained source does not match this discovery run.", 409, "DATA_SOURCE_INTEGRITY_FAILED");
       const project = await reviewProject(snapshot, owner, body.project);
-      const next = await reanalyzeDiscoveryWithUserEdits({ datasetId: snapshot.datasetId, file: file.metadata, bytes: file.bytes, project, signal: request.signal, entryContext: snapshot.entryContext }, snapshot, edits);
+      const branch = beginBranchReview(project, owner, snapshot.entryContext, snapshot,
+        body.project === undefined ? undefined : readProject(body.project, owner));
+      const next = await reanalyzeDiscoveryWithUserEdits({ datasetId: snapshot.datasetId, file: file.metadata, bytes: file.bytes, project: branch?.detached ?? project, signal: request.signal, entryContext: snapshot.entryContext }, snapshot, edits);
+      branch?.finish(next);
       if (owner) { next.workspaceProjectId = owner.projectId; next.vdtId = owner.vdtId; }
       checkAnalysisCancellation(request.signal);
       assertRetainedAppleKpiScope(snapshot, owner, project);
-      await saveDiscoveryRun(next, owner);
+      if (branch) await publishCurrentBranchReview(snapshot, owner, request.signal, () => saveDiscoveryRun(next, owner));
+      else await saveDiscoveryRun(next, owner);
       assertRetainedAppleKpiScope(snapshot, owner, project);
       return Response.json({ ok: true, snapshot: next });
     });

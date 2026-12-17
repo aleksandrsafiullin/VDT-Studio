@@ -6,6 +6,51 @@ import type { AgentToolContext } from "./tool-registry";
 
 const timestamp = "2026-06-29T00:00:00.000Z";
 
+describe("retained source on later agent turns", () => {
+  function openRetainedTree(datasetId?: string) {
+    const initial = createMutationContext();
+    const root = initial.builder.getProject().rootNodeId;
+    initial.builder.addDriver({ parentNodeId: root, nodeId: "time", name: "Time", baselineValue: 24 });
+    initial.builder.addDriver({ parentNodeId: root, nodeId: "lost", name: "Downtime" });
+    initial.builder.addDriver({ parentNodeId: "lost", nodeId: "stop", name: "Stop", baselineValue: 2 });
+    initial.builder.setFormula({ nodeId: "lost", formula: "stop" });
+    initial.builder.setFormula({ nodeId: root, formula: "time - lost" });
+    const project = initial.builder.getProject();
+    project.graph.nodes.find(node => node.id === "stop")!.dataMapping = {
+      sourceId: "original", field: "hours", incomingKpi: {
+        schemaVersion: "incoming_kpi_lineage.v1", datasetId: "original", contentHash: "sha256:" + "a".repeat(64),
+        tableId: "sheet_1", targetNodeId: "lost", path: [{ column: "cause", value: "Stop" }],
+        duration: { mode: "column", column: "hours", unit: "hours" }, normalization: { mode: "period_total" },
+        factor: 1, denominator: 1, unit: "hours", rowCount: 1, totalRows: 1
+      }
+    };
+    const builder = new VdtBuilderSession({ project });
+    const context = { ...initial.context, builder };
+    const input = { project, ...(datasetId ? { fileRequest: { datasetId, intent: "build" as const } } : {}) };
+    context.updateRun({ builder, draftProject: project, request: { ...context.getRun().request, mode: "continue_project", input } });
+    return { context, project, builder };
+  }
+
+  it.each([undefined, "different", "original"])("keeps the bound partition with attachment %s", datasetId => {
+    const { context, project, builder } = openRetainedTree(datasetId);
+    for (const update of [
+      { nodeId: "stop", patch: { baselineValue: 0 } },
+      { nodeId: "lost", patch: { formula: "2 * stop" } }
+    ]) {
+      const changes = changeSet("rewrite", []);
+      changes.updates.push({ id: "rewrite", ...update });
+      expect(() => proposeAndMaybeApplyMutation(context, { changeSet: changes, title: "Edit", summary: "Edit" }))
+        .toThrowError(expect.objectContaining({ code: "FILE_BRANCH_REVIEW_REQUIRED" }));
+    }
+    expect(builder.getProject()).toEqual(project);
+    const sibling = changeSet("calendar", []);
+    sibling.updates.push({ id: "calendar", nodeId: "time", patch: { baselineValue: 48 } });
+    proposeAndMaybeApplyMutation(context, { changeSet: sibling, title: "Calendar", summary: "Change time" });
+    if (context.getRun().pendingMutationProposal) applyPendingMutationProposal(context);
+    expect(builder.getProject().graph.nodes.find(node => node.id === "time")?.baselineValue).toBe(48);
+  });
+});
+
 describe("deleting existing nodes with automatic patches", () => {
   function deletionFixture() {
     const { builder, context } = createMutationContext({ autoApplyPatches: true });

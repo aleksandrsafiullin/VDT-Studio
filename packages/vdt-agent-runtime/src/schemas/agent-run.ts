@@ -39,6 +39,9 @@ const agentStartRequestCommonShape = {
       z.union([z.enum(["low", "medium", "high"]), boundedString(40)]).optional()
     ),
     project: z.unknown().optional(),
+    fileRequest: z.object({
+      datasetId: safeId(), intent: z.enum(["ask", "build"]), targetNodeId: optionalBoundedString(160)
+    }).strict().optional(),
     selectedNodeId: optionalBoundedString(160)
   }),
   workspace: z.object({

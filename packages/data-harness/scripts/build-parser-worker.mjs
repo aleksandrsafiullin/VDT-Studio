@@ -10,7 +10,7 @@ const requireCli = createRequire(resolve(root, "packages/cli/package.json"));
 const { build } = requireCli("esbuild");
 const output = resolve(root, "packages/data-harness/src/parser-worker.cjs");
 const manifestPath = resolve(root, "packages/data-harness/src/parser-worker.manifest.json");
-const sourcePaths = ["parser-worker-entry.ts", "parser.ts", "parser-primitives.ts", "parser-limits.ts", "workbook-preflight.ts"];
+const sourcePaths = ["parser-worker-entry.ts", "parser.ts", "parser-primitives.ts", "parser-limits.ts", "workbook-preflight.ts", "verification-archive.ts"];
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const result = await build({
   absWorkingDir: root,

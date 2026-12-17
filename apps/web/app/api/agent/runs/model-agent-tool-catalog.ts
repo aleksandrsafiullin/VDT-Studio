@@ -32,6 +32,7 @@ export const TARGET_MODEL_AGENT_TOOLS = [
   "data.read_rows",
   "data.write_inputs",
   "data.open_file_import",
+  "data.apply_file_branch",
   "vdt.open_suggested_kpis",
   "vdt.create_draft",
   "vdt.set_decomposition_plan",
@@ -83,7 +84,7 @@ export const TARGET_MODEL_AGENT_TOOLS = [
 ] as const;
 
 const describeInput = z.object({ toolNames: z.array(z.string().min(1).max(160)).min(1).max(6) }).strict();
-const MAX_TOOL_SUMMARY_LENGTH = 48;
+const MAX_TOOL_SUMMARY_LENGTH = 42;
 const describeSpec = {
   name: "tools.describe",
   description: "Read exact argument schemas for 1-6 tools from this catalog before using a tool whose schema is not in context.",
@@ -125,10 +126,16 @@ export function modelAgentToolCatalog(tools: ToolRegistry) {
     const summary = spec.description.length > MAX_TOOL_SUMMARY_LENGTH
       ? `${spec.description.slice(0, MAX_TOOL_SUMMARY_LENGTH - 3).trimEnd()}...`
       : spec.description;
+    // Draft-07 is shared by the catalog. Keep every constraint and enum,
+    // without repeating the schema identifier on each entry.
+    const schema = { ...spec.inputJsonSchema as Record<string, unknown> };
+    delete schema.$schema;
+    const { requiresDraftProject, ...common } = spec;
     return {
-      ...spec,
+      ...common,
+      ...(requiresDraftProject ? { requiresDraftProject } : {}),
       description: summary,
-      inputJsonSchema: spec.inputJsonSchema
+      inputJsonSchema: schema
     };
   };
   return TARGET_MODEL_AGENT_TOOLS.map((name) => {

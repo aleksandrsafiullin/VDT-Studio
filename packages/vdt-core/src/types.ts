@@ -494,7 +494,40 @@ export interface VdtDataSource {
   semanticModel?: VdtSemanticDatasetModel | undefined;
 }
 
+/** Replay contract for a materialized, reviewed incoming KPI. Raw rows remain in the immutable source. */
+export interface VdtIncomingKpiLineage {
+  schemaVersion: "incoming_kpi_lineage.v1";
+  datasetId: string;
+  contentHash: string;
+  tableId: string;
+  targetNodeId: string;
+  /** In a reviewed classification the first path element is the derived group. */
+  path: Array<{ column: string; value: string }>;
+  rowFilter?: { column: string; value: string } | undefined;
+  dateColumn?: string | undefined;
+  dateFormat?: "iso" | "excel_serial" | "dmy" | "mdy" | undefined;
+  excelDateSystem?: "1900" | "1904" | undefined;
+  missingCategoryPolicy?: "include_unknown" | undefined;
+  period?: { start: string; end: string } | undefined;
+  classification?: { column: string; entries: Array<{ value: string; group: string }> } | undefined;
+  eventIdColumn?: string | undefined;
+  duration:
+    | { mode: "column"; column: string; unit: "seconds" | "minutes" | "hours" | "days" | "target" }
+    | { mode: "timestamps"; startColumn: string; endColumn: string; format?: "iso" | "excel_serial" | "dmy" | "mdy" | undefined; timezoneOffsetMinutes?: number | undefined };
+  numberFormat?: "decimal_dot" | "decimal_comma" | undefined;
+  normalization:
+    | { mode: "period_total" }
+    | { mode: "per_day"; basis: "calendar_days" | "operating_days" | "entity_days"; denominator?: number | undefined };
+  /** Raw numeric sum (or timestamp differences in hours) × factor ÷ denominator. */
+  factor: number;
+  denominator: number;
+  unit: string;
+  rowCount: number;
+  totalRows: number;
+}
+
 export interface VdtDataMapping {
+  incomingKpi?: VdtIncomingKpiLineage | undefined;
   sourceId: string;
   tableId?: string | undefined;
   field: string;

@@ -5,6 +5,7 @@ import { z, ZodError } from "zod";
 import {
   AgentToolError, agentOutcomeSchema, type AgentChatMessage, type ToolRegistry, type VdtAgentStartRequest
 } from "@vdt-studio/vdt-agent-runtime";
+import { fileTargetState } from "@/lib/agent-file-branch";
 import { openVdtStorageDatabase } from "../../vdt/storage-database";
 import { toProviderJsonSchema } from "./provider-json-schema";
 import { quickEditGroup } from "./quick-edit-group";
@@ -74,6 +75,16 @@ export function registerOutcomeAdmission(tools: ToolRegistry): void {
       if (!citedSource) {
         throw new AgentToolError("OUTCOME_QUOTE_UNVERIFIED", "Quote the original request or a submitted answer, or ask the user what they want to accomplish.");
       }
+      if (state.request.input.fileRequest?.intent === "build" && proposal.outcome === "answer"
+        && fileTargetState(state.request.input) === "empty") {
+        throw new AgentToolError("OUTCOME_SCOPE_MISMATCH",
+          "The user selected a file to build this tree. Use a writable outcome, or ask for the missing measurement scope.");
+      }
+      if (state.request.input.fileRequest?.intent === "build" && proposal.outcome !== "answer"
+        && fileTargetState(state.request.input) === "occupied") {
+        throw new AgentToolError("OUTCOME_SCOPE_MISMATCH",
+          "The selected KPI already has a value or decomposition. Offer an answer with the editor comparison before any change.");
+      }
       if ((state.request.mode === "review_project" && proposal.outcome !== "answer")
         || (state.request.mode === "deepen_node" && proposal.outcome === "answer")) {
         throw new AgentToolError("OUTCOME_SCOPE_MISMATCH", "The proposed goal is outside this run's workspace operation. Confirm the requested deliverable.");
@@ -86,7 +97,7 @@ export function registerOutcomeAdmission(tools: ToolRegistry): void {
       const versionName = artifact?.versionName ?? undefined;
       const instruction = currentMessages.filter(message => message.role === "user" && message.kind === "instruction").at(-1);
       const currentInstruction = instruction?.text ?? "";
-      if (state.request.mode === "continue_project" && workspace?.vdtId
+      if (!state.request.input.fileRequest && state.request.mode === "continue_project" && workspace?.vdtId
         && artifactProject && !Object.keys(state.answers).length && !state.manualChanges.length) {
         const edit = quickEditCandidate(currentInstruction, artifactProject, artifactProject, state.request.input.activeScenarioId);
         const group = !edit && quickEditGroup(currentInstruction, artifactProject, artifactProject, state.request.input.activeScenarioId);

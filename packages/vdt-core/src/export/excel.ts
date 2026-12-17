@@ -326,6 +326,9 @@ function resolvedFormula(expression: FormulaExpression, resolve: (id: string) =>
     : `IF(${variadicCall("AND", references.map((id) => `ISNUMBER(${resolve(id)})`))},${formula},NA())`;
 }
 
+/** Shared guarded AST translator for verification sheets with a different row layout. */
+export { resolvedFormula as excelFormulaForReferences };
+
 function guardedFormula(expression: FormulaExpression, mapping: Record<string, ExcelNodeCells>, potential: boolean) {
   return resolvedFormula(expression, (id) => {
     const cell = mapping[id];

@@ -40,6 +40,39 @@ describe("chat file import handoff", () => {
     }));
   });
 
+  it("carries the exact filter and source to comparison without confirming or applying a mapping", () => {
+    const events = new EventTarget();
+    const listener = vi.fn();
+    vi.stubGlobal("window", events);
+    events.addEventListener(FILE_IMPORT_REQUEST_EVENT, listener);
+    const rowFilter = { column: "Тип", value: "Внеплановые" };
+    const button = FileImportHandoffButton({ nodeId: "pinned", suggestion: {
+      existing: true, contentHash: "source-hash", mapping: {
+        datasetId: "journal", nodeId: "pinned", categoryColumns: ["Причина"], tableId: "table_1",
+        valueColumn: "Минуты", unit: "minutes", rowFilter, basis: "period_total", explanation: "Только внеплановые"
+      }
+    } });
+    expect(listener).not.toHaveBeenCalled();
+    button.props.onClick();
+    expect(listener).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      detail: expect.objectContaining({ targetNodeId: "pinned", suggestion: {
+        datasetId: "journal", explanation: "Только внеплановые", proposedOptions: {
+          rowFilter, categoryColumns: ["Причина"], tableId: "table_1", confirmed: false,
+          duration: { mode: "column", column: "Минуты", unit: "minutes" }, normalization: { mode: "period_total" }
+        }
+      } })
+    }));
+  });
+
+  it("shows the host calculation without another import action for a fresh preview", () => {
+    const view = FileImportHandoffButton({ nodeId: "root", suggestion: {
+      existing: false, contentHash: "source-hash", mapping: { nodeId: "root", datasetId: "ledger" },
+      preview: { revision: 2, digest: "1".repeat(64), summary: "4/6 · 230 ₸" }
+    } });
+    expect(view.props.children).toBe("4/6 · 230 ₸");
+    expect(view.props.onClick).toBeUndefined();
+  });
+
   it("does not fall back to the selection if an explicitly targeted KPI has disappeared", () => {
     const unavailable = FileImportHandoffButton({ nodeId: "removed" });
     expect(unavailable.props.children).toBe("The target KPI is no longer available.");

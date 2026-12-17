@@ -147,6 +147,9 @@ export function parseManualVdtRevisionCommitRequest(
     throw new TypeError("Manual revision request schemaVersion is invalid.");
   }
   const idempotencyKey = requireNonEmptyString(body.idempotencyKey, "idempotencyKey");
+  if (idempotencyKey.startsWith("file-branch:")) {
+    throw new TypeError("File branch decisions require a reviewed source and cannot be submitted as manual saves.");
+  }
   if (body.summary !== null && typeof body.summary !== "string") {
     throw new TypeError("summary must be a string or null.");
   }

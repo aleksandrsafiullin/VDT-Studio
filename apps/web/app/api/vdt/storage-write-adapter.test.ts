@@ -114,6 +114,13 @@ describe("strict W0.1 write DTOs", () => {
     expect(parsed.project).toBe(input.project);
   });
 
+  it("reserves file branch decision keys for server-reviewed imports", () => {
+    expect(() => parseManualVdtRevisionCommitRequest({
+      ...manualRequest(), idempotencyKey: "file-branch:95cd159b-090d-413a-82c3-76df1370222a",
+      summary: "File import · zero · Downtime"
+    })).toThrow(/reviewed source/);
+  });
+
   it.each(["actor", "source", "validation", "calculation", "unexpected"])(
     "rejects caller-owned or unknown manual field %s",
     (field) => {

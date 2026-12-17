@@ -163,6 +163,9 @@ importers:
       '@vdt-studio/vdt-core':
         specifier: workspace:*
         version: link:../vdt-core
+      fflate:
+        specifier: 0.8.3
+        version: 0.8.3
       hyparquet:
         specifier: ^1.26.2
         version: 1.26.2

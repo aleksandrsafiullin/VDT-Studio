@@ -12,12 +12,15 @@ import { canAnalyzeProjectFile, DATA_FILE_ACCEPT, listProjectFiles, updateProjec
 import { useVdtStudioStore } from "@/components/vdt/vdt-store";
 import { editorHandoffView, type EditorHandoffAttempt } from "@/lib/editor-handoff-controller";
 import { IncomingKpiMappingReview } from "./incoming-kpi-mapping-review";
-import { captureFileImportAnalysisExecution, captureFileImportTarget, FILE_IMPORT_REQUEST_EVENT, fileImportContextError, type FileImportTargetContext } from "./import-context";
+import { captureFileImportAnalysisExecution, captureFileImportTarget, FILE_IMPORT_REQUEST_EVENT, fileImportContextError, type FileImportSuggestion, type FileImportTargetContext } from "./import-context";
+import type { BranchSnapshot } from "@/lib/file-branch-review";
+import { BranchComparison } from "./file-branch-panel";
+import { askFileBranch, clearBranchQuestion } from "./file-branch-store";
 
 type WizardStatus = "idle" | "uploading" | "attaching" | "analyzing" | "saving" | "applying";
 interface DiscoveryResponse {
   ok?: boolean;
-  snapshot?: DataDiscoveryRunSnapshot;
+  snapshot?: BranchSnapshot;
   changeSet?: DataDiscoveryRunSnapshot["changeSetPreview"];
   error?: { message?: string };
 }
@@ -26,6 +29,7 @@ interface ImportSession {
   targetName: string;
   source: "node_action" | "agent_composer_attachment";
   handoff?: EditorHandoffAttempt | undefined;
+  suggestion?: FileImportSuggestion | undefined;
 }
 
 /** One shared modal serves both the composer and every node action. */
@@ -47,7 +51,8 @@ export function DataImportWizard() {
   const [sourceError, setSourceError] = useState<string>();
   const [sourcesLoading, setSourcesLoading] = useState(false);
   const [status, setStatus] = useState<WizardStatus>("idle");
-  const [snapshot, setSnapshot] = useState<DataDiscoveryRunSnapshot>();
+  const [snapshot, setSnapshot] = useState<BranchSnapshot>();
+  const suggestedSession = useRef<ImportSession | undefined>(undefined);
   const [options, setOptions] = useState<IncomingKpiOptions>({});
   const [mappingChanged, setMappingChanged] = useState(false);
   const [error, setError] = useState<string>();
@@ -72,18 +77,19 @@ export function DataImportWizard() {
   useEffect(() => {
     function open(event: Event) {
       if (busyRef.current) return;
-      const detail = (event as CustomEvent<{ targetNodeId: string; source: ImportSession["source"]; handoff?: EditorHandoffAttempt | undefined }>).detail;
+      const detail = (event as CustomEvent<{ targetNodeId: string; source: ImportSession["source"]; handoff?: EditorHandoffAttempt | undefined; suggestion?: FileImportSuggestion }>).detail;
       const state = useVdtStudioStore.getState();
       const context = captureFileImportTarget(state.project, state.workspace, detail.targetNodeId);
       if (!context || (detail.handoff && !detail.handoff.matchesOrigin(editorHandoffView(state)))) return;
+      if (!clearBranchQuestion()) return;
       sessionRef.current?.handoff?.cancel();
       event.preventDefault();
       operationRef.current += 1;
       requestRef.current?.abort();
       previousFocus.current = document.activeElement as HTMLElement | null;
-      setSession({ context, targetName: state.project.graph.nodes.find((node) => node.id === context.targetNodeId)!.name, source: detail.source, handoff: detail.handoff });
+      setSession({ context, targetName: state.project.graph.nodes.find((node) => node.id === context.targetNodeId)!.name, source: detail.source, handoff: detail.handoff, suggestion: detail.suggestion });
       setFile(undefined);
-      setSelectedSourceId("");
+      setSelectedSourceId(detail.suggestion?.datasetId ?? "");
       setSnapshot(undefined);
       setOptions({});
       setMappingChanged(false);
@@ -132,10 +138,23 @@ export function DataImportWizard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session]);
 
+  useEffect(() => {
+    const suggestion = session?.suggestion;
+    if (!session || !suggestion || session === suggestedSession.current || busyRef.current
+      || !session.context.branchFingerprint || selectedSourceId !== suggestion.datasetId
+      || !sources.some(source => source.datasetId === selectedSourceId && source.vdtIds.includes(session.context.vdtId))) return;
+    const proposed = suggestion.proposedOptions;
+    if (!proposed?.tableId || !proposed.categoryColumns?.length || !proposed.duration || !proposed.normalization) return;
+    suggestedSession.current = session;
+    void analyze(false, true);
+    // A validated pre-attached handoff can open the comparison once. Subsequent edits stay in the wizard.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session, selectedSourceId, sources]);
+
   function assertCurrent(context: FileImportTargetContext, operation: number) {
     if (operation !== operationRef.current) throw new Error("File import was closed or replaced.");
     const current = useVdtStudioStore.getState();
-    const contextError = fileImportContextError(context, current.project, current.workspace);
+    const contextError = fileImportContextError(context, current.project, current.workspace, "review");
     if (contextError) throw new Error(contextError);
     return current;
   }
@@ -167,7 +186,7 @@ export function DataImportWizard() {
     }
   }
 
-  function acceptSnapshot(next: DataDiscoveryRunSnapshot, context: FileImportTargetContext) {
+  function acceptSnapshot(next: BranchSnapshot, context: FileImportTargetContext) {
     validateSnapshotTarget(next, context);
     setSnapshot(next);
     setOptions(next.incomingKpi?.options ?? {});
@@ -215,7 +234,7 @@ export function DataImportWizard() {
     } catch (caught) { finishOperation(operation, caught); }
   }
 
-  async function analyze(useAi: boolean) {
+  async function analyze(useAi: boolean, openComparison = false) {
     if (!session || running || (!file && !selectedSourceId)) return;
     const { context } = session;
     const { operation, controller } = startOperation(file ? "uploading" : "analyzing");
@@ -243,6 +262,7 @@ export function DataImportWizard() {
       state = assertCurrent(context, operation);
       execution?.assertCurrent(state);
       setStatus("analyzing");
+      const proposed = session.suggestion?.datasetId === datasetId ? session.suggestion.proposedOptions : undefined;
       const response = await fetch("/api/data/discovery/runs", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -251,6 +271,7 @@ export function DataImportWizard() {
           projectId: context.projectId, vdtId: context.vdtId, targetNodeId: context.targetNodeId, datasetId,
           entryContext: { source: session.source, cardName: session.targetName, targetNodeId: context.targetNodeId, purpose: "incoming_kpis" },
           project: state.project,
+          ...(proposed ? { incomingKpiOptions: { ...proposed, confirmed: openComparison && Boolean(context.branchFingerprint) } } : {}),
           ...execution?.request
         })
       });
@@ -259,6 +280,12 @@ export function DataImportWizard() {
       execution?.assertCurrent(state);
       if (!response.ok || !payload.ok || !payload.snapshot) throw new Error(payload.error?.message ?? "Data discovery failed.");
       acceptSnapshot(payload.snapshot, context);
+      if (openComparison && payload.snapshot.fileBranch && payload.snapshot.status === "waiting_review"
+        && !payload.snapshot.validationResults.some(result => result.status === "error")) {
+        askFileBranch(payload.snapshot, context, session.handoff);
+        close(true);
+        return;
+      }
       finishOperation(operation);
     } catch (caught) { finishOperation(operation, caught); }
   }
@@ -287,6 +314,11 @@ export function DataImportWizard() {
     const { operation, controller } = startOperation("applying");
     try {
       const state = assertCurrent(context, operation);
+      if (context.branchFingerprint) {
+        askFileBranch(snapshot, context, session.handoff);
+        close(true);
+        return;
+      }
       const response = await fetch(`/api/data/discovery/runs/${encodeURIComponent(snapshot.runId)}/apply`, {
         method: "POST", headers: { "content-type": "application/json" }, signal: controller.signal,
         body: JSON.stringify({ projectId: context.projectId, vdtId: context.vdtId, project: state.project })
@@ -302,11 +334,13 @@ export function DataImportWizard() {
   }
 
   if (!session) return null;
-  const contextError = fileImportContextError(session.context, project, { activeProjectId: projectId, activeVdtId: vdtId });
+  const contextError = fileImportContextError(session.context, project, { activeProjectId: projectId, activeVdtId: vdtId }, "review");
   const selectedSource = sources.find((source) => source.datasetId === selectedSourceId);
   const review = snapshot?.incomingKpi;
-  const analysisDisabled = (!file && !selectedSourceId) || running || Boolean(contextError);
-  const canStage = Boolean(snapshot?.changeSetPreview && review && review.questions.length === 0 && review.blockingReasons.length === 0 && review.coverage.complete && review.options.confirmed && !mappingChanged && !contextError && snapshot.validationResults.every((item) => item.status !== "error") && (snapshot.status === "waiting_review" || snapshot.status === "succeeded"));
+  const analysisDisabled = (!file && !selectedSource) || running || Boolean(contextError);
+  const branch = snapshot?.fileBranch;
+  const occupied = Boolean(session.context.branchFingerprint);
+  const canStage = Boolean(snapshot && (occupied ? branch && !branch.issues.length : snapshot.changeSetPreview) && review && review.questions.length === 0 && review.blockingReasons.length === 0 && review.coverage.complete && review.options.confirmed && !mappingChanged && !contextError && snapshot.validationResults.every((item) => item.status !== "error") && (snapshot.status === "waiting_review" || snapshot.status === "succeeded"));
   return createPortal(
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/25 p-3 sm:p-6">
       <section ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="data-import-title" tabIndex={-1} className="flex max-h-[92dvh] w-full max-w-4xl flex-col rounded-lg border border-line bg-white shadow-xl outline-none" data-testid="data-import-wizard">
@@ -316,6 +350,8 @@ export function DataImportWizard() {
         </header>
         <div className="overflow-y-auto p-4">
           <p className="text-xs leading-5 text-muted">Choose a project source or upload a file. Review the categories and calculation before creating the hierarchy. The original file stays with this project.</p>
+          {occupied ? <p className="mt-2 rounded-md bg-amber-50 p-2 text-xs leading-5 text-amber-900">This KPI has an existing breakdown. Review both versions here, then decide in chat whether to replace it, keep it at zero, or fill existing values. The tree stays unchanged until your choice.</p> : null}
+          {session.suggestion?.datasetId === selectedSourceId && session.suggestion.explanation ? <p className="mt-2 text-xs leading-5">{session.suggestion.explanation}</p> : null}
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
             <div className="rounded-md border border-line p-3">
               <label className="block text-xs font-semibold text-ink" htmlFor="data-import-file">Upload a file</label>
@@ -340,10 +376,11 @@ export function DataImportWizard() {
           </div>
           {contextError || error ? <div role="alert" className="mt-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700" data-testid="data-import-error">{contextError ?? error}</div> : null}
           {snapshot ? <IncomingKpiMappingReview snapshot={snapshot} options={options} running={running} mappingChanged={mappingChanged} onOptionsChange={(next) => { setOptions(next); setMappingChanged(true); }} onCalculate={() => void calculatePreview()} /> : null}
+          {branch && !mappingChanged ? <div className="mt-4"><BranchComparison review={branch} ru={/[а-яё]/iu.test(branch.targetName)} /></div> : null}
         </div>
         <footer className="flex items-center justify-between gap-3 border-t border-line p-4">
-          <p className="text-xs text-muted">Stage the complete hierarchy, then review and apply it in the editor.</p>
-          <Button type="button" size="sm" variant="primary" disabled={!canStage || running} onClick={() => void stage()} data-testid="data-import-stage-preview">{status === "applying" ? "Validating…" : "Stage incoming KPI preview"}</Button>
+          <p className="text-xs text-muted">{occupied ? "Your choice in chat will save the tree with an undo checkpoint." : "Stage the complete hierarchy, then review and apply it in the editor."}</p>
+          <Button type="button" size="sm" variant="primary" disabled={!canStage || running} onClick={() => void stage()} data-testid="data-import-stage-preview">{status === "applying" ? "Validating…" : occupied ? "Choose in chat" : "Stage incoming KPI preview"}</Button>
         </footer>
       </section>
     </div>, document.body

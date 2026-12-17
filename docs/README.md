@@ -47,6 +47,7 @@ has separate task cards and an observer checklist.
 | [`FORMULA_ENGINE.md`](FORMULA_ENGINE.md) | Supported formula/calculation contract and known unit limitations |
 | [`SMART_KPI_INCOMING_CONTRACT.md`](architecture/SMART_KPI_INCOMING_CONTRACT.md) | Formula/mixed draft, local compiler/unit rules, source lineage, v2 journal and legacy incoming-path boundary |
 | [`DATA_INGESTION.md`](DATA_INGESTION.md) | Raw-data discovery, supported formats, limitations and target baseline flow |
+| [File workflows](implementation/VDT_FILES_TASK_2026-12-17.md) | Source selection, scope, reviewed changes, saved row tracing and the verification workbook |
 | [`DESIGN_SYSTEM.md`](DESIGN_SYSTEM.md) | Analytical workspace and evidence/status UX rules |
 | [`VOICE_INPUT.md`](VOICE_INPUT.md) | Local whisper.cpp dictation, confirmed installation, runtime/storage boundaries and platform limitations |
 | [`PRODUCTION_READINESS.md`](PRODUCTION_READINESS.md) | Verified gates, open blockers and release rule |

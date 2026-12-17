@@ -1,5 +1,14 @@
 # Design System
 
+## Source review
+
+Keep the source name and purpose visible beside the chat request. In a
+populated branch, show what changes, the old and new groups, units, period and
+row counts before asking for a decision. Distinguish zeroed historical branches
+from contributing inputs. On the file page, pair the tree and revision with
+the KPI summary. Row counts lead to included and excluded records. Keep the
+original download separate from the verification copy.
+
 Last reviewed: **2026-07-23**.
 
 VDT Studio uses a calm analytical-workspace style:

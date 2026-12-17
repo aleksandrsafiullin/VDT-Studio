@@ -50,6 +50,8 @@ export interface ProposeMutationInput {
   targetNodeId?: string | undefined;
   selectedChangeIds?: string[] | undefined;
   allowSkillDefinedDepth?: boolean | undefined;
+  /** Only for a host-compiled partition with complete source lineage. */
+  compiledFileBranch?: { datasetId: string; targetNodeId: string };
 }
 
 export interface MutationPipelineResult {
@@ -93,7 +95,19 @@ export function proposeAndMaybeApplyMutation(
   const policy = mutationPolicyForRun(state.request, preview.risk);
   const boundedScope = progressiveScopeForMutation(baseProject, changeSet, normalizedInput.targetNodeId);
   const boundedScopeError = validateProgressiveMutationScope(baseProject, changeSet, boundedScope);
-  const bypassBoundedScope = normalizedInput.allowSkillDefinedDepth === true && boundedScopeError !== undefined;
+  const partition = normalizedInput.compiledFileBranch;
+  const fileHierarchy = partition && partition.targetNodeId === input.targetNodeId
+    && state.request.input.fileRequest?.intent === "build" && state.request.input.fileRequest.datasetId === partition.datasetId
+    && changeSet.additions.length > 0 && changeSet.additions.every(item => {
+      const parent = item.parentNodeId;
+      if (parent !== partition.targetNodeId && !changeSet.additions.some(candidate => candidate.nodeId === parent)) return false;
+      const link = item.dataMapping?.incomingKpi;
+      return link?.targetNodeId === partition.targetNodeId && link.datasetId === partition.datasetId;
+    });
+  // A model-defined classification changes the business meaning of raw
+  // categories. Require review of this exact grouped partition.
+  if (fileHierarchy && changeSet.additions.some(item => item.dataMapping?.incomingKpi?.classification)) policy.autoApply = false;
+  const bypassBoundedScope = (normalizedInput.allowSkillDefinedDepth === true || !!fileHierarchy) && boundedScopeError !== undefined;
   const scope = bypassBoundedScope ? undefined : boundedScope;
   const scopeError = rawScopeError ?? (bypassBoundedScope ? undefined : boundedScopeError);
   const hostDecision = !scopeError && validation.valid ? checkHost(context, preview) : "allow";
@@ -203,6 +217,33 @@ function priorKpiIds(proposals: MutationProposal[] = []): string[] {
 
 function checkRoot(context: AgentToolContext, source: MutationProposalSource | undefined, preview: MutationPreviewCheck) {
   const { baseProject, previewProject, changeSet, selectedChangeIds } = preview;
+  if (source !== "user") {
+    if (source === "import" && changeSet.additions.some(item => item.dataMapping?.incomingKpi)
+      && selectedChangeIds.length !== collectChangeIds(changeSet).length) {
+      throw new AgentToolError("MUTATION_SCOPE_VIOLATION", "Apply the complete source partition or request a new preview.");
+    }
+    // A later turn can have no attachment, or a completely different one.
+    // Actual saved mappings still own the partition in both cases.
+    const protectedIds = new Set<string>();
+    for (const node of baseProject.graph.nodes) {
+      const link = node.dataMapping?.incomingKpi;
+      if (link) {
+        protectedIds.add(node.id);
+        protectedIds.add(link.targetNodeId);
+      }
+    }
+    const protectedFields = ["formula", "baselineValue", "value", "unit", "name", "dataMapping", "valueSource", "goalSeek"];
+    const changedPartition = preview.changes.some(change => change.kind === "node" && protectedIds.has(change.id)
+      && (change.action === "remove" || change.fields.some(field => protectedFields.includes(field))));
+    const changedEdges = new Set(preview.changes.filter(change => change.kind === "edge"
+      && (change.action !== "update" || change.fields.some(field => ["sourceNodeId", "targetNodeId", "relation"].includes(field))))
+      .map(change => change.id));
+    if (changedPartition || (changedEdges.size > 0 && [baseProject, previewProject].some(project =>
+      project.graph.edges.some(edge => changedEdges.has(edge.id) && protectedIds.has(edge.sourceNodeId)
+        && edge.relation !== "contextual_influence")))) {
+      throw new AgentToolError("FILE_BRANCH_REVIEW_REQUIRED", "Compare the retained source in the editor before changing its calculated branch.");
+    }
+  }
   if (context.requireDerivedRoot && source !== "user"
     && changeSet.updates.some(({ id, nodeId, patch }) =>
       selectedChangeIds.includes(id) && nodeId === baseProject.rootNodeId
