@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { VdtAgentRunSnapshot } from "@/lib/agent-client";
+import { useBranchQuestion } from "@/components/data-import/file-branch-store";
 import { FileImportHandoffButton } from "@/components/data-import/file-import-handoff-button";
 import { Button } from "@/components/ui/button";
 import { editorHandoffSchema, editorHandoffInstructions, skillReviewInstruction, type EditorHandoff } from "@/lib/editor-handoff";
@@ -54,6 +55,10 @@ function HandoffAction({ id, runId, handoff, instruction }: { id: string; runId:
     }
     return () => { current = false; };
   }, [handoff, id, runId, savedSmart]);
+  const running = useVdtStudioStore(state => state.activeAgentRunId === runId);
+  const loading = useBranchQuestion(state => state.pending?.runId === runId && state.pending.id === id ? state.pending : undefined);
+  const chatReview = useBranchQuestion(state => handoff.action === "file_import" && state.question?.fromChat
+    && state.question.review.id === handoff.suggestion?.comparison?.reviewId ? state.question : undefined);
   const [stale, setStale] = useState(false);
   const start = (targetNodeId?: string) => {
     const target = handoff.action === "file_import" && !handoff.nodeId && targetNodeId ? { ...handoff, nodeId: targetNodeId } : handoff;
@@ -61,6 +66,9 @@ function HandoffAction({ id, runId, handoff, instruction }: { id: string; runId:
     setStale(!attempt);
     return attempt;
   };
+  if (running && handoff.action === "file_import" && handoff.suggestion?.comparison) return null;
+  if (loading) return <p role="status" className="text-xs text-muted">{loading.ru ? "Сверяю ветки с файлом…" : "Checking the file breakdown…"}</p>;
+  if (chatReview && chatReview.phase !== "stale") return null;
   if (handoff.action === "file_import" && handoff.suggestion?.preview) {
     return <FileImportHandoffButton nodeId={handoff.nodeId} suggestion={handoff.suggestion} />;
   }

@@ -546,8 +546,13 @@ Choose whether to ask a question about a file or build from it. From **Project â
 Files** you can start a tree with an attached report. To use a company method
 with a journal, name the KPI that the journal should supply. For example, use
 the excavation method for production and the journal for unplanned downtime.
-An existing breakdown requires a decision in chat. Replace its children, keep
-them at zero, fill matching inputs, or cancel.
+To update an existing breakdown, select the KPI, attach the file in chat and
+choose **Use only for** that KPI. With a complete mapping, the agent shows
+the old and new totals and asks whether to replace the branches. Reply
+**yes** to replace them, **keep at zero** to retain the old branches and add
+the new ones, or **cancel**. You can also review matches to fill existing
+inputs. If the mapping needs work, complete it in the file import wizard.
+See the [chat walkthrough](docs/implementation/VDT_FILE_CHAT_2026-12-17.md).
 
 **Open file** links the original rows, saved KPI summary and activity. Select
 a row count to inspect the contributing or excluded events. For a supported

@@ -696,6 +696,13 @@ analysis VDT while keeping immutable source identity/hash and separate run/graph
 ownership. The existing agent dataset adapter continues listing only current
 attachments of its admitted VDT.
 
+For a populated target the server can persist a detached discovery run and
+return its run and review IDs in a file handoff. Only a newly finished chat
+run can automatically open this comparison. The editor fetches the scoped
+snapshot, verifies the active revision and uses the same file review store
+and reconciliation route as manual import. Restoring history cannot turn a
+later message into approval. See [data ingestion](DATA_INGESTION.md).
+
 ## Experimental retained-source session path (2026-10-17)
 
 `packages/data-harness` exports the deterministic retained-source parser without invoking its semantic model loop. `packages/vdt-agent-runtime` owns the five injectable `data.*` tools and aggregation/materialization contract. The trusted-local web dataset adapter derives owner scope from the run, reads immutable retained bytes and verifies the content hash; tools receive no model-controlled filesystem path. Query writes enter the ordinary proposed mutation and revision pipeline. These observations are static; no refresh engine or executable data mapping was added.

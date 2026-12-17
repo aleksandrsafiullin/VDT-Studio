@@ -20,7 +20,7 @@ const definitions = [
       controlId: z.string(), nextAction: z.string(), datasetId: z.string().optional(), contentHash: z.string().optional(),
       preview: z.record(z.string(), z.unknown()).optional()
     }),
-    description: "Preview a scoped file branch or open review. Inspect the source first. For numeric values include datasetId, tableId, nodeId, categoryColumns (ordered), valueColumn, unit, basis and explanation of scope. Use optional rowFilter, classification, period or dateColumn when applicable. Existing branches require an editor decision." },
+    description: "Preview a scoped file branch or open review. Inspect the source first. For numeric values include datasetId, tableId, nodeId, categoryColumns (ordered), valueColumn, unit, basis and explanation of scope. Use optional rowFilter, classification, period or dateColumn when applicable. Existing branches need a complete mapping for an explicit user decision in chat." },
   { name: "vdt.open_export_formats", action: "vdt_export", schema: z.object({}).strict(),
     description: "Open local JSON and Markdown export controls. The user chooses a format to download the current editor model." },
   { name: "project.open_workspace", action: "project_workspace", schema: z.object({}).strict(),
@@ -125,7 +125,9 @@ async function presentEditorHandoff(
   const identity = offer ? { datasetId: offer.suggestion.mapping.datasetId, contentHash: offer.suggestion.contentHash } : {};
   if (offer?.report) return { action, ...identity, status: "file_preview_ready", controlId: id, preview: offer.report,
     nextAction: "Check the full-source calculation. Use data.apply_file_branch with this controlId only for the requested empty KPI." };
-  return { action, ...identity, status: "user_action_available" as const, controlId: id, nextAction: editorHandoffInstructions[action] };
+  return { action, ...identity, status: "user_action_available" as const, controlId: id, nextAction: offer?.suggestion.comparison
+    ? "The comparison is ready. Finish the answer so the user can choose replace, keep at zero, or cancel in chat. No changes have been made."
+    : editorHandoffInstructions[action] };
 }
 
 
@@ -159,6 +161,7 @@ export function pendingEditorHandoffFinalText(
   const request = run.request.input?.fileRequest;
   let needsFileOffer = false;
   let hasFileOffer = false;
+  let comparisonTarget: string | undefined;
   if (current.some(receipt => {
     if (EDITOR_HANDOFF_TOOL_NAMES.some(tool => tool === receipt.toolName)
       || receipt.toolName === "run.propose_outcome" || receipt.toolName === "run.request_finish") return false;
@@ -181,11 +184,19 @@ export function pendingEditorHandoffFinalText(
     if (!parsed.success) continue;
     if (parsed.data.action === "file_import" && parsed.data.suggestion?.mapping.datasetId === request?.datasetId) {
       hasFileOffer = true;
+      const offer = parsed.data.suggestion;
+      comparisonTarget = request?.intent === "build" && offer?.existing && offer.mapping.nodeId === parsed.data.nodeId
+        && (!request.targetNodeId || request.targetNodeId === parsed.data.nodeId) ? offer.comparison?.targetName : undefined;
     }
     actions.add(parsed.data.action);
   }
   if (!actions.size || (needsFileOffer && !hasFileOffer)) return undefined;
   const russian = locale === "ru" || (locale === undefined && /[А-Яа-яЁё]/u.test(instruction.text ?? ""));
+  if (actions.size === 1 && comparisonTarget) {
+    return russian
+      ? `Заменить существующие ветки «${comparisonTarget}» ветками из файла? Ответьте «да», чтобы заменить, или «оставь с нулями», чтобы сохранить старые и добавить новые. До подтверждения дерево не изменится.`
+      : `Replace the existing branches of “${comparisonTarget}” with the file breakdown? Reply “yes” to replace them or “keep at zero” to keep them and add the new ones. Nothing changes until you confirm.`;
+  }
   const steps = [...actions].map(action => (russian ? russianNextActions : editorHandoffInstructions)[action]);
   return [russian ? "Действие ждёт вашего подтверждения в редакторе." : "The editor control is ready for your next action.", ...steps].join("\n");
 }

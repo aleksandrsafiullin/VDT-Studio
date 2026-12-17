@@ -367,7 +367,7 @@ describe("Chat source through the public Supervisor and retained-source parser",
         if (result?.toolName === "run.propose_outcome") return tool("data.list_sources");
         if (result?.toolName === "data.list_sources") return tool("data.inspect", { datasetId });
         if (result?.toolName === "data.inspect") return tool("data.open_file_import", {
-          ...mapping, nodeId: targetNodeId, categoryColumns: ["Причина"], rowFilter: { column: "Тип", value: "Внеплановые" },
+          ...mapping, nodeId: targetNodeId, categoryColumns: index ? ["Тип", "Причина"] : ["Причина"], rowFilter: { column: "Тип", value: "Внеплановые" },
           tableId: result.payload.output?.tables?.[0]?.tableId
         });
         if (result?.toolName === "data.open_file_import") return tool("run.request_finish");
@@ -381,7 +381,8 @@ describe("Chat source through the public Supervisor and retained-source parser",
       expect(selected).toMatchObject({ id: skillId, version: method!.version, contentHash: method!.contentHash });
       expect(offer.artifacts).toContainEqual(expect.objectContaining({
         type: "editor_handoff", payload: expect.objectContaining({ action: "file_import", nodeId: targetNodeId,
-          suggestion: expect.objectContaining({ existing: true, mapping: expect.objectContaining({ datasetId }) }) })
+          suggestion: expect.objectContaining({ existing: true, mapping: expect.objectContaining({ datasetId, categoryColumns: ["Причина"], rowFilter: { column: "Тип", value: "Внеплановые" } }),
+            comparison: expect.objectContaining({ runId: expect.any(String), reviewId: expect.any(String), targetName: "Внеплановые" }) }) })
       }));
       const control = runtime.agentRuntime.store.getState(offer.runId);
       const receipts = (await runtime.createAgentSupervisorReadPersistence().load(offer.runId))!.toolOperationReceipts;

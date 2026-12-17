@@ -47,8 +47,9 @@ export type FileImportToolInput = z.infer<typeof fileImportToolInput>;
 export const fileSuggestionSchema = z.object({
   mapping: fileImportToolInput.extend({ datasetId: node, nodeId: node }),
   contentHash: z.string().max(160),
-  // Existing targets can only be reconciled by an explicit editor decision.
+  // Only the host issues a reference to a read-only comparison. No decision is stored here.
   existing: z.boolean(),
+  comparison: z.object({ runId: node, reviewId: node, targetName: label }).strict().optional(),
   preview: z.object({
     revision: z.number().int().nonnegative(), digest: z.string().length(64), summary: z.string().max(4000)
   }).strict().optional()

@@ -121,6 +121,15 @@ export class LocalModelKnowledge {
     });
   }
 
+  // This guides tool availability only. The Supervisor still checks the exact
+  // instruction, source hash and completed tool receipts before accepting finish.
+  fileComparisonStep(datasetId: string) {
+    const evidence = [...this.dataEvidence.values()].filter(item => record(item.output) && item.output.datasetId === datasetId);
+    if (!evidence.some(item => item.toolName === "data.inspect")) return "inspect";
+    return evidence.some(item => item.toolName === "data.open_file_import" && record(item.output)
+      && item.output.status === "user_action_available") ? "finish" : "map";
+  }
+
   originalBrief(): RecordValue | undefined { return this.brief; }
   // Never include assistant suggestions in context(), which supplies confirmedKnowledge.
   unconfirmedAssistantOptions(): RecordValue | undefined { return this.assistantOptions; }
@@ -201,7 +210,11 @@ export class LocalModelKnowledge {
     const parsed = agentHumanInputSchema.safeParse(input);
     if (!parsed.success) return;
     this.receivedHumanInput = true;
-    if (parsed.data.type === "user_instruction") this.assistantOptions = undefined;
+    if (parsed.data.type === "user_instruction") {
+      this.assistantOptions = undefined;
+      // A subsequent instruction must obtain its own comparison control.
+      for (const [key, item] of this.dataEvidence) if (item.toolName === "data.open_file_import") this.dataEvidence.delete(key);
+    }
     if (this.structuralOutcome && parsed.data.type === "user_instruction") this.structuralScopeInstruction = parsed.data.text;
     if (this.structuralOutcome && !this.selectedSkillId && !this.gapReported
       && !isMethodDecision(parsed.data, this.methodQuestionId)) {

@@ -1077,6 +1077,14 @@ repair allowance. The compact repair offers only exact host-available inspect,
 question and finish choices. It needs at least one non-finish choice. Its result
 uses ordinary canonical and Gateway checks.
 
+For an attached file and a populated KPI, an answer run can prepare a
+comparison. The OpenAI structured turn narrows the available tools from
+source inspection to mapping and then finish. The host computes the preview
+from retained bytes and checks the matching read-only receipts before asking
+about replacement. A definite reply in the active chat invokes the existing
+review endpoint. An ambiguous reply prompts for an explicit choice. A new
+instruction cannot reuse a previous comparison to finish the run.
+
 A completed file-mapping handoff stores a browser-local acknowledgment with
 the exact applied draft after all reviewed change IDs are applied. Reopen
 can show that acknowledgment only for its original card, draft generation,

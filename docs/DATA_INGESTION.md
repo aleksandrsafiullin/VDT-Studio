@@ -13,7 +13,11 @@ alone. For an accounting statement, agree which entries count as revenue,
 preserve the source signs and show excluded transactions.
 
 For an occupied KPI, an [explicit review](implementation/VDT_FILES_BRANCH_RECONCILIATION_2026-12-17.md)
-compares the current branch with a detached preview. Confirm replacement,
+compares the current branch with a detached preview. For a complete,
+validated mapping from chat, present that preview automatically. If a
+single top group repeats the target, the host can omit that level after
+checking row coverage and totals again. An incomplete mapping still needs
+the import wizard. Confirm replacement,
 retention at zero or a mapping to existing inputs. Shared consumers and
 stale decisions block unsafe changes. [Classification and date selection](implementation/VDT_FILE_MAPPING_2026-12-17.md)
 are replayed locally against complete rows. No inferred group authorizes

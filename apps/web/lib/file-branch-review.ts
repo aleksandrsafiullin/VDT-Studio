@@ -64,10 +64,10 @@ export function suggestedFillMatches(review: FileBranchReview): Record<string, s
 export function readBranchAnswer(text: string, prompt: "replace-question" | "explicit-choice" = "replace-question"): BranchDecision | "cancel" | undefined {
   const answer = text.toLowerCase().replace(/ё/g, "е").replace(/[.,!;:—–-]+/gu, " ").replace(/\s+/gu, " ").trim();
   if (/^(?:отмена|отмени|не надо|ничего не меняй|оставь как есть|нет|cancel|no|stop|keep as is)$/u.test(answer)) return "cancel";
-  if (/^(?:(?:да )?замени(?: старые(?: ветки)?)?(?: по файлу)?|удали старые и добавь новые|(?:yes )?replace(?: existing| old branches)?)$/u.test(answer)) return "replace";
-  if (prompt === "replace-question" && /^(?:да(?: правильно| верно| все правильно)?|все верно|yes(?: correct| that's right)?)$/u.test(answer)) return "replace";
+  if (/^(?:(?:да )?замени(?:ть)?(?: (?:старые|существующие|текущие|их))?(?: ветки)?(?: (?:по файлу|на новые))?|удали старые и добавь новые|(?:yes )?replace(?: existing| old branches)?)$/u.test(answer)) return "replace";
+  if (prompt === "replace-question" && /^(?:да(?: правильно| верно| все правильно| давай)?|все верно|yes(?: correct| that's right)?)$/u.test(answer)) return "replace";
   if (/^(?:заполни(?: только)? существующие(?: значения| ветки| показатели)?(?: без перестройки)?|обнови только значения|fill(?: existing(?: values)?)?|update values only)$/u.test(answer)) return "fill";
-  const keep = /^(?:нет )?(?:(?:старые|существующие|текущие)(?: ветки)? (?:оставь|сохрани)|(?:оставь|сохрани)(?: старые| существующие| текущие)?(?: ветки)?) (?:просто )?(?:(?:с )?(?:нулем|нулевыми значениями)|(?:и )?(?:поставь|установи)(?: их| им)? (?:в )?(?:ноль|нуль|0)|(?:и )?обнули(?: их)?)(?: (?:и )?добавь новые(?: из (?:моего )?файла)?)?(?: а потом если нужно мы их удалим)?$/u;
-  if (keep.test(answer) || /^(?:обнули (?:старые|существующие)(?: ветки)?(?: и добавь новые)?|keep (?:the )?(?:old|existing)(?: branches)? at zero(?: and add new ones)?|zero)$/u.test(answer)) return "zero";
+  const keep = /^(?:нет )?(?:(?:старые|существующие|текущие)(?: ветки)? (?:оставь|сохрани)|(?:оставь|оставить|сохрани)(?: старые| существующие| текущие| их)?(?: ветки)?) (?:просто )?(?:(?:с )?(?:нулем|нулями|нулевыми значениями)|(?:и )?(?:поставь|установи)(?: их| им)? (?:в )?(?:ноль|нуль|0)|(?:и )?обнули(?: их)?)(?: (?:и )?добавь новые(?: из (?:моего )?файла)?)?(?: а потом если нужно мы их удалим)?$/u;
+  if (keep.test(answer) || /^(?:обнули (?:старые|существующие)(?: ветки)?(?: и добавь новые)?|keep(?: (?:the )?(?:old|existing)(?: branches)?)? at zero(?: and add new ones)?|zero)$/u.test(answer)) return "zero";
   return undefined;
 }

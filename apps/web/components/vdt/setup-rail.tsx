@@ -7,6 +7,9 @@ import { kpiCanonicalJson, type ChatStarterOutput, type VdtNode } from "@vdt-stu
 import { Button } from "@/components/ui/button";
 import { Paperclip } from "lucide-react";
 import { ChatFileChooser, ComposerFileChip, useComposerSource } from "@/components/data-import/chat-file-source";
+import { fileTargetOccupied } from "@/lib/agent-file-branch";
+import { watchChatComparisons } from "@/components/data-import/chat-file-review";
+import { useBranchQuestion } from "@/components/data-import/file-branch-store";
 import { FileBranchPanel, submitFileBranchReply } from "@/components/data-import/file-branch-panel";
 import { clearComposerSource, sourceRequestOptions } from "@/lib/composer-source";
 import { DataImportAttachmentButton } from "@/components/data-import/data-import-attachment-button";
@@ -398,7 +401,10 @@ export function SetupRail({ starterPrompts, voiceSynthesis = null }: {
   const [pickerScope, setPickerScope] = useState<string>();
   const fileSource = useComposerSource(activeProjectId, activeVdtId);
   const staleFileTarget = !!fileSource?.targetNodeId && fileSource.targetNodeId !== selectedNode?.id;
-  const effectiveOutcome = fileSource?.intent === "ask" ? "answer" : fileSource && chatOutcome === "answer" ? "" : chatOutcome;
+  // An explicitly selected populated KPI can only produce a read-only comparison.
+  // Avoid asking the model to guess a writable outcome that admission must reject.
+  const compareInChat = fileSource?.intent === "build" && !!fileSource.targetNodeId && fileTargetOccupied(project, fileSource.targetNodeId);
+  const effectiveOutcome = compareInChat || fileSource?.intent === "ask" ? "answer" : fileSource && chatOutcome === "answer" ? "" : chatOutcome;
   const continueFromSavedCopy = useVdtStudioStore((state) => state.continueFromSavedCopy);
   const hasSavedCopySource = useVdtStudioStore((state) => Boolean(state.workspace.draftRevisionBase?.expectedHead.activeRevisionId));
   const cancelGenerate = useVdtStudioStore((state) => state.cancelGenerate);
@@ -439,6 +445,11 @@ export function SetupRail({ starterPrompts, voiceSynthesis = null }: {
   const canContinueCurrentAgentRun = generateActivity?.status === "running" ||
     generateActivity?.status === "needs_user_input";
   const activeRun = generateActivity?.runtimeAgentRun;
+  useEffect(watchChatComparisons, []);
+  const branch = useBranchQuestion(state => state.question);
+  const loadingBranch = useBranchQuestion(state => Boolean(state.pending && state.pending.runId === activeRun?.runId));
+  const branchReply = !historyOpen && !fileSource && branch?.phase === "asking";
+  const branchBusy = loadingBranch || branch?.phase === "saving" || branch?.phase === "cancelling";
   const pinnedExecution = canContinueCurrentAgentRun ? activeRun?.executionSummary : undefined;
   const reply = composerReply(generateActivity, instructionText);
   const connectionNotice = applePreview || canContinueCurrentAgentRun ? undefined
@@ -451,7 +462,7 @@ export function SetupRail({ starterPrompts, voiceSynthesis = null }: {
     !startPhase && !stopping && !waitingForCleanup &&
     !voice.active &&
     instructionText.trim().length > 0 &&
-    !staleFileTarget && (reply ? Boolean(reply.payload) : canUseConfiguredRuntime) &&
+    !branchBusy && !staleFileTarget && (branchReply || (reply ? Boolean(reply.payload) : canUseConfiguredRuntime)) &&
     (!isGenerating || Boolean(generateActivity));
   const canStartNewChat = Boolean(generateActivity) && !startPhase;
   const hasRetryableError = Boolean(generateActivity?.retryableError);
@@ -864,7 +875,13 @@ ${text}` : text),
   }, [researchRunId]);
 
   async function submitAgentInstruction(spoken?: string, spokenContinuation?: boolean): Promise<boolean> {
-    if (spoken === undefined && submitFileBranchReply(instructionText)) { setInstructionText(""); return true; }
+    if (branchBusy || useBranchQuestion.getState().pending) return false;
+    if (branchReply) {
+      if (spoken !== undefined || !canSendInstruction || branch !== useBranchQuestion.getState().question
+        || !submitFileBranchReply(instructionText)) return false;
+      setInstructionText("");
+      return true;
+    }
     if (staleFileTarget || (fileSource && (spokenContinuation ?? canContinueCurrentAgentRun))) return false;
     const live = useVdtStudioStore.getState();
     if (live.agentStartPending || stopping || waitingForCleanup || live.workspace.activeProjectId !== activeProjectId
@@ -1062,7 +1079,7 @@ ${text}` : text),
               <StructuralOutcome verifiedProject={verifiedProject} currentProject={project} onSelectNode={selectMeasurement} />
             )}
 
-            <FileBranchPanel />
+            {!historyOpen && <FileBranchPanel />}
             {pendingChangeSet ? (
               <div className={clsx("mt-3 border border-neutral-200 bg-white p-3", styles.actionCard)} data-testid="agent-patch-ready">
                 <div className="text-xs font-semibold uppercase tracking-normal text-neutral-700">Patch ready</div>
@@ -1122,10 +1139,10 @@ ${text}` : text),
           }}
         >
           {fileSource ? <ComposerFileChip source={fileSource} selected={selectedNode} disabled={Boolean(startPhase)} /> : null}
-          <SelectedKpiContext node={selectedNode} onClear={() => {
+          {!branchReply && <SelectedKpiContext node={selectedNode} onClear={() => {
             clearAgentKpiContext();
             instructionInputRef.current?.focus();
-          }} />
+          }} />}
           <VoiceInputStatus state={voice.state} error={voice.error} audio={voice.audio} recognizing={voice.recognizing} openAi={voice.openAi}
             reviewDraft={voice.reviewDraft && Boolean(instructionText.trim())} onStop={() => { void voice.stop(); }} onCancel={voice.cancel} onDismiss={voice.clearError} />
           {!dialogue.enabled && (localSynthesis || cloudSynthesis) ? <div className={clsx(styles.dialogueUtilities, "px-2")} role="group" aria-label="Spoken updates">
@@ -1162,7 +1179,7 @@ ${text}` : text),
             className={clsx("max-h-[min(40vh,20rem)]", styles.input)}
             value={instructionText}
             onChange={(event) => { voice.onManualEdit(); abandonSpokenDraft(); setInstructionText(event.target.value); }}
-            placeholder={reply?.kind === "answer" ? "Answer the current question…" : "Ask anything about your model…"}
+            placeholder={branchReply ? (branch.ru ? "Заменить, оставить с нулями или отменить…" : "Replace, keep at zero or cancel…") : reply?.kind === "answer" ? "Answer the current question…" : "Ask anything about your model…"}
             aria-label="Message VDT Agent"
             aria-describedby={!startPhase && !stopping && (reply || connectionNotice) ? "agent-composer-notice" : undefined}
             onKeyDown={(event) => {
@@ -1173,19 +1190,19 @@ ${text}` : text),
             }}
             data-testid="agent-instruction-input"
           />
-          <label className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 px-2 pb-1 text-xs text-muted">
+          {!branchReply && <label className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 px-2 pb-1 text-xs text-muted">
             <span className="shrink-0">Chat outcome</span>
             <SelectInput className="h-8 min-w-[8.5rem] flex-1 !px-1.5 !py-0 !text-xs"
-              disabled={outcomeLocked || isGenerating || Boolean(startPhase) || fileSource?.intent === "ask"}
+              disabled={outcomeLocked || isGenerating || Boolean(startPhase) || fileSource?.intent === "ask" || compareInChat}
               value={outcomeLocked ? activeRun?.request.outcome ?? "" : effectiveOutcome}
               onChange={(event) => setChatOutcome(event.target.value as ChatOutcome | "")}
               data-testid="agent-chat-outcome">
               <option value="">Automatic</option>
-              <option value="answer" disabled={fileSource?.intent === "build"}>Answer</option>
+              <option value="answer" disabled={fileSource?.intent === "build" && !compareInChat}>{compareInChat ? "Compare in chat" : "Answer"}</option>
               <option value="structural_model">Build structure</option>
               <option value="calculated_baseline">Calculate baseline</option>
             </SelectInput>
-          </label>
+          </label>}
           {canCheckAdaptive && (
             adaptiveReadiness === "supported" ? (
               <label className="flex items-center gap-2 px-2 pb-1 text-xs text-muted">

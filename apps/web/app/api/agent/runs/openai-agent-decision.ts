@@ -196,6 +196,7 @@ export function buildOpenAiModelTurn(
     reviewInitialPlan?: boolean;
     initialPlanRepair?: VdtDecompositionPlan;
     verifiedFinalText?: string;
+    fileComparison?: { datasetId: string; targetNodeId?: string | undefined };
   } = {}
 ) {
   if (!Array.isArray(catalog)) return undefined;
@@ -203,7 +204,7 @@ export function buildOpenAiModelTurn(
   const properties = root.properties as JsonObject;
   properties.turnId = tag(exchangeId);
   const openingMessage = properties.assistantMessage;
-  if (observation?.constructingTree === true) {
+  if (observation?.constructingTree === true || (options.fileComparison && !options.requireOpeningMessage)) {
     properties.assistantMessage = { type: "null" };
   } else if (options.requireOpeningMessage && record(openingMessage) && Array.isArray(openingMessage.anyOf)) {
     openingMessage.anyOf = openingMessage.anyOf.filter((item) => !record(item) || item.type !== "null");
@@ -279,6 +280,16 @@ export function buildOpenAiModelTurn(
     let projected = name === "vdt.set_decomposition_plan" && observation?.constructingTree === true
       ? constructionPlanArguments(args, observation.rootNodeId, buildingFirstLayer)
       : name === "vdt.update_node" && observation?.constructingTree === true ? constructionUpdateArguments(args, plan?.nodeUpdateTypes) : args;
+    if (options.fileComparison && record(projected.properties) && (name === "data.inspect" || name === "data.open_file_import")) {
+      const fixed = { datasetId: tag(options.fileComparison.datasetId),
+        ...(name === "data.open_file_import" && options.fileComparison.targetNodeId ? { nodeId: tag(options.fileComparison.targetNodeId) } : {}) };
+      const required = new Set<string>(Array.isArray(projected.required) ? projected.required : []);
+      for (const key of Object.keys(fixed)) required.add(key);
+      if (name === "data.open_file_import") {
+        for (const key of ["nodeId", "tableId", "categoryColumns", "valueColumn", "unit", "basis", "explanation"]) required.add(key);
+      }
+      projected = { ...projected, properties: { ...projected.properties, ...fixed }, required: [...required] };
+    }
     if (resolution && record(projected.properties)) {
       const properties = { ...projected.properties };
       projected = { ...projected, properties };

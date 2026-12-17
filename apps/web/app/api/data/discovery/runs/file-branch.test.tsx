@@ -13,6 +13,7 @@ import { readBranchAnswer, suggestedFillMatches, type BranchSnapshot } from "@/l
 import { EditorHandoffController, editorHandoffView } from "@/lib/editor-handoff-controller";
 import { POST as upload } from "../../files/route";
 import * as dataStore from "../../store";
+import { GET as getDiscovery } from "./[runId]/route";
 import { POST as analyze } from "./route";
 import { POST as stage } from "./[runId]/apply/route";
 import { POST as edit } from "./[runId]/user-input/route";
@@ -22,6 +23,7 @@ import { POST as cancel } from "./[runId]/cancel/route";
 vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeItem: () => {} });
 const { useVdtStudioStore: editor, canUndoAgentCommand } = await import("@/components/vdt/vdt-store");
 const { askFileBranch, cancelFileBranch, clearBranchQuestion, useBranchQuestion, submitFileBranchReply } = await import("@/components/data-import/file-branch-store");
+const { watchChatComparisons } = await import("@/components/data-import/chat-file-review");
 const { FileBranchQuestion } = await import("@/components/data-import/file-branch-panel");
 
 const scope = { projectId: "project_reconcile", vdtId: "vdt_reconcile" };
@@ -353,6 +355,55 @@ describe("existing file branch", () => {
 });
 
 describe("reviewed chat decision", () => {
+  it.each([["Да, правильно", "replace"], ["Оставь с нулями", "zero"]])("opens only a new completed comparison and accepts %s from chat", async (reply, action) => {
+    const snapshot = await run();
+    const before = editor.getState();
+    ask(snapshot);
+    clearBranchQuestion();
+    const review = snapshot.fileBranch!;
+    const runId = "live_" + action;
+    const result = {
+      runId, status: "succeeded",
+      request: { workspace: scope, input: { fileRequest: { datasetId, targetNodeId: target, intent: "build" } } },
+      chatMessages: [{ runId, role: "user", kind: "instruction", text: "Разбей простои", createdAt: date }],
+      artifacts: [{ id: "offer", type: "editor_handoff", runId, createdAt: date, payload: {
+        action: "file_import", nodeId: target, revisionId: "initial_branch", ...scope,
+        suggestion: { existing: true, contentHash: snapshot.file.contentHash, mapping: { nodeId: target, datasetId },
+          comparison: { runId: snapshot.runId, reviewId: review.id, targetName: review.targetName } }
+      } }]
+    } as unknown as NonNullable<typeof before.agentRun>;
+    const activity = { runId, runtimeAgentRun: result } as NonNullable<typeof before.generateActivity>;
+    const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+      const req = new Request(new URL(url, "http://localhost:3000"), init);
+      return url.endsWith("/reconcile") ? reconcile(req, params(snapshot.runId)) : getDiscovery(req, params(snapshot.runId));
+    });
+    vi.stubGlobal("fetch", fetcher);
+    const stop = watchChatComparisons();
+    try {
+      editor.setState({ agentRun: result, generateActivity: activity });
+      expect(fetcher).not.toHaveBeenCalled();
+      editor.setState({ activeAgentRunId: runId, agentRun: { ...result, status: "running" } });
+      expect(fetcher).not.toHaveBeenCalled();
+      editor.setState({ agentRun: result, activeAgentRunId: undefined, generateActivity: activity });
+      await vi.waitFor(() => expect(useBranchQuestion.getState().question?.phase).toBe("asking"));
+      const html = renderToStaticMarkup(<FileBranchQuestion question={useBranchQuestion.getState().question!} />);
+      expect(html).toContain("Ответьте в чате «да» для замены или «оставь с нулями»");
+      expect(html).not.toContain("file-branch-reply");
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect((await savedTree()).graph).toEqual(project.graph);
+      expect(submitFileBranchReply(reply)).toBe(true);
+      await vi.waitFor(() => expect(useBranchQuestion.getState().question?.savedAction).toBe(action), { timeout: 8000 });
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      const values = calculateGraph(await savedTree()).values;
+      expect(values[target]).toBe(2);
+      expect(values.hydraulic).toBe(action === "zero" ? 0 : undefined);
+    } finally {
+      stop();
+      clearBranchQuestion();
+      editor.setState(before);
+    }
+  });
+
   function ask(snapshot: BranchSnapshot) {
     const db = openVdtDatabase(dataDir, { dataDir });
     const summary = buildStoredProjectSummary(db, db.getProject(scope.projectId)!);
@@ -516,6 +567,9 @@ describe("reviewed chat decision", () => {
     expect(readBranchAnswer("Нет, старые оставь, поставь ноль и добавь новые")).toBe("zero");
     expect(readBranchAnswer("Заполни существующие без перестройки")).toBe("fill");
     expect(readBranchAnswer("Да, правильно")).toBe("replace");
+    expect(readBranchAnswer("Замени их на новые")).toBe("replace");
+    expect(readBranchAnswer("Оставить их с нулями")).toBe("zero");
+    expect(readBranchAnswer("Оставь их с нулями, если суммы совпадают")).toBeUndefined();
     expect(readBranchAnswer("Не удаляй, давай пока подумаем")).toBeUndefined();
     expect(readBranchAnswer("Да, если итоги совпадают")).toBeUndefined();
     expect(readBranchAnswer("yes?")).toBeUndefined();

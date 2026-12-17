@@ -8,6 +8,10 @@ remains in force outside the requested file-backed subtree. Use the host's
 mapping and retained-source calculation for that subtree. Do not first create
 disposable method categories there. Keep the file scope visible on continuation.
 An existing breakdown requires an explicit, current comparison and decision.
+For a complete mapping the host can issue a comparison reference with the
+file handoff. Show the replacement question in the active chat after the
+read-only run finishes. Bind the reply to the displayed review. A prior
+conversation, the model and the file cannot authorize a write.
 A review offer cannot be reported as a saved result. See [data ingestion](DATA_INGESTION.md).
 
 ## Quoted measurement provenance

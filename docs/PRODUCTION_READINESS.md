@@ -1,5 +1,14 @@
 # Production Readiness
 
+## File branch decisions in chat · 17 December 2026
+
+[Browser verification](implementation/VDT_FILE_CHAT_2026-12-17.md) used
+OpenAI Direct with `gpt-5.4-mini`, an existing excavation tree and a second
+downtime journal. Replacement and retention at zero each saved one revision.
+A conditional reply and cancellation left the original tree intact. This
+covers a specified KPI in a production web build. Other providers, an empty
+tree and the packaged application still require separate qualification.
+
 ## Packaged CLI and voice qualification
 
 [Updated source and verification](implementation/DESKTOP_CHAT_AND_VOICE_2026-12-13.md)

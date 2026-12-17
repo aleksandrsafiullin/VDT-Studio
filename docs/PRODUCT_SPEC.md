@@ -749,7 +749,10 @@ A retained journal can determine the requested breakdown during initial
 construction. The selected method continues to guide the remaining tree.
 For a populated KPI show the existing and proposed branches, units, scope and
 impact before asking whether to replace the children, retain the old branches
-at zero, fill inputs or cancel. A change of mapping or tree requires fresh review.
+at zero, fill inputs or cancel. With a complete comparison, ask in chat and
+accept the answer in the ordinary message field. One clear decision saves
+the change. Clarify ambiguous replies without changing the tree. A change of
+mapping or tree requires fresh review.
 
 The file page lists associated trees. Show a saved revision's KPI values,
 recalculated amounts, differences and calculation details. From a KPI open its

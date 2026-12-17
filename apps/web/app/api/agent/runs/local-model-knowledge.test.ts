@@ -12,6 +12,21 @@ function observe(knowledge: LocalModelKnowledge, results: unknown[]) {
 }
 
 describe("confirmed local model read knowledge", () => {
+  it("uses only successful observations of the newly attached journal to advance a comparison", () => {
+    const knowledge = new LocalModelKnowledge();
+    knowledge.observePrompt(JSON.stringify({ delta: { type: "initial_context", context: {
+      tools: [{ name: "data.inspect" }, { name: "data.open_file_import" }]
+    } } }));
+    const old = { datasetId: "old" };
+    const current = { datasetId: "new" };
+    observe(knowledge, [result("data.inspect", old), result("data.inspect", current, "failed")]);
+    expect(knowledge.fileComparisonStep("new")).toBe("inspect");
+    observe(knowledge, [result("data.inspect", current), result("data.open_file_import", { ...old, status: "user_action_available" })]);
+    expect(knowledge.fileComparisonStep("new")).toBe("map");
+    observe(knowledge, [result("data.open_file_import", { ...current, status: "user_action_available" })]);
+    expect(knowledge.fileComparisonStep("new")).toBe("finish");
+  });
+
   it("retains admitted full-source results and cited web observations across graph/schema reads, isolated per run",()=>{
     const k=new LocalModelKnowledge();
     k.observePrompt(JSON.stringify({delta:{type:"initial_context",context:{tools:["data.list_sources","data.aggregate","data.inspect","research.search_web","project.get_current","tools.describe"].map(name=>({name}))}}}));

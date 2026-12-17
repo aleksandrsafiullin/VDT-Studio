@@ -1,5 +1,11 @@
 # Roadmap
 
+## File decisions in chat
+
+[Existing branch decisions](implementation/VDT_FILE_CHAT_2026-12-17.md)
+are implemented in the web editor. Extend qualification beyond the saved
+excavation example to other providers, file layouts and installed builds.
+
 ## Joint desktop acceptance
 
 [Desktop chat and voice](implementation/DESKTOP_CHAT_AND_VOICE_2026-12-13.md)

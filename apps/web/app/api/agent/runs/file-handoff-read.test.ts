@@ -14,7 +14,7 @@ const run = {
   }]
 } as Parameters<typeof pendingEditorHandoffFinalText>[0];
 
-function message(projectChanged: boolean, controlId = "review", intent: "ask" | "build" = "build", datasetId = "attached") {
+function message(projectChanged: boolean, controlId = "review", intent: "ask" | "build" = "build", datasetId = "attached", comparison = false) {
   const hash = "sha256:" + "0".repeat(64);
   const receipts: Parameters<typeof pendingEditorHandoffFinalText>[1] = ["data.inspect", "data.read_rows", "data.aggregate", "data.open_file_import"].map((toolName, index) => ({
     schemaVersion: 2 as const, receiptId: "op_" + index, runId, bindingId: "local", externalCallId: "tool_" + index,
@@ -28,12 +28,25 @@ function message(projectChanged: boolean, controlId = "review", intent: "ask" | 
   }));
   const current = structuredClone(run);
   current.request.input.fileRequest = { datasetId, intent };
+  if (comparison) {
+    const payload = current.artifacts![0]!.payload as { suggestion: Record<string, unknown> };
+    payload.suggestion.comparison = { runId: "discovery", reviewId: "branch", targetName: "Внеплановые" };
+  }
   return pendingEditorHandoffFinalText(current, receipts, "ru", at);
 }
 
 describe("File comparison after reading a source", () => {
   it("tells the user the review still needs their decision", () => {
     expect(message(false)).toContain("подтверждения");
+  });
+
+  it("asks for a chat decision only for the matching read-only comparison", () => {
+    const question = message(false, "review", "build", "attached", true);
+    expect(question).toContain("Заменить существующие ветки «Внеплановые»");
+    expect(question).toContain("«оставь с нулями»");
+    expect(message(true, "review", "build", "attached", true)).toBeUndefined();
+    expect(message(false, "review", "build", "another", true)).toBeUndefined();
+    expect(message(false, "another", "build", "attached", true)).toBeUndefined();
   });
 
   it("does not replace the final answer after a write or a mismatched offer", () => {

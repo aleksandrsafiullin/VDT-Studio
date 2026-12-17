@@ -46,7 +46,7 @@ export function FileBranchQuestion({ question }: { question: NonNullable<ReturnT
   const undone = useVdtStudioStore(state => state.agentCommandUndo?.runId === question.runId && state.agentCommandUndo?.status === "undone");
   const [answer, setAnswer] = useState("");
   const panel = useRef<HTMLDivElement>(null);
-  useEffect(() => { panel.current?.scrollIntoView?.({ block: "nearest" }); }, []);
+  useEffect(() => { panel.current?.scrollIntoView?.({ block: "nearest" }); }, [question.phase, question.message]);
   const { review, ru, snapshot, phase, matches, filling } = question;
   const mapping = snapshot.incomingKpi!;
   const period = mapping.options.period;
@@ -55,15 +55,35 @@ export function FileBranchQuestion({ question }: { question: NonNullable<ReturnT
   return <div ref={panel} className="mx-2 my-3 min-w-0 space-y-2 rounded-lg border border-line bg-slate-50 p-3 text-xs leading-5 text-ink"
     data-testid="file-branch-question" aria-live="polite">
     {phase === "asking" || saving ? <>
+      {question.fromChat ? <h3 className="font-semibold break-words">{review.targetName} · {snapshot.file.fileName}</h3> :
       <h3 className="font-semibold">{ru
         ? `Удалить существующие ветки «${review.targetName}» и построить новые по «${snapshot.file.fileName}»?`
-        : `Replace the existing branches of “${review.targetName}” with those from “${snapshot.file.fileName}”?`}</h3>
-      <p>{ru ? "Можно оставить старые ветки с нулевым вкладом и добавить новые. Выбор сохранит дерево, предыдущая версия останется доступна."
-        : "You can keep the old branches at zero and add new ones. Your choice saves this tree and retains the prior version."}</p>
+        : `Replace the existing branches of “${review.targetName}” with those from “${snapshot.file.fileName}”?`}</h3>}
+      {question.fromChat ? null : <p>{ru ? "Можно оставить старые ветки с нулевым вкладом и добавить новые. Выбор сохранит дерево, предыдущая версия останется доступна."
+        : "You can keep the old branches at zero and add new ones. Your choice saves this tree and retains the prior version."}</p>}
       <p className="break-words">{mapping.coverage.includedRows} / {mapping.coverage.totalRows} {ru ? "строк" : "rows"}
-        {period && ` · ${period.start} – ${period.end}`} · {mapping.calculation}</p>
-      <BranchComparison review={review} ru={ru} />
+        {period && ` · ${period.start} – ${period.end}`}</p>
+      {question.fromChat ? <details>
+        <summary className="cursor-pointer">{ru ? "Как рассчитано" : "Calculation details"}</summary>
+        <p className="break-words">{mapping.options.categoryColumns?.join(" → ")}
+          {mapping.options.rowFilter && ` · ${mapping.options.rowFilter.column} = ${mapping.options.rowFilter.value}`} · {mapping.calculation}</p>
+      </details> : <p className="break-words">{mapping.calculation}</p>}
+      {question.fromChat ? <>
+        <div className="font-semibold" data-testid="chat-branch-totals">
+          {quantity(review.currentValue, review.targetUnit)} → {quantity(review.proposedValue, review.targetUnit)}
+        </div>
+        <ul>{review.proposed.filter(row => row.path.length === 1).slice(0, 4).map(row =>
+          <li key={row.id} className="flex justify-between gap-2"><span className="break-words">{row.path[0]}</span>
+            <span className="shrink-0">{quantity(row.value, row.unit)}</span></li>)}</ul>
+        <details open={review.affectedOverrides > 0 || review.issues.length > 0}>
+          <summary className="cursor-pointer font-medium">{ru ? "Сравнить все ветки" : "Compare all branches"}</summary>
+          <BranchComparison review={review} ru={ru} />
+        </details>
+      </> : <BranchComparison review={review} ru={ru} />}
       {!review.issues.length ? <>
+        {question.fromChat && !question.message && !filling && !saving ? <p className="font-medium">{ru
+          ? "Заменить старые ветки новыми? Ответьте в чате «да» для замены или «оставь с нулями», чтобы сохранить старые и добавить новые."
+          : "Replace the old branches? Reply “yes” to replace them or “keep at zero” to keep them and add the new ones."}</p> : null}
         <div className="flex flex-wrap gap-1">
           <Button size="sm" disabled={saving} data-testid="file-branch-replace" onClick={() => choose("replace")}>{ru ? "Заменить" : "Replace"}</Button>
           <Button size="sm" disabled={saving} data-testid="file-branch-zero" onClick={() => choose("zero")}>{ru ? "Оставить с нулём" : "Keep at zero"}</Button>
@@ -90,17 +110,18 @@ export function FileBranchQuestion({ question }: { question: NonNullable<ReturnT
             {ru ? "Сохранить выбранные значения" : "Save matched values"}
           </Button>
         </fieldset> : null}
-        <form className="flex gap-1" onSubmit={event => { event.preventDefault(); if (submitFileBranchReply(answer)) setAnswer(""); }}>
+        {!question.fromChat && <form className="flex gap-1" onSubmit={event => { event.preventDefault(); if (submitFileBranchReply(answer)) setAnswer(""); }}>
           <input className="w-full min-w-0 rounded-md border border-line bg-white px-2 py-1" disabled={saving}
             placeholder={ru ? "Ответить своими словами" : "Reply in your own words"} aria-label={ru ? "Ответ по ветке" : "Branch reply"}
             data-testid="file-branch-reply" value={answer} onChange={event => setAnswer(event.target.value)} />
           <Button type="submit" size="sm" disabled={!answer.trim() || saving}>{ru ? "Ответить" : "Reply"}</Button>
-        </form>
+        </form>}
       </> : null}
       <Button size="sm" variant="ghost" disabled={saving} onClick={() => void cancelFileBranch(question)} data-testid="file-branch-cancel">
         {saving ? (ru ? "Сохранение…" : "Saving…") : (ru ? "Отмена" : "Cancel")}
       </Button>
     </> : null}
+    {question.fromChat && question.reply && <p className="ml-auto w-fit max-w-full break-words rounded-lg bg-white px-2 py-1" data-testid="chat-branch-reply">{question.reply}</p>}
     {question.message ? <p role="status" className="break-words">{undone ? (ru ? "Изменение отменено" : "Change undone") : question.message}</p> : null}
     {phase === "saved" && !undone && question.savedAction === "zero" ? <details open>
       <summary className="cursor-pointer font-semibold">{ru ? "Обнулено по вашему выбору" : "Set to zero by your choice"}</summary>

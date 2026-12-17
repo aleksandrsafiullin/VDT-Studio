@@ -12,6 +12,8 @@ interface Question {
   snapshot: BranchSnapshot;
   context: FileImportTargetContext;
   handoff?: EditorHandoffAttempt | undefined;
+  fromChat?: boolean;
+  reply?: string | undefined;
   chat: string;
   generation: number;
   settings: VdtStudioState["executionSettings"];
@@ -24,7 +26,7 @@ interface Question {
   runId: string;
 }
 
-export const useBranchQuestion = create<{ question?: Question | undefined }>(() => ({}));
+export const useBranchQuestion = create<{ question?: Question | undefined; pending?: { id: string; runId: string; ru: boolean } | undefined }>(() => ({}));
 const editor = useVdtStudioStore;
 let stopWatching: (() => void) | undefined;
 
@@ -51,7 +53,7 @@ export function clearBranchQuestion() {
   return true;
 }
 
-export function askFileBranch(snapshot: BranchSnapshot, context: FileImportTargetContext, handoff?: EditorHandoffAttempt) {
+export function askFileBranch(snapshot: BranchSnapshot, context: FileImportTargetContext, handoff?: EditorHandoffAttempt, chat?: { ru: boolean }) {
   const state = editor.getState();
   const review = snapshot.fileBranch;
   if (!review || review.targetNodeId !== context.targetNodeId || !snapshot.incomingKpi?.options.confirmed
@@ -62,7 +64,7 @@ export function askFileBranch(snapshot: BranchSnapshot, context: FileImportTarge
   }
   const question: Question = { review, snapshot, context, handoff, chat: chatKey(state), generation: state.projectRevision,
     settings: state.executionSettings, matches: suggestedFillMatches(review), filling: false, phase: "asking",
-    ru: /[а-яё]/iu.test([review.targetName, snapshot.file.fileName, ...review.proposed.flatMap(item => item.path)].join(" ")),
+    fromChat: !!chat, ru: chat?.ru ?? /[а-яё]/iu.test([review.targetName, snapshot.file.fileName, ...review.proposed.flatMap(item => item.path)].join(" ")),
     runId: `file_branch_${review.id}` };
   if (!valid(question, state) || !clearBranchQuestion()) throw new Error("This review is no longer current. Compare the branch again.");
   useBranchQuestion.setState({ question });
@@ -70,7 +72,7 @@ export function askFileBranch(snapshot: BranchSnapshot, context: FileImportTarge
     const pending = useBranchQuestion.getState().question;
     if (!pending || pending.phase === "saving") return;
     if (chatKey(current) !== pending.chat) { clearBranchQuestion(); return; }
-    if (pending.phase === "asking" && !valid(pending, current)) {
+    if (pending.phase === "asking" && (!valid(pending, current) || current.agentStartPending || current.activeAgentRunId)) {
       updateQuestion(pending, { phase: "stale", message: "The VDT or model changed. Compare the branch again." });
       pending.handoff?.cancel();
     }
@@ -97,17 +99,17 @@ export function submitFileBranchReply(text: string) {
     updateQuestion(question, { message: question.ru
       ? "Уточните действие для этой ветки. Заменить, сохранить с нулём, заполнить значения или отменить?"
       : "Please choose replace, keep at zero, fill existing values or cancel." });
-  } else if (action === "cancel") void cancelFileBranch(question);
+  } else if (action === "cancel") void cancelFileBranch(question, text.trim());
   else if (action === "fill" && !question.filling) {
     updateQuestion(question, { filling: true, message: question.ru ? "Проверьте сопоставление строк." : "Review the matches first." });
-  } else void commitFileBranch(question, action);
+  } else void commitFileBranch(question, action, text.trim());
   return true;
 }
 
-export async function cancelFileBranch(question: Question) {
+export async function cancelFileBranch(question: Question, reply?: string) {
   if ((question.phase !== "asking" && question.phase !== "cancel_failed") || useBranchQuestion.getState().question !== question) return;
   const { context, review, snapshot, ru } = question;
-  const pending = { ...question, phase: "cancelling" as const, message: ru ? "Отмена…" : "Cancelling…" };
+  const pending = { ...question, reply, phase: "cancelling" as const, message: ru ? "Отмена…" : "Cancelling…" };
   useBranchQuestion.setState({ question: pending });
   question.handoff?.cancel();
   try {
@@ -136,7 +138,7 @@ interface BranchResponse {
   error?: { message?: string };
 }
 
-export async function commitFileBranch(question: Question, action: BranchDecision) {
+export async function commitFileBranch(question: Question, action: BranchDecision, reply?: string) {
   const before = editor.getState();
   const { review, snapshot, context, matches } = question;
   if (question !== useBranchQuestion.getState().question || question.phase !== "asking") return;
@@ -156,7 +158,7 @@ export async function commitFileBranch(question: Question, action: BranchDecisio
   }
   const origin = editorHandoffView(before);
   const { base } = review;
-  const saving = { ...question, phase: "saving" as const, message: undefined };
+  const saving = { ...question, reply, phase: "saving" as const, message: undefined };
   useBranchQuestion.setState({ question: saving });
   editor.setState({ workspace: { ...before.workspace, isMutating: true, error: undefined } });
   try {
