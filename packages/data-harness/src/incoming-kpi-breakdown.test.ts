@@ -389,8 +389,10 @@ describe("complete incoming KPI file breakdown", () => {
     expect(calculateGraph(applied.project).rootValue).toBe(7.5);
   });
 
-  it("applies the same retained immutable dataset under a second KPI without changing the first breakdown", async () => {
-    const input = inputFor("Reason,Minutes\nRepair,60\nWeather,120");
+  it("reuses a retained journal across additive KPIs only for disjoint rows and preserves the first breakdown", async () => {
+    const input = inputFor("Line,Reason,Minutes\nA,Repair,60\nA,Weather,120\nB,Repair,90\nB,Weather,30", {
+      rowFilter: { column: "Line", value: "A" }
+    });
     const root = input.project.graph.nodes[0]!;
     const firstTarget = { ...structuredClone(root), id: "downtime_a", name: "Line A downtime", type: "input" as const, baselineValue: 0, value: undefined, formula: undefined };
     const secondTarget = { ...structuredClone(root), id: "downtime_b", name: "Line B downtime", type: "input" as const, baselineValue: 0, value: undefined, formula: undefined };
@@ -415,7 +417,15 @@ describe("complete incoming KPI file breakdown", () => {
     };
     const secondProposal = await runRawDataDiscovery(secondInput);
     expect(secondProposal.status).toBe("needs_user_input");
-    const second = await reanalyzeDiscoveryWithUserEdits(secondInput, secondProposal, { incomingKpiOptions: { confirmed: true } });
+    const overlap = await reanalyzeDiscoveryWithUserEdits(secondInput, secondProposal, { incomingKpiOptions: { confirmed: true } });
+    expect(overlap.status).toBe("needs_user_input");
+    expect(overlap.incomingKpi?.blockingReasons.join(" ")).toMatch(/already contribute.*counting them twice/);
+    expect(validateDiscoveryApply(overlap).some(item => item.status === "error")).toBe(true);
+    const corrected = await reanalyzeDiscoveryWithUserEdits(secondInput, overlap, {
+      incomingKpiOptions: { rowFilter: { column: "Line", value: "B" } }
+    });
+    expect(corrected.status).toBe("needs_user_input");
+    const second = await reanalyzeDiscoveryWithUserEdits(secondInput, corrected, { incomingKpiOptions: { confirmed: true } });
     expect(second.status).toBe("waiting_review");
     expect(validateDiscoveryApply(second).every((item) => item.status !== "error")).toBe(true);
     const firstSource = first.changeSetPreview!.dataSourceChanges!.find((change) => change.action === "add")!;
@@ -429,8 +439,8 @@ describe("complete incoming KPI file breakdown", () => {
     const after = calculateGraph(secondApplied.project);
     for (const nodeId of firstNodeIds) expect(after.values[nodeId]).toBe(firstValues[nodeId]);
     expect(after.values[firstTarget.id]).toBe(3);
-    expect(after.values[secondTarget.id]).toBe(3);
-    expect(after.rootValue).toBe(6);
+    expect(after.values[secondTarget.id]).toBe(2);
+    expect(after.rootValue).toBe(5);
     expect(secondApplied.project.dataSources.filter((source) => source.file?.storageRef === input.file.storageRef)).toHaveLength(2);
   });
 

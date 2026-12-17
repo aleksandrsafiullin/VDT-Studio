@@ -40,6 +40,8 @@ These cover the persisted tree and GET round trip, origin and version checks, st
 
 Three additional cases in `apps/web/app/api/data/file-partition.test.ts` cover the nested import guard and replay. Importing the entire five-hour journal under an unplanned downtime branch would count the three planned hours twice. Both initial and replacement previews reject this selection. The corrected two-hour subset preserves the five-hour total after replacement or retention at zero. A deeper revision that removes 30 minutes from one cause recomputes the enclosing subtotal at 1.5 hours and the total at 4.5 hours, including when replaying a stale saved parent recipe.
 
+The retained-journal case in `packages/data-harness/src/incoming-kpi-breakdown.test.ts` checks two production lines in one sum. Assigning line A's rows to both KPIs blocks the second import even after confirmation. Selecting line B's rows and confirming again preserves line A's three hours and adds two hours for line B. Both mappings point to the same saved file.
+
 The two original audit fixtures were separately run through discovery, change-set application, saved revision reload and the GET route. The downloaded workbooks were reopened with SheetJS. Nine independent LibreOffice Calc runs on disposable copies removed cached formula values before recalculation. The saved column E remained unchanged in every case.
 
 | Input and counterfactual | Calculated D | Saved E | Difference F |
